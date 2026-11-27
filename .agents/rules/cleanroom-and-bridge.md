@@ -1,9 +1,6 @@
 ---
 trigger: glob
-globs:
-  - "crates/localpeer-bridge/**"
-  - "crates/mock-youtube/**"
-  - "apps/**"
+globs: "crates/localpeer-bridge/**, crates/mock-youtube/**, apps/**"
 description: "Guardrails enforcing strict offline YouTube/Google quarantine during development/CI and strict clean-room UI originality."
 ---
 

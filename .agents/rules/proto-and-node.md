@@ -1,9 +1,6 @@
 ---
 trigger: glob
-globs:
-  - "crates/localpeer-proto/**"
-  - "crates/localpeer-node/**"
-  - "crates/localpeerd/**"
+globs: "crates/localpeer-proto/**, crates/localpeer-node/**, crates/localpeerd/**"
 description: "Guardrails for deterministic cryptography, wasm32 purity, pre-storage PoW verification, iroh 1.5 dependency alignment, and the protocol-level non-ban invariants."
 ---
 
