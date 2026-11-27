@@ -17,7 +17,7 @@ Copy-Item "target\release\localpeerd.exe" (Join-Path $stage "localpeerd.exe")
 Copy-Item "LICENSE-MIT" (Join-Path $stage "LICENSE-MIT")
 Copy-Item "LICENSE-APACHE" (Join-Path $stage "LICENSE-APACHE")
 
-@"
+$readme = @'
 LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable)
 ====================================================================
 
@@ -33,7 +33,8 @@ LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable)
 
 3. Headless 24/7 Seedbox CLI:
    `localpeerd.exe --vault .\seedbox start --pin-budget-gb 50 --mirror <YOUR_CHANNEL_ID>`
-"@ | Set-Content -Path (Join-Path $stage "README-QUICKSTART.txt") -Encoding UTF8
+'@
+Set-Content -Path (Join-Path $stage "README-QUICKSTART.txt") -Value $readme -Encoding UTF8
 
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 Compress-Archive -Path "$stage\*" -DestinationPath $zipPath
