@@ -1,0 +1,32 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# LocalPeer runtime & vault data
+.localpeer/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.redb
+
+# Frontend / Tauri (apps/localpeer-app, apps/localpeer-wasm)
+node_modules/
+dist/
+apps/*/dist/
+apps/*/src-tauri/gen/
+apps/*/pkg/
+
+# Secrets & local env (never commit keys or tokens)
+.env
+.env.*
+*.pem
+*.key
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
