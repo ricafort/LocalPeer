@@ -390,5 +390,131 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         "tantivy must match spoken words inside uploaded .vtt captions"
     );
 
+    // 10. Playlists CRUD (create -> add video -> list resolved items -> delete):
+    let pl: serde_json::Value = client
+        .post(format!("{base}/api/playlists/create"))
+        .json(&serde_json::json!({
+            "title": "Local AI Mastery Series",
+            "description": "Zero-cloud tutorials"
+        }))
+        .send()
+        .await
+        .expect("create playlist")
+        .json()
+        .await
+        .expect("pl json");
+    let playlist_id = pl["playlist_id"].as_str().expect("playlist_id");
+
+    let add_pl = client
+        .post(format!("{base}/api/playlists/add"))
+        .json(&serde_json::json!({
+            "playlist_id": playlist_id,
+            "creator": creator,
+            "slug": slug
+        }))
+        .send()
+        .await
+        .expect("add playlist item");
+    assert_eq!(add_pl.status(), reqwest::StatusCode::OK);
+
+    let playlists_list: serde_json::Value = client
+        .get(format!("{base}/api/playlists"))
+        .send()
+        .await
+        .expect("list playlists")
+        .json()
+        .await
+        .expect("playlists json");
+    assert_eq!(
+        playlists_list["playlists"][0]["items"]
+            .as_array()
+            .map(|a| a.len()),
+        Some(1)
+    );
+
+    // 11. 0%-Cut XChaCha20-Poly1305 Members-Only Video + Pass Issuance & Decrypted HTTP 206 Playback:
+    let secret_bytes = b"TOP-SECRET-SUPPORTER-ONLY-4K-EPISODE-BYTES-0123456789";
+    let mem_media = folder.path().join("supporter-ep.mp4");
+    std::fs::write(&mem_media, secret_bytes).unwrap();
+    let pub_mem: serde_json::Value = client
+        .post(format!("{base}/api/publish"))
+        .json(&serde_json::json!({
+            "file_path": mem_media.to_string_lossy(),
+            "title": "Supporter-Only Deep Dive",
+            "description_md": "Encrypted with XChaCha20-Poly1305",
+            "tags": ["members"],
+            "member_tier_id": "supporter"
+        }))
+        .send()
+        .await
+        .expect("publish member video")
+        .json()
+        .await
+        .expect("pub mem json");
+    let mem_blob = pub_mem["blob"].as_str().expect("mem blob");
+
+    // Issue a real X25519-sealed MembershipPass token for a supporter node & verify creator decrypts via HTTP 206.
+    let fan_id = localpeer_proto::SigningIdentity::from_seed([0x99; 32]).channel_id();
+    let issued: serde_json::Value = client
+        .post(format!("{base}/api/memberships/issue"))
+        .json(&serde_json::json!({
+            "member_channel_id": fan_id.to_hex(),
+            "tier_id": "supporter",
+            "valid_days": 30
+        }))
+        .send()
+        .await
+        .expect("issue pass")
+        .json()
+        .await
+        .expect("issued json");
+    assert!(
+        issued["pass_token"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("LP_PASS1:")
+    );
+
+    let dec_resp = client
+        .get(format!("{base}/api/member-stream/{creator}/{mem_blob}/supporter"))
+        .header("Range", "bytes=0-19")
+        .send()
+        .await
+        .expect("member stream");
+    assert_eq!(dec_resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let dec_bytes = dec_resp.bytes().await.expect("dec bytes");
+    assert_eq!(dec_bytes.as_ref(), &secret_bytes[0..=19]);
+
+    // 12. 100% Offline Day-1 Unauthenticated Atom RSS Poller against local `mock-youtube` (zero Google calls):
+    let mut mock_yt = mock_youtube::MockYouTubeServer::spawn(mock_youtube::MockYouTubeConfig::default())
+        .await
+        .expect("spawn mock youtube");
+    mock_yt.add_feed_entries(
+        "UC-LOCALPEER-TEST",
+        vec![mock_youtube::MockFeedEntry {
+            video_id: "dQw4w9WgXcQ".to_string(),
+            title: "RTX 5090 Demo (Mirrored on LocalPeer)".to_string(),
+            published_rfc3339: "2026-11-28T00:00:00+00:00".to_string(),
+        }],
+    );
+    let feed_url = format!("{}/feeds/videos.xml?channel_id=UC-LOCALPEER-TEST", mock_yt.base_url());
+    let rss_res: serde_json::Value = client
+        .post(format!("{base}/api/subscriptions/poll-rss"))
+        .json(&serde_json::json!({ "feed_urls": [feed_url] }))
+        .send()
+        .await
+        .expect("poll rss")
+        .json()
+        .await
+        .expect("rss json");
+    assert_eq!(rss_res["feeds_polled"].as_u64(), Some(1));
+    assert_eq!(rss_res["items"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(
+        rss_res["items"][0]["native_p2p_match"]["blob"].as_str(),
+        Some(blob),
+        "RSS poller must automatically upgrade mirrored YouTube videos to native LocalPeer P2P!"
+    );
+    mock_yt.shutdown();
+
     handle.abort();
 }

@@ -49,7 +49,7 @@ pub use provenance::{
     LifeboatEvidence, ProvenanceRecord, ProvenanceRegistry, ProvenanceVerdict,
     evaluate_lifeboat_claim,
 };
-pub use store::{ChannelAnalyticsSummary, SqliteReplicaStore};
+pub use store::{ChannelAnalyticsSummary, PlaylistRecord, SqliteReplicaStore};
 pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
 
 /// Generate 32 OS-CSPRNG random seed bytes using `iroh::SecretKey::generate`.

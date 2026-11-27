@@ -23,7 +23,7 @@ use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddress
 use localpeer_proto::{
     BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment, CommentEntry,
     CreationManifest, LicenseKind, LiveSegmentAnnouncement, MediaKind, MediaRendition,
-    PaymentMethod, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity,
+    MembershipPass, PaymentMethod, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity,
     SponsorSlotManifest, ThreadModerationList, canonical_cbor_bytes, compute_pow, format_handle,
     normalize_slug,
 };
@@ -704,6 +704,233 @@ impl LocalPeerNode {
                 .await;
         }
         Ok(Some(env))
+    }
+
+    /// Encrypt a local media file with the creator's `XChaCha20-Poly1305` `tier_id` key, store
+    /// the ciphertext blob in `iroh-blobs`, and publish a members-only `CreationManifest`.
+    ///
+    /// Anyone on the P2P network can co-seed the ciphertext, but ONLY holders of a valid
+    /// `SignedEnvelope<MembershipPass>` (or the creator) can decrypt and watch it (0% platform cut).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_member_only_media(
+        &self,
+        file_path: &Path,
+        thumbnail_path: Option<&Path>,
+        caption_vtt_path: Option<&Path>,
+        title: String,
+        description_md: String,
+        kind: MediaKind,
+        tags: Vec<String>,
+        duration_ms: Option<u64>,
+        chapters: Vec<ChapterSegment>,
+        tier_id: String,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let clean_tier = normalize_slug(&tier_id)?;
+        let now = unix_now();
+        let tier_key = self.store.get_or_create_tier_key(
+            &self.identity.channel_id(),
+            &clean_tier,
+            crate::iroh_secret_key_random,
+            now,
+        )?;
+
+        let abs_media = std::path::absolute(file_path)
+            .map_err(|e| NodeError::Storage(format!("resolve member media path: {e}")))?;
+        let plaintext = tokio::fs::read(&abs_media)
+            .await
+            .map_err(|e| NodeError::Storage(format!("read member media file: {e}")))?;
+        let rand32 = crate::iroh_secret_key_random();
+        let mut nonce = [0u8; 24];
+        nonce.copy_from_slice(&rand32[..24]);
+        let sealed = crate::encrypt_member_blob(&tier_key, nonce, &plaintext)?;
+        let byte_len = sealed.len() as u64;
+
+        let tag_info = self
+            .blobs
+            .blobs()
+            .add_slice(&sealed)
+            .with_tag()
+            .await
+            .map_err(|e| NodeError::Storage(format!("store encrypted member blob: {e}")))?;
+        let blob_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
+
+        let thumbnail_blob = if let Some(tp) = thumbnail_path {
+            let abs_tp = std::path::absolute(tp)
+                .map_err(|e| NodeError::Storage(format!("resolve thumbnail path: {e}")))?;
+            let t_info = self
+                .blobs
+                .blobs()
+                .add_path(&abs_tp)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import thumbnail: {e:#}")))?;
+            Some(BlobHash::from_bytes(*t_info.hash.as_bytes()))
+        } else {
+            None
+        };
+
+        let captions = if let Some(vp) = caption_vtt_path {
+            let abs_vp = std::path::absolute(vp)
+                .map_err(|e| NodeError::Storage(format!("resolve captions path: {e}")))?;
+            let v_info = self
+                .blobs
+                .blobs()
+                .add_path(&abs_vp)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import captions: {e:#}")))?;
+            vec![CaptionTrack {
+                lang: "en".to_string(),
+                label: "English".to_string(),
+                vtt_blob: BlobHash::from_bytes(*v_info.hash.as_bytes()),
+            }]
+        } else {
+            vec![]
+        };
+
+        let slug = derive_slug_from_title(&title, &blob_hash);
+        let mime_type = guess_mime(file_path, &kind);
+        let manifest = CreationManifest {
+            slug,
+            kind,
+            title,
+            description_md,
+            published_at: now,
+            updated_at: now,
+            duration_ms,
+            renditions: vec![MediaRendition {
+                label: format!("member-{clean_tier}"),
+                mime_type,
+                blob: blob_hash,
+                byte_len,
+                width: None,
+                height: None,
+                bitrate_bps: None,
+                sha256_mirror: None,
+            }],
+            thumbnail_blob,
+            captions,
+            chapters,
+            tags,
+            license: LicenseKind::AllRightsReserved,
+            provenance_phash: None,
+            remixed_from: vec![],
+            member_tier_key_id: Some(clean_tier),
+            youtube_mirror_video_id: None,
+        };
+
+        let env = SignedEnvelope::sign(&self.identity, now, manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
+    /// Issue a signed, X25519-sealed `MembershipPass` token (`LP_PASS1:<hex>`) granting `member`
+    /// decryption access to `tier_id` for `valid_days` days (0% platform cut).
+    pub fn issue_member_pass_token(
+        &self,
+        member: ChannelId,
+        tier_id: &str,
+        valid_days: u64,
+    ) -> Result<(SignedEnvelope<MembershipPass>, String), NodeError> {
+        let clean_tier = normalize_slug(tier_id)?;
+        let now = unix_now();
+        let tier_key = self.store.get_or_create_tier_key(
+            &self.identity.channel_id(),
+            &clean_tier,
+            crate::iroh_secret_key_random,
+            now,
+        )?;
+        let valid_until = now.saturating_add(valid_days.clamp(1, 3650) * 86_400);
+        let rand32 = crate::iroh_secret_key_random();
+        let mut nonce = [0u8; 24];
+        nonce.copy_from_slice(&rand32[..24]);
+
+        let env = crate::issue_membership_pass(
+            &self.identity,
+            member,
+            clean_tier,
+            valid_until,
+            &tier_key,
+            nonce,
+            now,
+        )?;
+        self.store.put_membership_pass(env.clone())?;
+        let cbor = canonical_cbor_bytes(&env)?;
+        let token = format!("LP_PASS1:{}", bytes_to_hex(&cbor));
+        Ok((env, token))
+    }
+
+    /// Verify, unseal (proving this pass was issued to this node and is unexpired), and store
+    /// a portable `LP_PASS1:<hex>` membership pass token from a creator.
+    pub fn import_member_pass_token(
+        &self,
+        token: &str,
+    ) -> Result<SignedEnvelope<MembershipPass>, NodeError> {
+        let hex_body = token
+            .trim()
+            .strip_prefix("LP_PASS1:")
+            .ok_or_else(|| NodeError::Storage("pass token must start with LP_PASS1:".to_string()))?;
+        let raw = hex_to_bytes(hex_body)
+            .ok_or_else(|| NodeError::Storage("invalid hex in LP_PASS1 token".to_string()))?;
+        let env: SignedEnvelope<MembershipPass> = ciborium::from_reader(raw.as_slice())
+            .map_err(|e| NodeError::Storage(format!("decode LP_PASS1 token: {e}")))?;
+
+        // Cryptographically unseal right now so invalid, forged, wrong-recipient, or expired passes fail fast.
+        let _ = crate::unseal_membership_pass(&self.identity, &env, unix_now())?;
+        self.store.put_membership_pass(env.clone())?;
+        Ok(env)
+    }
+
+    /// Returns `true` if this node can decrypt members-only content for `(creator, tier_id)`.
+    pub fn has_member_access(&self, creator: &ChannelId, tier_id: &str) -> bool {
+        if *creator == self.identity.channel_id() {
+            return true;
+        }
+        let Ok(Some(pass)) =
+            self.store
+                .get_membership_pass(creator, tier_id, &self.identity.channel_id())
+        else {
+            return false;
+        };
+        crate::unseal_membership_pass(&self.identity, &pass, unix_now()).is_ok()
+    }
+
+    /// Fetch an encrypted member-only blob over P2P (if remote) and decrypt it using either the
+    /// creator's own local tier key or this viewer's verified `MembershipPass`.
+    pub async fn read_decrypted_member_blob(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        tier_id: &str,
+    ) -> Result<Vec<u8>, NodeError> {
+        let tier_key = if creator == self.identity.channel_id() {
+            self.store
+                .get_tier_key(&creator, tier_id)?
+                .ok_or_else(|| NodeError::NotFound(format!("tier key '{tier_id}' not found")))?
+        } else {
+            let pass = self
+                .store
+                .get_membership_pass(&creator, tier_id, &self.identity.channel_id())?
+                .ok_or_else(|| {
+                    NodeError::NotFound("membership pass required to unlock this video".to_string())
+                })?;
+            crate::unseal_membership_pass(&self.identity, &pass, unix_now())?
+        };
+
+        self.ensure_blob_available(creator, blob).await?;
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let sealed = self
+            .blobs
+            .blobs()
+            .get_bytes(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("read encrypted member blob: {e}")))?;
+        crate::decrypt_member_blob(&tier_key, &sealed)
     }
 
     /// Issue a creator-countersigned `SignedBoost` SuperChat receipt, persist it in SQLite,
@@ -1968,6 +2195,29 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    let clean = hex.trim();
+    if !clean.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for chunk in clean.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(chunk).ok()?;
+        let val = u8::from_str_radix(s, 16).ok()?;
+        out.push(val);
+    }
+    Some(out)
 }
 
 fn derive_slug_from_title(title: &str, blob: &BlobHash) -> String {

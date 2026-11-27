@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use localpeer_proto::{
-    BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, ReactionEntry,
-    SignedBoost, SignedEnvelope, SponsorSlotManifest, ThreadModerationList, canonical_cbor_bytes,
-    verify_pow,
+    BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, MembershipPass,
+    ReactionEntry, SignedBoost, SignedEnvelope, SponsorSlotManifest, ThreadModerationList,
+    canonical_cbor_bytes, verify_pow,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -48,6 +48,18 @@ pub struct ChannelAnalyticsSummary {
     pub auto_pinned_bytes: u64,
     /// Number of blobs currently auto-pinned.
     pub auto_pinned_blobs: u64,
+}
+
+/// Persistent playlist metadata and ordered `(creator, slug)` video references.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PlaylistRecord {
+    pub playlist_id: String,
+    pub owner_id: ChannelId,
+    pub title: String,
+    pub description: String,
+    pub created_at: u64,
+    pub updated_at: u64,
+    pub items: Vec<(ChannelId, String)>,
 }
 
 /// Thread-safe, WAL-mode SQLite implementation of `ReplicaStore`.
@@ -192,6 +204,40 @@ impl SqliteReplicaStore {
             );
             CREATE INDEX IF NOT EXISTS idx_watch_later_recent
                 ON watch_later (added_at DESC);
+
+            CREATE TABLE IF NOT EXISTS playlists (
+                playlist_id TEXT PRIMARY KEY,
+                owner_id BLOB NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_items (
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                creator_id BLOB NOT NULL,
+                slug TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, position)
+            );
+
+            CREATE TABLE IF NOT EXISTS membership_tiers (
+                creator_id BLOB NOT NULL,
+                tier_id TEXT NOT NULL,
+                tier_key BLOB NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (creator_id, tier_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS membership_passes (
+                creator_id BLOB NOT NULL,
+                tier_id TEXT NOT NULL,
+                member_id BLOB NOT NULL,
+                valid_until INTEGER NOT NULL,
+                envelope_cbor BLOB NOT NULL,
+                PRIMARY KEY (creator_id, tier_id, member_id)
+            );
             ",
         )
         .map_err(|e| NodeError::Storage(format!("init sqlite schema: {e}")))?;
@@ -724,6 +770,344 @@ impl SqliteReplicaStore {
                 && boost.verify_countersig().is_ok()
             {
                 out.push(boost);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Create a new playlist/series owned by `owner`.
+    pub fn create_playlist(
+        &self,
+        playlist_id: &str,
+        owner: &ChannelId,
+        title: &str,
+        description: &str,
+        now_unix: u64,
+    ) -> Result<PlaylistRecord, NodeError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO playlists (playlist_id, owner_id, title, description, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                playlist_id,
+                owner.as_bytes().as_slice(),
+                title,
+                description,
+                now_unix as i64,
+                now_unix as i64
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("insert playlist: {e}")))?;
+        Ok(PlaylistRecord {
+            playlist_id: playlist_id.to_string(),
+            owner_id: *owner,
+            title: title.to_string(),
+            description: description.to_string(),
+            created_at: now_unix,
+            updated_at: now_unix,
+            items: vec![],
+        })
+    }
+
+    /// List all locally stored playlists with their ordered `(creator, slug)` items.
+    pub fn list_playlists(&self) -> Result<Vec<PlaylistRecord>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT playlist_id, owner_id, title, description, created_at, updated_at
+                 FROM playlists
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare list_playlists: {e}")))?;
+        let base_rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)? as u64,
+                    row.get::<_, i64>(5)? as u64,
+                ))
+            })
+            .map_err(|e| NodeError::Storage(format!("query list_playlists: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| NodeError::Storage(format!("collect playlists: {e}")))?;
+        drop(stmt);
+
+        let mut item_stmt = conn
+            .prepare(
+                "SELECT creator_id, slug FROM playlist_items
+                 WHERE playlist_id = ?1
+                 ORDER BY position ASC",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare playlist_items: {e}")))?;
+
+        let mut out = Vec::with_capacity(base_rows.len());
+        for (playlist_id, raw_owner, title, description, created_at, updated_at) in base_rows {
+            let Ok(owner_arr) = <[u8; 32]>::try_from(raw_owner.as_slice()) else {
+                continue;
+            };
+            let items: Vec<(ChannelId, String)> = item_stmt
+                .query_map(params![&playlist_id], |row| {
+                    Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| NodeError::Storage(format!("query playlist_items: {e}")))?
+                .filter_map(|r| r.ok())
+                .filter_map(|(raw_ch, slug)| {
+                    <[u8; 32]>::try_from(raw_ch.as_slice())
+                        .ok()
+                        .map(|arr| (ChannelId::from_bytes(arr), slug))
+                })
+                .collect();
+            out.push(PlaylistRecord {
+                playlist_id,
+                owner_id: ChannelId::from_bytes(owner_arr),
+                title,
+                description,
+                created_at,
+                updated_at,
+                items,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Append `(creator, slug)` to `playlist_id` (no-op if already present).
+    pub fn add_playlist_item(
+        &self,
+        playlist_id: &str,
+        creator: &ChannelId,
+        slug: &str,
+        now_unix: u64,
+    ) -> Result<(), NodeError> {
+        let conn = self.lock_conn()?;
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM playlist_items
+                 WHERE playlist_id = ?1 AND creator_id = ?2 AND slug = ?3",
+                params![playlist_id, creator.as_bytes().as_slice(), slug],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("check playlist item: {e}")))?;
+        if exists.is_some() {
+            return Ok(());
+        }
+        let next_pos: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = ?1",
+                params![playlist_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| NodeError::Storage(format!("next playlist position: {e}")))?;
+        conn.execute(
+            "INSERT INTO playlist_items (playlist_id, position, creator_id, slug)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![playlist_id, next_pos, creator.as_bytes().as_slice(), slug],
+        )
+        .map_err(|e| NodeError::Storage(format!("insert playlist item: {e}")))?;
+        conn.execute(
+            "UPDATE playlists SET updated_at = ?1 WHERE playlist_id = ?2",
+            params![now_unix as i64, playlist_id],
+        )
+        .map_err(|e| NodeError::Storage(format!("touch playlist: {e}")))?;
+        Ok(())
+    }
+
+    /// Remove `(creator, slug)` from `playlist_id`.
+    pub fn remove_playlist_item(
+        &self,
+        playlist_id: &str,
+        creator: &ChannelId,
+        slug: &str,
+        now_unix: u64,
+    ) -> Result<(), NodeError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ?1 AND creator_id = ?2 AND slug = ?3",
+            params![playlist_id, creator.as_bytes().as_slice(), slug],
+        )
+        .map_err(|e| NodeError::Storage(format!("delete playlist item: {e}")))?;
+        conn.execute(
+            "UPDATE playlists SET updated_at = ?1 WHERE playlist_id = ?2",
+            params![now_unix as i64, playlist_id],
+        )
+        .map_err(|e| NodeError::Storage(format!("touch playlist: {e}")))?;
+        Ok(())
+    }
+
+    /// Delete a playlist and all of its item references.
+    pub fn delete_playlist(&self, playlist_id: &str) -> Result<bool, NodeError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ?1",
+            params![playlist_id],
+        )
+        .map_err(|e| NodeError::Storage(format!("delete playlist items: {e}")))?;
+        let rows = conn
+            .execute(
+                "DELETE FROM playlists WHERE playlist_id = ?1",
+                params![playlist_id],
+            )
+            .map_err(|e| NodeError::Storage(format!("delete playlist: {e}")))?;
+        Ok(rows > 0)
+    }
+
+    /// Fetch or lazily generate a creator's local 32-byte `XChaCha20-Poly1305` tier content key.
+    pub fn get_or_create_tier_key(
+        &self,
+        creator: &ChannelId,
+        tier_id: &str,
+        key_gen: impl FnOnce() -> [u8; 32],
+        now_unix: u64,
+    ) -> Result<[u8; 32], NodeError> {
+        let conn = self.lock_conn()?;
+        let existing: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT tier_key FROM membership_tiers WHERE creator_id = ?1 AND tier_id = ?2",
+                params![creator.as_bytes().as_slice(), tier_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("query tier key: {e}")))?;
+        if let Some(raw) = existing
+            && let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice())
+        {
+            return Ok(arr);
+        }
+        let fresh = key_gen();
+        conn.execute(
+            "INSERT INTO membership_tiers (creator_id, tier_id, tier_key, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                creator.as_bytes().as_slice(),
+                tier_id,
+                fresh.as_slice(),
+                now_unix as i64
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("insert tier key: {e}")))?;
+        Ok(fresh)
+    }
+
+    /// Look up a creator's locally stored 32-byte tier content key without creating one.
+    pub fn get_tier_key(
+        &self,
+        creator: &ChannelId,
+        tier_id: &str,
+    ) -> Result<Option<[u8; 32]>, NodeError> {
+        let conn = self.lock_conn()?;
+        let existing: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT tier_key FROM membership_tiers WHERE creator_id = ?1 AND tier_id = ?2",
+                params![creator.as_bytes().as_slice(), tier_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("get tier key: {e}")))?;
+        Ok(existing.and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok()))
+    }
+
+    /// List membership tiers configured by `creator`.
+    pub fn list_membership_tiers(&self, creator: &ChannelId) -> Result<Vec<(String, u64)>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT tier_id, created_at FROM membership_tiers
+                 WHERE creator_id = ?1
+                 ORDER BY created_at DESC",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare list_membership_tiers: {e}")))?;
+        let rows = stmt
+            .query_map(params![creator.as_bytes().as_slice()], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+            })
+            .map_err(|e| NodeError::Storage(format!("query list_membership_tiers: {e}")))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| NodeError::Storage(format!("read tier row: {e}")))?);
+        }
+        Ok(out)
+    }
+
+    /// Store a verified `SignedEnvelope<MembershipPass>` (either issued by creator or imported by fan).
+    pub fn put_membership_pass(&self, env: SignedEnvelope<MembershipPass>) -> Result<(), NodeError> {
+        env.verify()?;
+        if env.author != env.payload.creator {
+            return Err(NodeError::Storage(
+                "membership pass signer does not match creator".to_string(),
+            ));
+        }
+        let cbor = canonical_cbor_bytes(&env)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO membership_passes (creator_id, tier_id, member_id, valid_until, envelope_cbor)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(creator_id, tier_id, member_id) DO UPDATE SET
+                valid_until = excluded.valid_until,
+                envelope_cbor = excluded.envelope_cbor",
+            params![
+                env.payload.creator.as_bytes().as_slice(),
+                &env.payload.tier_id,
+                env.payload.member.as_bytes().as_slice(),
+                env.payload.valid_until as i64,
+                cbor.as_slice()
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("upsert membership_pass: {e}")))?;
+        Ok(())
+    }
+
+    /// Look up a stored `SignedEnvelope<MembershipPass>` for `(creator, tier_id, member)`.
+    pub fn get_membership_pass(
+        &self,
+        creator: &ChannelId,
+        tier_id: &str,
+        member: &ChannelId,
+    ) -> Result<Option<SignedEnvelope<MembershipPass>>, NodeError> {
+        let conn = self.lock_conn()?;
+        let raw: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT envelope_cbor FROM membership_passes
+                 WHERE creator_id = ?1 AND tier_id = ?2 AND member_id = ?3",
+                params![
+                    creator.as_bytes().as_slice(),
+                    tier_id,
+                    member.as_bytes().as_slice()
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("get membership_pass: {e}")))?;
+        match raw {
+            Some(bytes) => {
+                let env: SignedEnvelope<MembershipPass> =
+                    ciborium::from_reader(bytes.as_slice())
+                        .map_err(|e| NodeError::Storage(format!("decode membership_pass: {e}")))?;
+                env.verify()?;
+                Ok(Some(env))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// List all stored `SignedEnvelope<MembershipPass>` records (issued and held).
+    pub fn list_membership_passes(&self) -> Result<Vec<SignedEnvelope<MembershipPass>>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT envelope_cbor FROM membership_passes ORDER BY valid_until DESC")
+            .map_err(|e| NodeError::Storage(format!("prepare list_membership_passes: {e}")))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(|e| NodeError::Storage(format!("query list_membership_passes: {e}")))?;
+        let mut out = Vec::new();
+        for raw in rows {
+            let bytes = raw.map_err(|e| NodeError::Storage(format!("read pass row: {e}")))?;
+            if let Ok(env) = ciborium::from_reader::<SignedEnvelope<MembershipPass>, _>(bytes.as_slice())
+                && env.verify().is_ok()
+            {
+                out.push(env);
             }
         }
         Ok(out)

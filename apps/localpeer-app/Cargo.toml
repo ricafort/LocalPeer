@@ -22,5 +22,6 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+mock-youtube = { path = "../../crates/mock-youtube" }
 reqwest.workspace = true
 tempfile = "3.27"

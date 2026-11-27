@@ -31,8 +31,8 @@ use localpeer_ai::{
     extract_plain_transcript, format_chapters_text, probe_local_whisper,
 };
 use localpeer_bridge::{
-    ImportedSubscription, SubscriptionImporter, TakeoutImporter, UniversalSubscriptionImporter,
-    ZipTakeoutImporter,
+    ImportedSubscription, RssPoller, SubscriptionImporter, TakeoutImporter,
+    UnauthenticatedAtomPoller, UniversalSubscriptionImporter, ZipTakeoutImporter,
 };
 use localpeer_media::{
     EncodeProfile, FfmpegLiveIngest, FfmpegMediaPipeline, LiveIngestConfig, MediaPipeline,
@@ -296,6 +296,19 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .route("/api/ai/status", get(api_ai_status))
         .route("/api/ai/suggest-chapters", post(api_ai_suggest_chapters))
         .route("/api/ai/auto-caption", post(api_ai_auto_caption))
+        .route("/api/playlists", get(api_list_playlists))
+        .route("/api/playlists/create", post(api_create_playlist))
+        .route("/api/playlists/add", post(api_add_playlist_item))
+        .route("/api/playlists/remove", post(api_remove_playlist_item))
+        .route("/api/playlists/delete", post(api_delete_playlist))
+        .route("/api/memberships", get(api_memberships))
+        .route("/api/memberships/issue", post(api_issue_membership_pass))
+        .route("/api/memberships/import", post(api_import_membership_pass))
+        .route(
+            "/api/member-stream/{creator}/{blob}/{tier_id}",
+            get(api_member_stream),
+        )
+        .route("/api/subscriptions/poll-rss", post(api_poll_subscriptions_rss))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -376,6 +389,8 @@ struct CreationDto {
     published_at: u64,
     in_watch_later: bool,
     youtube_mirror_video_id: Option<String>,
+    member_tier_key_id: Option<String>,
+    has_member_access: bool,
 }
 
 #[derive(Serialize)]
@@ -511,6 +526,15 @@ fn manifest_to_dto(
         .collect();
     let in_watch_later = wl_set.contains(&(creator_hex.clone(), env.payload.slug.clone()));
 
+    let has_member_access = match env.payload.member_tier_key_id.as_deref() {
+        Some(tier) => state.daemon.node().has_member_access(&env.author, tier),
+        None => true,
+    };
+    let stream_url = match env.payload.member_tier_key_id.as_deref() {
+        Some(tier) => format!("/api/member-stream/{creator_hex}/{blob_hex}/{tier}"),
+        None => state.daemon.node().http_blob_url(&first.blob),
+    };
+
     Some(CreationDto {
         share_url: format!("{SHARE_LINK_BASE}{creator_hex}/{blob_hex}"),
         creator: creator_hex,
@@ -527,11 +551,13 @@ fn manifest_to_dto(
         thumbnail_url,
         caption_url,
         chapters,
-        stream_url: state.daemon.node().http_blob_url(&first.blob),
+        stream_url,
         blob: blob_hex,
         published_at: env.payload.published_at,
         in_watch_later,
         youtube_mirror_video_id: env.payload.youtube_mirror_video_id,
+        member_tier_key_id: env.payload.member_tier_key_id,
+        has_member_access,
     })
 }
 
@@ -1576,6 +1602,8 @@ async fn api_resolve_watch(
             published_at: unix_now(),
             in_watch_later: false,
             youtube_mirror_video_id: None,
+            member_tier_key_id: None,
+            has_member_access: true,
         };
         return (StatusCode::OK, Json(synthetic)).into_response();
     }
@@ -1696,6 +1724,8 @@ struct WatchBody {
     blob: String,
     #[serde(default)]
     byte_len: u64,
+    #[serde(default)]
+    member_tier_key_id: Option<String>,
 }
 
 async fn api_watch(
@@ -1709,14 +1739,45 @@ async fn api_watch(
         return (StatusCode::BAD_REQUEST, "invalid blob hex").into_response();
     };
 
-    // Look up known byte length if the caller did not include it, enabling progressive streaming.
+    // Look up known metadata (byte length & member tier lock) if caller omitted either field.
     let mut total_size = body.byte_len;
-    if total_size == 0 {
+    let mut member_tier = body
+        .member_tier_key_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if total_size == 0 || member_tier.is_none() {
         let known = collect_all_known_creations(&state).await;
         let blob_hex = blob.to_hex();
         if let Some(found) = known.values().find(|c| c.blob == blob_hex) {
-            total_size = found.byte_len;
+            if total_size == 0 {
+                total_size = found.byte_len;
+            }
+            if member_tier.is_none() {
+                member_tier = found.member_tier_key_id.clone();
+            }
         }
+    }
+
+    if let Some(tier) = member_tier {
+        if !state.daemon.node().has_member_access(&creator, &tier) {
+            return (
+                StatusCode::FORBIDDEN,
+                format!("Members-only video (tier: {tier}). Import a creator LP_PASS1 pass to unlock."),
+            )
+                .into_response();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "stream_url": format!("/api/member-stream/{}/{}/{tier}", creator.to_hex(), blob.to_hex()),
+                "fetched_from_network": creator != state.daemon.node().channel_id(),
+                "progressive": false,
+                "member_decrypted": true,
+            })),
+        )
+            .into_response();
     }
 
     match state
@@ -1768,6 +1829,8 @@ struct PublishBody {
     chapters: Vec<ChapterInput>,
     #[serde(default)]
     youtube_mirror_video_id: Option<String>,
+    #[serde(default)]
+    member_tier_id: Option<String>,
 }
 
 /// Optional local GPU / `-movflags +faststart` packaging before importing into `iroh-blobs`.
@@ -1858,22 +1921,48 @@ async fn api_publish(
         })
         .collect();
 
-    let res = state
-        .daemon
-        .node()
-        .publish_media_full(
-            &effective_media_path,
-            thumb_buf.as_deref(),
-            vtt_buf.as_deref(),
-            title,
-            body.description_md,
-            parse_media_kind(&body.kind),
-            None,
-            clean_tags,
-            body.duration_ms,
-            chapters,
-        )
-        .await;
+    let member_tier = body
+        .member_tier_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let res = if let Some(tier_id) = member_tier {
+        state
+            .daemon
+            .node()
+            .publish_member_only_media(
+                &effective_media_path,
+                thumb_buf.as_deref(),
+                vtt_buf.as_deref(),
+                title,
+                body.description_md,
+                parse_media_kind(&body.kind),
+                clean_tags,
+                body.duration_ms,
+                chapters,
+                tier_id,
+            )
+            .await
+    } else {
+        state
+            .daemon
+            .node()
+            .publish_media_full(
+                &effective_media_path,
+                thumb_buf.as_deref(),
+                vtt_buf.as_deref(),
+                title,
+                body.description_md,
+                parse_media_kind(&body.kind),
+                None,
+                clean_tags,
+                body.duration_ms,
+                chapters,
+            )
+            .await
+    };
 
     let transcript_for_search = if let Some(ref vp) = vtt_buf {
         tokio::fs::read_to_string(vp)
@@ -3387,6 +3476,411 @@ async fn api_ai_auto_caption(
         })),
     )
         .into_response()
+}
+
+/// Lists all local playlists with their resolved playable `CreationDto` episode items.
+async fn api_list_playlists(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let known = collect_all_known_creations(&state).await;
+    let raw = state
+        .daemon
+        .node()
+        .store()
+        .list_playlists()
+        .unwrap_or_default();
+    let playlists: Vec<_> = raw
+        .into_iter()
+        .map(|p| {
+            let items: Vec<CreationDto> = p
+                .items
+                .into_iter()
+                .filter_map(|(ch, slug)| known.get(&(ch.to_hex(), slug)).cloned())
+                .collect();
+            serde_json::json!({
+                "playlist_id": p.playlist_id,
+                "owner": p.owner_id.to_hex(),
+                "title": p.title,
+                "description": p.description,
+                "created_at": p.created_at,
+                "updated_at": p.updated_at,
+                "items": items,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "playlists": playlists }))
+}
+
+#[derive(Deserialize)]
+struct CreatePlaylistBody {
+    title: String,
+    #[serde(default)]
+    description: String,
+}
+
+async fn api_create_playlist(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<CreatePlaylistBody>,
+) -> impl IntoResponse {
+    let title = body.title.trim();
+    if title.is_empty() || title.chars().count() > 100 {
+        return (StatusCode::BAD_REQUEST, "playlist title must be 1..100 characters").into_response();
+    }
+    let now = unix_now();
+    let rand = localpeer_node::iroh_secret_key_random();
+    let pid = format!("pl-{now}-{:02x}{:02x}{:02x}", rand[0], rand[1], rand[2]);
+    let owner = state.daemon.node().channel_id();
+    match state
+        .daemon
+        .node()
+        .store()
+        .create_playlist(&pid, &owner, title, body.description.trim(), now)
+    {
+        Ok(pl) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "playlist_id": pl.playlist_id,
+                "title": pl.title,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PlaylistItemBody {
+    playlist_id: String,
+    creator: String,
+    slug: String,
+}
+
+async fn api_add_playlist_item(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<PlaylistItemBody>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(body.creator.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    match state.daemon.node().store().add_playlist_item(
+        body.playlist_id.trim(),
+        &creator,
+        body.slug.trim(),
+        unix_now(),
+    ) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+async fn api_remove_playlist_item(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<PlaylistItemBody>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(body.creator.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    match state.daemon.node().store().remove_playlist_item(
+        body.playlist_id.trim(),
+        &creator,
+        body.slug.trim(),
+        unix_now(),
+    ) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DeletePlaylistBody {
+    playlist_id: String,
+}
+
+async fn api_delete_playlist(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<DeletePlaylistBody>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .store()
+        .delete_playlist(body.playlist_id.trim())
+    {
+        Ok(deleted) => (StatusCode::OK, Json(serde_json::json!({ "deleted": deleted })))
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Lists this creator's configured membership tiers plus issued & held `MembershipPass`es.
+async fn api_memberships(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let self_ch = state.daemon.node().channel_id();
+    let tiers: Vec<_> = state
+        .daemon
+        .node()
+        .store()
+        .list_membership_tiers(&self_ch)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(tier_id, created_at)| serde_json::json!({ "tier_id": tier_id, "created_at": created_at }))
+        .collect();
+    let now = unix_now();
+    let passes: Vec<_> = state
+        .daemon
+        .node()
+        .store()
+        .list_membership_passes()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|env| {
+            let p = env.payload;
+            serde_json::json!({
+                "creator": p.creator.to_hex(),
+                "member": p.member.to_hex(),
+                "tier_id": p.tier_id,
+                "valid_until": p.valid_until,
+                "active": p.is_active_at(now),
+                "is_issued_by_me": p.creator == self_ch,
+                "is_held_by_me": p.member == self_ch,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "my_channel_id": self_ch.to_hex(),
+        "tiers": tiers,
+        "passes": passes,
+    }))
+}
+
+#[derive(Deserialize)]
+struct IssuePassBody {
+    member_channel_id: String,
+    #[serde(default = "default_tier_id")]
+    tier_id: String,
+    #[serde(default = "default_valid_days")]
+    valid_days: u64,
+}
+
+fn default_tier_id() -> String {
+    "supporter".to_string()
+}
+
+fn default_valid_days() -> u64 {
+    30
+}
+
+async fn api_issue_membership_pass(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<IssuePassBody>,
+) -> impl IntoResponse {
+    let Ok(member) = ChannelId::from_hex(body.member_channel_id.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid supporter 64-hex ChannelId").into_response();
+    };
+    match state
+        .daemon
+        .node()
+        .issue_member_pass_token(member, body.tier_id.trim(), body.valid_days)
+    {
+        Ok((env, token)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "tier_id": env.payload.tier_id,
+                "member": env.payload.member.to_hex(),
+                "valid_until": env.payload.valid_until,
+                "pass_token": token,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportPassBody {
+    pass_token: String,
+}
+
+async fn api_import_membership_pass(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<ImportPassBody>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .import_member_pass_token(body.pass_token.trim())
+    {
+        Ok(env) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "creator": env.payload.creator.to_hex(),
+                "tier_id": env.payload.tier_id,
+                "valid_until": env.payload.valid_until,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Decrypts an `XChaCha20-Poly1305` members-only blob locally and streams it with HTTP `206`
+/// byte-range support so `<video>` seeks smoothly (0% platform cut, zero cloud DRM servers).
+async fn api_member_stream(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, blob_hex, tier_id)): Path<(String, String, String)>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(creator_hex.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(blob_hex.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid blob hex").into_response();
+    };
+    let plaintext = match state
+        .daemon
+        .node()
+        .read_decrypted_member_blob(creator, blob, tier_id.trim())
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+    };
+
+    let total = plaintext.len();
+    if total == 0 {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, "0")
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    // Parse optional `Range: bytes=start-end` header for smooth seeking inside decrypted videos.
+    if let Some(raw_range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+        && let Some(spec) = raw_range.trim().strip_prefix("bytes=")
+        && let Some((raw_s, raw_e)) = spec.split(',').next().and_then(|f| f.trim().split_once('-'))
+        && let Ok(start) = raw_s.parse::<usize>()
+        && start < total
+    {
+        let end = if raw_e.is_empty() {
+            total - 1
+        } else {
+            raw_e.parse::<usize>().unwrap_or(total - 1).min(total - 1)
+        };
+        if end >= start {
+            let slice = plaintext[start..=end].to_vec();
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_TYPE, "video/mp4")
+                .header(header::CONTENT_LENGTH, slice.len().to_string())
+                .header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {start}-{end}/{total}"),
+                )
+                .body(Body::from(slice))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(header::CONTENT_LENGTH, total.to_string())
+        .body(Body::from(plaintext))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+#[derive(Deserialize)]
+struct PollRssBody {
+    /// Optional explicit feed URLs (used for 100% offline testing against `mock-youtube` or
+    /// custom RSS feeds; when empty, polls all imported subscriptions' public Atom feeds).
+    #[serde(default)]
+    feed_urls: Vec<String>,
+}
+
+/// Polls public unauthenticated Atom XML feeds (zero cookies, zero Google login) and upgrades
+/// any video mirrored on LocalPeer into a direct native P2P watch link.
+async fn api_poll_subscriptions_rss(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<PollRssBody>,
+) -> impl IntoResponse {
+    let urls: Vec<(String, String)> = if !body.feed_urls.is_empty() {
+        body.feed_urls
+            .into_iter()
+            .filter(|u| is_safe_external_url(u))
+            .take(25)
+            .map(|u| ("RSS Feed".to_string(), u))
+            .collect()
+    } else {
+        state
+            .imported_subs
+            .read()
+            .await
+            .iter()
+            .filter_map(|s| {
+                let url = s.feed_url.clone()?;
+                if is_safe_external_url(&url) {
+                    Some((s.title.clone(), url))
+                } else {
+                    None
+                }
+            })
+            .take(25)
+            .collect()
+    };
+
+    let known = collect_all_known_creations(&state).await;
+    let poller = UnauthenticatedAtomPoller::new();
+    let mut feed_items = Vec::new();
+    let mut errors = 0usize;
+
+    for (ch_title, url) in &urls {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            poller.poll_atom_feed(url),
+        )
+        .await
+        {
+            Ok(Ok(items)) => {
+                for item in items.into_iter().take(10) {
+                    let native_match = known.values().find(|c| {
+                        c.youtube_mirror_video_id
+                            .as_deref()
+                            .is_some_and(|m| m.eq_ignore_ascii_case(&item.video_id))
+                    });
+                    feed_items.push(serde_json::json!({
+                        "video_id": item.video_id,
+                        "channel_id": item.channel_id,
+                        "channel_title": ch_title,
+                        "title": item.title,
+                        "watch_url": item.watch_url,
+                        "published_rfc3339": item.published_rfc3339,
+                        "native_p2p_match": native_match.map(|c| serde_json::json!({
+                            "creator": c.creator,
+                            "creator_handle": c.creator_handle,
+                            "blob": c.blob,
+                            "slug": c.slug,
+                            "watch_target": format!("{}/{}", c.creator, c.blob),
+                        })),
+                    }));
+                }
+            }
+            _ => errors += 1,
+        }
+    }
+
+    feed_items.sort_by(|a, b| {
+        b["published_rfc3339"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(a["published_rfc3339"].as_str().unwrap_or(""))
+    });
+
+    Json(serde_json::json!({
+        "feeds_polled": urls.len(),
+        "errors": errors,
+        "items": feed_items,
+    }))
 }
 
 fn unix_now() -> u64 {

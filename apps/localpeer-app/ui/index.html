@@ -395,6 +395,7 @@
       <button class="nav-btn" data-tab="history">History</button>
       <button class="nav-btn" data-tab="watchlater">Watch Later</button>
       <button class="nav-btn" data-tab="liked">Liked Videos</button>
+      <button class="nav-btn" data-tab="playlists">Playlists</button>
       <div class="nav-divider"></div>
       <button class="nav-btn" id="btn-enter-studio" style="color:var(--cyan)">LocalPeer Studio →</button>
     </div>
@@ -500,6 +501,28 @@
             <tbody id="imported-subs-rows"></tbody>
           </table>
         </div>
+
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <h3>Day-1 Legacy Subscriptions Feed (Unauthenticated Atom RSS · Zero Google Login)</h3>
+              <p class="muted" style="margin-top:4px">Browse the newest uploads from your imported channels right away—any video mirrored on LocalPeer automatically upgrades to ad-free P2P streaming.</p>
+            </div>
+            <button class="btn" id="btn-poll-rss">Refresh RSS Feeds</button>
+          </div>
+          <div class="muted" id="rss-poll-status" style="margin-top:8px"></div>
+          <div id="rss-feed-grid" class="video-grid" style="margin-top:12px"></div>
+        </div>
+
+        <div class="card">
+          <h3>Unlock Members-Only Content (Import Creator <code>LP_PASS1</code> Pass)</h3>
+          <div class="row">
+            <input id="sub-pass-token" class="mono" placeholder="Paste LP_PASS1:... pass token from creator" style="flex:1;min-width:260px" />
+            <button class="btn secondary" id="btn-import-pass">Unlock Membership</button>
+          </div>
+          <div class="muted" id="sub-pass-status" style="margin-top:8px"></div>
+        </div>
+
         <details class="advanced">
           <summary>Advanced: Subscribe &amp; Auto-Pin by ChannelId or Peer Ticket</summary>
           <div class="row">
@@ -524,6 +547,21 @@
         <h2 style="margin-bottom:14px">Liked Videos</h2>
         <div id="liked-grid" class="video-grid"></div>
       </section>
+      <section id="tab-playlists" class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px">
+          <h2>Playlists &amp; Series</h2>
+        </div>
+        <div class="card">
+          <h3>Create New Playlist</h3>
+          <div class="row">
+            <input id="pl-new-title" placeholder="Playlist title (e.g. Local AI Course)" style="flex:1;min-width:200px" />
+            <input id="pl-new-desc" placeholder="Short description (optional)" style="flex:1;min-width:200px" />
+            <button class="btn" id="btn-create-playlist">Create Playlist</button>
+          </div>
+          <div class="muted" id="pl-status" style="margin-top:8px"></div>
+        </div>
+        <div id="playlists-container"></div>
+      </section>
 
       <!-- Viewer: 2-Column YouTube Watch Page -->
       <section id="tab-viewer" class="panel">
@@ -544,6 +582,7 @@
                 <button class="btn secondary sm" id="btn-theater">Theater (T)</button>
                 <button class="btn secondary sm" id="btn-pip">PiP</button>
                 <button class="btn secondary sm" id="btn-watch-later">+ Watch Later</button>
+                <select id="watch-pl-select" style="width:auto;padding:4px 8px;font-size:12px"><option value="">+ Add to Playlist...</option></select>
                 <label class="pill" style="cursor:pointer;padding:3px 9px">
                   <input type="checkbox" id="chk-autoplay" checked style="width:auto" /> Autoplay
                 </label>
@@ -551,6 +590,15 @@
             </div>
 
             <div id="chapters-bar" class="chapters-bar" style="display:none"></div>
+            <div id="member-lock-box" class="card" style="display:none;margin-top:12px;border-color:rgba(245,158,11,0.5)">
+              <strong>★ Members-Only Encrypted Video (<code>XChaCha20-Poly1305</code>)</strong>
+              <p class="muted" id="member-lock-msg" style="margin-top:4px">Paste your creator-issued <code>LP_PASS1</code> Membership Pass below to decrypt and watch locally (0% platform cut).</p>
+              <div class="row">
+                <input id="watch-pass-token" class="mono" placeholder="Paste LP_PASS1:... pass token" style="flex:1" />
+                <button class="btn sm" id="btn-watch-unlock">Unlock &amp; Play</button>
+              </div>
+              <div class="muted" id="watch-pass-status" style="margin-top:6px"></div>
+            </div>
 
             <div class="watch-title" id="now-playing-title">Select a video to watch</div>
             <div class="watch-bar">
@@ -609,7 +657,7 @@
           </div>
 
           <div class="watch-sidebar">
-            <h4 style="margin-bottom:10px;color:var(--muted);font-size:13px;text-transform:uppercase;letter-spacing:0.06em">Up Next</h4>
+            <h4 id="upnext-heading" style="margin-bottom:10px;color:var(--muted);font-size:13px;text-transform:uppercase;letter-spacing:0.06em">Up Next</h4>
             <div id="upnext-list"></div>
           </div>
         </div>
@@ -786,6 +834,28 @@
             <button class="btn" id="btn-sponsor">Activate Across Catalog</button>
           </div>
           <div class="muted" id="sp-status" style="margin-top:8px"></div>
+        </div>
+
+        <div class="card" style="border-color:rgba(34,211,238,0.4)">
+          <h3>0%-Cut Encrypted Memberships (<code>XChaCha20-Poly1305</code> · Zero Platform Fees)</h3>
+          <p class="muted" style="margin:6px 0 12px">
+            Publish supporter-only videos in Step 3 of the Upload Wizard. Issue an X25519-sealed <code>LP_PASS1</code> pass token directly to paying fans—only their key can decrypt the video.
+          </p>
+          <div class="row">
+            <input id="mem-supporter-id" class="mono" placeholder="Supporter's 64-hex ChannelId" style="flex:2;min-width:240px" />
+            <input id="mem-tier-id" value="supporter" placeholder="Tier (e.g. supporter)" style="flex:1;min-width:120px" />
+            <input id="mem-valid-days" type="number" value="30" min="1" max="3650" style="width:90px" title="Valid days" />
+            <button class="btn" id="btn-issue-pass">Issue Membership Pass</button>
+          </div>
+          <div class="row" id="issued-pass-row" style="display:none;margin-top:10px">
+            <input id="issued-pass-box" class="mono" readonly style="flex:1" />
+            <button class="btn secondary sm" id="btn-copy-issued-pass">Copy LP_PASS1 Token</button>
+          </div>
+          <div class="muted" id="mem-issue-status" style="margin-top:8px"></div>
+          <table>
+            <thead><tr><th>Role</th><th>Tier</th><th>Channel</th><th>Status</th></tr></thead>
+            <tbody id="memberships-rows"></tbody>
+          </table>
         </div>
       </section>
 
@@ -1095,6 +1165,14 @@
                     <option value="unlisted">Unlisted — Only people with your link can watch</option>
                   </select>
                 </div>
+                <div class="field">
+                  <label>Monetization / Access Gate (0% Cut)</label>
+                  <select id="pub-member-tier">
+                    <option value="" selected>Free for Everyone</option>
+                    <option value="supporter">Members-Only: Supporter Tier (XChaCha20-Poly1305 Encrypted)</option>
+                    <option value="vip">Members-Only: VIP Tier (XChaCha20-Poly1305 Encrypted)</option>
+                  </select>
+                </div>
                 <div class="card" style="background:var(--surface-2);margin-top:12px">
                   <strong>Ready to Publish</strong>
                   <p class="muted" style="margin-top:6px">
@@ -1177,6 +1255,8 @@
       if (tab === "analytics") loadAnalytics();
       if (tab === "community") loadInbox();
       if (tab === "live-studio") refreshLiveStreams();
+      if (tab === "playlists") loadPlaylists();
+      if (tab === "earn") loadMemberships();
       if (["history", "watchlater", "liked"].includes(tab)) loadLibrary();
     }
 
@@ -1278,7 +1358,14 @@
       if (document.pictureInPictureElement) document.exitPictureInPicture?.();
       else video.requestPictureInPicture?.().catch(() => {});
     });
+    let activePlaylist = null;
+    let activePlaylistIdx = 0;
     video.addEventListener("ended", () => {
+      if (activePlaylist && activePlaylist.items && activePlaylistIdx + 1 < activePlaylist.items.length) {
+        activePlaylistIdx += 1;
+        loadCreation(activePlaylist.items[activePlaylistIdx], 0, true);
+        return;
+      }
       if (document.getElementById("chk-autoplay").checked && currentCreation) {
         const next = allKnownItems.find((i) => !(i.creator === currentCreation.creator && i.slug === currentCreation.slug));
         if (next) loadCreation(next);
@@ -1335,7 +1422,7 @@
         <div class="card-body">
           <div class="avatar" data-ch="1">${avatarInnerHtml(item.creator_avatar_url, item.creator_handle)}</div>
           <div class="card-meta">
-            <div class="card-title">${escapeHtml(item.title)}</div>
+            <div class="card-title">${item.member_tier_key_id ? `<span class="badge live" style="margin-left:0;margin-right:5px">★ Members</span>` : ""}${escapeHtml(item.title)}</div>
             <div class="card-sub"><span class="link-handle" data-ch="1">${escapeHtml(item.creator_handle)}</span></div>
             <div class="card-sub">${fmtAgo(item.published_at)} · ${fmtBytes(item.byte_len)}${resumeSec > 5 ? ` · Resume ${fmtDuration(resumeSec * 1000)}` : ""}</div>
           </div>
@@ -1778,6 +1865,7 @@
             duration_ms: detectedDurationMs,
             chapters,
             youtube_mirror_video_id: document.getElementById("pub-yt-id").value.trim() || null,
+            member_tier_id: document.getElementById("pub-member-tier").value || null,
           }),
         });
         if (!res.ok) throw new Error(await res.text());
@@ -2076,7 +2164,31 @@
 
     function renderUpNext() {
       const box = document.getElementById("upnext-list");
+      const heading = document.getElementById("upnext-heading");
       box.innerHTML = "";
+      if (activePlaylist && activePlaylist.items?.length) {
+        heading.textContent = `Playlist: ${activePlaylist.title} (${activePlaylistIdx + 1} / ${activePlaylist.items.length})`;
+        activePlaylist.items.forEach((item, idx) => {
+          const row = document.createElement("div");
+          row.className = "upnext-card";
+          if (idx === activePlaylistIdx) row.style.borderColor = "var(--cyan)";
+          const dur = fmtDuration(item.duration_ms);
+          row.innerHTML = `
+            <div class="upnext-thumb">
+              ${item.thumbnail_url ? `<img src="${item.thumbnail_url}" alt="" />` : `#${idx + 1}`}
+              ${dur ? `<span class="dur-badge">${dur}</span>` : ""}
+            </div>
+            <div style="min-width:0">
+              <div class="card-title" style="font-size:13px">${idx + 1}. ${escapeHtml(item.title)}</div>
+              <div class="card-sub">${escapeHtml(item.creator_handle)}</div>
+            </div>
+          `;
+          row.addEventListener("click", () => { activePlaylistIdx = idx; loadCreation(item, 0, true); });
+          box.appendChild(row);
+        });
+        return;
+      }
+      heading.textContent = "Up Next";
       const related = allKnownItems.filter((i) => !currentCreation || !(i.creator === currentCreation.creator && i.slug === currentCreation.slug));
       if (!related.length) {
         box.innerHTML = `<div class="muted">More videos from creators across the P2P network will appear here.</div>`;
@@ -2102,9 +2214,11 @@
       }
     }
 
-    async function loadCreation(c, resumeSec = 0) {
+    async function loadCreation(c, resumeSec = 0, keepPlaylist = false) {
+      if (!keepPlaylist) activePlaylist = null;
       currentCreation = c;
       showHiddenComments = false;
+      document.getElementById("member-lock-box").style.display = "none";
       if (isStudioMode) setMode(false);
       document.getElementById("social-sync-note").textContent = "";
       document.getElementById("tip-drawer").style.display = "none";
@@ -2153,9 +2267,21 @@
       const res = await fetch("/api/watch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ creator: c.creator, blob: c.blob, byte_len: c.byte_len || 0 }),
+        body: JSON.stringify({
+          creator: c.creator,
+          blob: c.blob,
+          byte_len: c.byte_len || 0,
+          member_tier_key_id: c.member_tier_key_id || null,
+        }),
       });
-      if (res.ok) {
+      if (res.status === 403) {
+        const msg = await res.text();
+        video.removeAttribute("src");
+        video.load();
+        document.getElementById("member-lock-box").style.display = "block";
+        document.getElementById("member-lock-msg").textContent = msg;
+        pStatus.textContent = "Locked Members-Only Video (import LP_PASS1 pass below)";
+      } else if (res.ok) {
         const info = await res.json();
         video.src = info.stream_url;
         if (c.caption_url) {
@@ -2170,9 +2296,11 @@
         if (resumeSec > 3) {
           video.onloadedmetadata = () => { video.currentTime = resumeSec; video.onloadedmetadata = null; };
         }
-        pStatus.textContent = info.fetched_from_network
-          ? (info.progressive ? "Progressive P2P stream ready (instant seek)" : "Streamed & verified over P2P swarm")
-          : "Playing from local vault";
+        pStatus.textContent = info.member_decrypted
+          ? "Decrypted locally via XChaCha20-Poly1305 (0% Platform Cut)"
+          : info.fetched_from_network
+            ? (info.progressive ? "Progressive P2P stream ready (instant seek)" : "Streamed & verified over P2P swarm")
+            : "Playing from local vault";
 
         // Record Watch History immediately & periodically save playback position.
         fetch("/api/history", {
@@ -2901,8 +3029,216 @@
       }
     }
 
+    // === Playlists, 0%-Cut Encrypted Memberships & Day-1 RSS Feed Handlers ===
+    let cachedPlaylists = [];
+    async function loadPlaylists() {
+      const res = await fetch("/api/playlists");
+      if (!res.ok) return;
+      const data = await res.json();
+      cachedPlaylists = data.playlists || [];
+
+      const sel = document.getElementById("watch-pl-select");
+      sel.innerHTML = `<option value="">+ Add to Playlist...</option>` +
+        cachedPlaylists.map((p) => `<option value="${escapeHtml(p.playlist_id)}">${escapeHtml(p.title)} (${(p.items || []).length})</option>`).join("");
+
+      const box = document.getElementById("playlists-container");
+      box.innerHTML = "";
+      if (!cachedPlaylists.length) {
+        box.innerHTML = `<div class="card"><span class="muted">No playlists yet. Create one above to organize series, courses, or favorites!</span></div>`;
+        return;
+      }
+      for (const pl of cachedPlaylists) {
+        const card = document.createElement("div");
+        card.className = "card";
+        const items = pl.items || [];
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <h3>${escapeHtml(pl.title)} <span class="pill">${items.length} video(s)</span></h3>
+              <div class="muted" style="margin-top:4px">${escapeHtml(pl.description || "")}</div>
+            </div>
+            <div class="row" style="margin-top:0">
+              ${items.length ? `<button class="btn sm" data-play-all="1">▶ Play All</button>` : ""}
+              <button class="btn danger sm" data-del-pl="1">Delete</button>
+            </div>
+          </div>
+          <div class="video-grid" style="margin-top:12px" data-pl-grid="1"></div>
+        `;
+        const grid = card.querySelector('[data-pl-grid="1"]');
+        items.forEach((item, idx) => {
+          const vc = buildVideoCard(item);
+          vc.addEventListener("click", (e) => {
+            if (e.target.closest("button") || e.target.closest("[data-ch]")) return;
+            activePlaylist = pl;
+            activePlaylistIdx = idx;
+            loadCreation(item, 0, true);
+          }, true);
+          grid.appendChild(vc);
+        });
+        const playAll = card.querySelector('[data-play-all="1"]');
+        if (playAll) {
+          playAll.addEventListener("click", () => {
+            activePlaylist = pl;
+            activePlaylistIdx = 0;
+            loadCreation(items[0], 0, true);
+          });
+        }
+        card.querySelector('[data-del-pl="1"]').addEventListener("click", async () => {
+          if (!confirm(`Delete playlist "${pl.title}"?`)) return;
+          await fetch("/api/playlists/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ playlist_id: pl.playlist_id }),
+          });
+          loadPlaylists();
+        });
+        box.appendChild(card);
+      }
+    }
+
+    document.getElementById("btn-create-playlist").addEventListener("click", async () => {
+      const title = document.getElementById("pl-new-title").value.trim();
+      const description = document.getElementById("pl-new-desc").value.trim();
+      const out = document.getElementById("pl-status");
+      if (!title) { out.textContent = "Enter a playlist title first."; return; }
+      const res = await fetch("/api/playlists/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, description }),
+      });
+      if (res.ok) {
+        document.getElementById("pl-new-title").value = "";
+        document.getElementById("pl-new-desc").value = "";
+        out.textContent = "Playlist created!";
+        await loadPlaylists();
+      } else {
+        out.textContent = "Error: " + (await res.text());
+      }
+    });
+
+    document.getElementById("watch-pl-select").addEventListener("change", async (e) => {
+      const playlist_id = e.target.value;
+      if (!playlist_id || !currentCreation) return;
+      const res = await fetch("/api/playlists/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ playlist_id, creator: currentCreation.creator, slug: currentCreation.slug }),
+      });
+      document.getElementById("social-sync-note").textContent = res.ok ? "Added video to playlist!" : "Error: " + (await res.text());
+      e.target.value = "";
+      loadPlaylists();
+    });
+
+    async function loadMemberships() {
+      const res = await fetch("/api/memberships");
+      if (!res.ok) return;
+      const data = await res.json();
+      const tbody = document.getElementById("memberships-rows");
+      tbody.innerHTML = "";
+      const passes = data.passes || [];
+      if (!passes.length) {
+        tbody.innerHTML = `<tr><td colspan="4" class="muted">No membership passes issued or held yet.</td></tr>`;
+        return;
+      }
+      for (const p of passes) {
+        const tr = document.createElement("tr");
+        const role = p.is_issued_by_me ? "Issued by You" : "Held Pass";
+        const peerHex = p.is_issued_by_me ? p.member : p.creator;
+        tr.innerHTML = `<td>${role}</td><td><span class="pill">${escapeHtml(p.tier_id)}</span></td><td class="mono">${escapeHtml(peerHex.slice(0, 20))}…</td><td><span class="pill ${p.active ? "online" : ""}">${p.active ? "Active" : "Expired"}</span></td>`;
+        tbody.appendChild(tr);
+      }
+    }
+
+    document.getElementById("btn-issue-pass").addEventListener("click", async () => {
+      const member_channel_id = document.getElementById("mem-supporter-id").value.trim();
+      const tier_id = document.getElementById("mem-tier-id").value.trim() || "supporter";
+      const valid_days = parseInt(document.getElementById("mem-valid-days").value || "30", 10) || 30;
+      const out = document.getElementById("mem-issue-status");
+      const res = await fetch("/api/memberships/issue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ member_channel_id, tier_id, valid_days }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        document.getElementById("issued-pass-box").value = info.pass_token;
+        document.getElementById("issued-pass-row").style.display = "flex";
+        out.textContent = `Issued signed X25519 pass for tier "${info.tier_id}"! Send this LP_PASS1 token directly to your supporter.`;
+        loadMemberships();
+      } else {
+        out.textContent = "Error: " + (await res.text());
+      }
+    });
+    document.getElementById("btn-copy-issued-pass").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("issued-pass-box").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy LP_PASS1 Token"), 1400);
+    });
+
+    async function importPassToken(token, statusEl, reloadVideo) {
+      if (!token) { statusEl.textContent = "Paste a LP_PASS1:... pass token first."; return; }
+      const res = await fetch("/api/memberships/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pass_token: token }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        statusEl.textContent = `Unlocked tier "${info.tier_id}"!`;
+        if (reloadVideo && currentCreation) await loadCreation(currentCreation);
+      } else {
+        statusEl.textContent = "Pass rejected: " + (await res.text());
+      }
+    }
+    document.getElementById("btn-import-pass").addEventListener("click", () => {
+      importPassToken(document.getElementById("sub-pass-token").value.trim(), document.getElementById("sub-pass-status"), false);
+    });
+    document.getElementById("btn-watch-unlock").addEventListener("click", () => {
+      importPassToken(document.getElementById("watch-pass-token").value.trim(), document.getElementById("watch-pass-status"), true);
+    });
+
+    document.getElementById("btn-poll-rss").addEventListener("click", async () => {
+      const out = document.getElementById("rss-poll-status");
+      const grid = document.getElementById("rss-feed-grid");
+      out.textContent = "Polling unauthenticated public Atom XML feeds (zero cookies / zero Google login)...";
+      const res = await fetch("/api/subscriptions/poll-rss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ feed_urls: [] }),
+      });
+      if (!res.ok) { out.textContent = "RSS error: " + (await res.text()); return; }
+      const data = await res.json();
+      const items = data.items || [];
+      out.textContent = `Polled ${data.feeds_polled} channel feed(s) -> ${items.length} recent video(s).`;
+      grid.innerHTML = "";
+      if (!items.length) {
+        grid.innerHTML = `<div class="muted">Import YouTube / FreeTube / NewPipe / OPML subscriptions above first, then click Refresh RSS Feeds.</div>`;
+        return;
+      }
+      for (const item of items) {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.style.marginBottom = "0";
+        const p2p = item.native_p2p_match;
+        card.innerHTML = `
+          <div style="font-weight:600;margin-bottom:6px">${escapeHtml(item.title)}</div>
+          <div class="muted" style="margin-bottom:10px">${escapeHtml(item.channel_title)} · ${escapeHtml((item.published_rfc3339 || "").slice(0, 10))}</div>
+          ${p2p
+            ? `<button class="btn sm" data-watch-p2p="1">Watch Ad-Free Native P2P</button>`
+            : `<a class="btn secondary sm" href="${safeHref(item.watch_url)}" target="_blank" rel="noopener noreferrer">Open External Video</a>`}
+        `;
+        if (p2p) {
+          card.querySelector('[data-watch-p2p="1"]').addEventListener("click", async () => {
+            const r = await fetch(`/api/resolve-watch?target=${encodeURIComponent(p2p.watch_target)}`);
+            if (r.ok) loadCreation(await r.json());
+          });
+        }
+        grid.appendChild(card);
+      }
+    });
+
     refresh().then(async () => {
-      await refreshLiveStreams();
+      await Promise.all([refreshLiveStreams(), loadPlaylists()]);
       await handleInitialDeepLink();
       refreshDiscover(true);
     });
