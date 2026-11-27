@@ -21,10 +21,10 @@ use iroh_gossip::{Event as GossipEvent, Gossip, GossipSender};
 use iroh_mainline_address_lookup::DhtAddressLookup;
 use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddressLookup};
 use localpeer_proto::{
-    BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, LicenseKind, MediaKind,
-    MediaRendition, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity,
-    SponsorSlotManifest, ThreadModerationList, canonical_cbor_bytes, compute_pow, format_handle,
-    normalize_slug,
+    BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment, CommentEntry,
+    CreationManifest, LicenseKind, MediaKind, MediaRendition, PaymentMethod, ReactionEntry,
+    SignedBoost, SignedEnvelope, SigningIdentity, SponsorSlotManifest, ThreadModerationList,
+    canonical_cbor_bytes, compute_pow, format_handle, normalize_slug,
 };
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
@@ -478,26 +478,108 @@ impl LocalPeerNode {
     }
 
     /// Sign, store, and (if public discovery is enabled) broadcast this node's `ChannelProfile`.
+    /// Preserves existing avatar, banner, and payment links if already configured.
     pub async fn publish_channel_profile(
         &self,
         display_name: String,
         preferred_slug: String,
         bio_md: String,
     ) -> Result<SignedEnvelope<ChannelProfile>, NodeError> {
+        let existing = self
+            .store
+            .get_channel_profile(&self.identity.channel_id())
+            .await
+            .ok()
+            .flatten()
+            .map(|e| e.payload);
+        let payment_links = existing
+            .as_ref()
+            .map(|p| p.payment_links.clone())
+            .unwrap_or_default();
+        self.publish_channel_profile_full(
+            display_name,
+            preferred_slug,
+            bio_md,
+            None,
+            None,
+            payment_links,
+        )
+        .await
+    }
+
+    /// Sign, store, and broadcast a full `ChannelProfile` including optional avatar/banner image
+    /// uploads and non-custodial viewer-to-creator payment/tip links.
+    pub async fn publish_channel_profile_full(
+        &self,
+        display_name: String,
+        preferred_slug: String,
+        bio_md: String,
+        avatar_path: Option<&Path>,
+        banner_path: Option<&Path>,
+        payment_links: Vec<PaymentMethod>,
+    ) -> Result<SignedEnvelope<ChannelProfile>, NodeError> {
+        let existing = self
+            .store
+            .get_channel_profile(&self.identity.channel_id())
+            .await
+            .ok()
+            .flatten()
+            .map(|e| e.payload);
+
+        let avatar_blob = if let Some(ap) = avatar_path {
+            let abs = std::path::absolute(ap)
+                .map_err(|e| NodeError::Storage(format!("resolve avatar path: {e}")))?;
+            let info = self
+                .blobs
+                .blobs()
+                .add_path(&abs)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import avatar into iroh-blobs: {e:#}")))?;
+            Some(BlobHash::from_bytes(*info.hash.as_bytes()))
+        } else {
+            existing.as_ref().and_then(|p| p.avatar_blob)
+        };
+
+        let banner_blob = if let Some(bp) = banner_path {
+            let abs = std::path::absolute(bp)
+                .map_err(|e| NodeError::Storage(format!("resolve banner path: {e}")))?;
+            let info = self
+                .blobs
+                .blobs()
+                .add_path(&abs)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import banner into iroh-blobs: {e:#}")))?;
+            Some(BlobHash::from_bytes(*info.hash.as_bytes()))
+        } else {
+            existing.as_ref().and_then(|p| p.banner_blob)
+        };
+
         let now = unix_now();
+        let next_seq = existing
+            .as_ref()
+            .map(|p| p.seq.saturating_add(1).max(now))
+            .unwrap_or(now);
         let slug = normalize_slug(&preferred_slug)?;
         let profile = ChannelProfile {
             display_name,
             slug,
-            vanity_domain: None,
+            vanity_domain: existing.as_ref().and_then(|p| p.vanity_domain.clone()),
             bio: bio_md,
-            avatar_blob: None,
-            avatar_phash: None,
-            banner_blob: None,
-            topics: vec![],
-            blossom_mirrors: vec![],
-            payment_links: vec![],
-            seq: now,
+            avatar_blob,
+            avatar_phash: existing.as_ref().and_then(|p| p.avatar_phash),
+            banner_blob,
+            topics: existing
+                .as_ref()
+                .map(|p| p.topics.clone())
+                .unwrap_or_default(),
+            blossom_mirrors: existing
+                .as_ref()
+                .map(|p| p.blossom_mirrors.clone())
+                .unwrap_or_default(),
+            payment_links,
+            seq: next_seq,
         };
         let env = SignedEnvelope::sign(&self.identity, now, profile)?;
         self.store.put_channel_profile(env.clone()).await?;
@@ -768,6 +850,37 @@ impl LocalPeerNode {
         tags: Vec<String>,
         duration_ms: Option<u64>,
     ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        self.publish_media_full(
+            file_path,
+            thumbnail_path,
+            None,
+            title,
+            description_md,
+            kind,
+            slug_override,
+            tags,
+            duration_ms,
+            vec![],
+        )
+        .await
+    }
+
+    /// Full Studio publish pipeline: media file + optional 16:9 thumbnail + optional `.vtt`
+    /// captions + interactive timeline chapters, signed and broadcast to gossip & Mainline DHT.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_media_full(
+        &self,
+        file_path: &Path,
+        thumbnail_path: Option<&Path>,
+        caption_vtt_path: Option<&Path>,
+        title: String,
+        description_md: String,
+        kind: MediaKind,
+        slug_override: Option<String>,
+        tags: Vec<String>,
+        duration_ms: Option<u64>,
+        chapters: Vec<ChapterSegment>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
         // `iroh-blobs::add_path` requires an absolute path; normalize relative paths (e.g. `.localpeer/uploads/...`)
         // using `std::path::absolute` (avoids Windows `\\?\` verbatim prefix quirks from `canonicalize`).
         let abs_media_path = std::path::absolute(file_path)
@@ -803,6 +916,25 @@ impl LocalPeerNode {
             None
         };
 
+        let captions = if let Some(vp) = caption_vtt_path {
+            let abs_vtt = std::path::absolute(vp)
+                .map_err(|e| NodeError::Storage(format!("resolve captions path: {e}")))?;
+            let v_info = self
+                .blobs
+                .blobs()
+                .add_path(&abs_vtt)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import captions into iroh-blobs: {e:#}")))?;
+            vec![CaptionTrack {
+                lang: "en".to_string(),
+                label: "English".to_string(),
+                vtt_blob: BlobHash::from_bytes(*v_info.hash.as_bytes()),
+            }]
+        } else {
+            vec![]
+        };
+
         let now = unix_now();
         let slug = match slug_override {
             Some(s) => normalize_slug(&s)?,
@@ -828,8 +960,8 @@ impl LocalPeerNode {
                 sha256_mirror: None,
             }],
             thumbnail_blob,
-            captions: vec![],
-            chapters: vec![],
+            captions,
+            chapters,
             tags,
             license: LicenseKind::AllRightsReserved,
             provenance_phash: None,
@@ -1202,15 +1334,25 @@ impl LocalPeerNode {
         Ok(env)
     }
 
-    /// Post a signed comment (mining micro-PoW off the async executor when commenting on a remote
-    /// creator's video) and push it live over `LOCALPEER_SYNC_ALPN` to the creator's node.
-    ///
-    /// Returns `(signed_comment, delivered_to_creator)`.
+    /// Post a signed top-level comment and push it live over `LOCALPEER_SYNC_ALPN`.
     pub async fn post_comment_and_sync(
         &self,
         creation_author: ChannelId,
         creation_slug: String,
         body_md: String,
+    ) -> Result<(SignedEnvelope<CommentEntry>, bool), NodeError> {
+        self.post_comment_and_sync_with_parent(creation_author, creation_slug, body_md, None)
+            .await
+    }
+
+    /// Post a signed comment or threaded reply (`parent_id`) mining micro-PoW off the async
+    /// executor for remote creators and pushing live over `LOCALPEER_SYNC_ALPN`.
+    pub async fn post_comment_and_sync_with_parent(
+        &self,
+        creation_author: ChannelId,
+        creation_slug: String,
+        body_md: String,
+        parent_id: Option<BlobHash>,
     ) -> Result<(SignedEnvelope<CommentEntry>, bool), NodeError> {
         let is_local = creation_author == self.identity.channel_id();
         let pow_bits = if is_local {
@@ -1220,17 +1362,18 @@ impl LocalPeerNode {
         };
         let now = unix_now();
         let comment_id_input = format!(
-            "{}:{}:{}:{}",
+            "{}:{}:{}:{}:{:?}",
             self.channel_id().to_hex(),
             creation_slug,
             now,
-            body_md
+            body_md,
+            parent_id.map(|p| p.to_hex())
         );
         let mut entry = CommentEntry {
             creation_author,
             creation_slug,
             comment_id: BlobHash::of_bytes(comment_id_input.as_bytes()),
-            parent_id: None,
+            parent_id,
             body_md,
             timestamp_ref_ms: None,
             deleted: false,

@@ -173,6 +173,25 @@ impl SqliteReplicaStore {
                 size_bytes INTEGER NOT NULL,
                 last_used_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS watch_history (
+                creator_id BLOB NOT NULL,
+                slug TEXT NOT NULL,
+                last_position_sec INTEGER NOT NULL,
+                watched_at INTEGER NOT NULL,
+                PRIMARY KEY (creator_id, slug)
+            );
+            CREATE INDEX IF NOT EXISTS idx_watch_history_recent
+                ON watch_history (watched_at DESC);
+
+            CREATE TABLE IF NOT EXISTS watch_later (
+                creator_id BLOB NOT NULL,
+                slug TEXT NOT NULL,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (creator_id, slug)
+            );
+            CREATE INDEX IF NOT EXISTS idx_watch_later_recent
+                ON watch_later (added_at DESC);
             ",
         )
         .map_err(|e| NodeError::Storage(format!("init sqlite schema: {e}")))?;
@@ -406,6 +425,152 @@ impl SqliteReplicaStore {
             auto_pinned_bytes: auto_pinned_bytes as u64,
             auto_pinned_blobs: auto_pinned_blobs as u64,
         })
+    }
+
+    /// Record or update a viewer's local Watch History entry with resume timestamp (strictly local).
+    pub fn record_watch_history(
+        &self,
+        creator: &ChannelId,
+        slug: &str,
+        last_position_sec: u64,
+        watched_at: u64,
+    ) -> Result<(), NodeError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO watch_history (creator_id, slug, last_position_sec, watched_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(creator_id, slug) DO UPDATE SET
+                last_position_sec = excluded.last_position_sec,
+                watched_at = excluded.watched_at",
+            params![
+                creator.as_bytes().as_slice(),
+                slug,
+                last_position_sec as i64,
+                watched_at as i64
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("upsert watch_history: {e}")))?;
+        Ok(())
+    }
+
+    /// List recent local Watch History entries `(creator, slug, last_position_sec, watched_at)`.
+    pub fn list_watch_history(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(ChannelId, String, u64, u64)>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT creator_id, slug, last_position_sec, watched_at
+                 FROM watch_history ORDER BY watched_at DESC LIMIT ?1",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare watch_history: {e}")))?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 200) as i64], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? as u64,
+                    r.get::<_, i64>(3)? as u64,
+                ))
+            })
+            .map_err(|e| NodeError::Storage(format!("query watch_history: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw_id, slug, pos, ts) =
+                row.map_err(|e| NodeError::Storage(format!("read watch_history row: {e}")))?;
+            if let Ok(arr) = <[u8; 32]>::try_from(raw_id.as_slice()) {
+                out.push((ChannelId::from_bytes(arr), slug, pos, ts));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Toggle a creation in the viewer's local Watch Later queue. Returns `true` if saved, `false` if removed.
+    pub fn toggle_watch_later(
+        &self,
+        creator: &ChannelId,
+        slug: &str,
+        added_at: u64,
+    ) -> Result<bool, NodeError> {
+        let conn = self.lock_conn()?;
+        let existed: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM watch_later WHERE creator_id = ?1 AND slug = ?2",
+                params![creator.as_bytes().as_slice(), slug],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("check watch_later: {e}")))?;
+        if existed.is_some() {
+            conn.execute(
+                "DELETE FROM watch_later WHERE creator_id = ?1 AND slug = ?2",
+                params![creator.as_bytes().as_slice(), slug],
+            )
+            .map_err(|e| NodeError::Storage(format!("delete watch_later: {e}")))?;
+            Ok(false)
+        } else {
+            conn.execute(
+                "INSERT INTO watch_later (creator_id, slug, added_at) VALUES (?1, ?2, ?3)",
+                params![creator.as_bytes().as_slice(), slug, added_at as i64],
+            )
+            .map_err(|e| NodeError::Storage(format!("insert watch_later: {e}")))?;
+            Ok(true)
+        }
+    }
+
+    /// List all creations saved in the viewer's Watch Later queue, newest first.
+    pub fn list_watch_later(&self) -> Result<Vec<(ChannelId, String, u64)>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT creator_id, slug, added_at FROM watch_later ORDER BY added_at DESC")
+            .map_err(|e| NodeError::Storage(format!("prepare watch_later: {e}")))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? as u64,
+                ))
+            })
+            .map_err(|e| NodeError::Storage(format!("query watch_later: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw_id, slug, ts) =
+                row.map_err(|e| NodeError::Storage(format!("read watch_later row: {e}")))?;
+            if let Ok(arr) = <[u8; 32]>::try_from(raw_id.as_slice()) {
+                out.push((ChannelId::from_bytes(arr), slug, ts));
+            }
+        }
+        Ok(out)
+    }
+
+    /// List all `(creation_author, creation_slug)` items that `voter` has Liked (`vote == 1`).
+    pub fn list_liked_creations(
+        &self,
+        voter: &ChannelId,
+    ) -> Result<Vec<(ChannelId, String)>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT creation_author, creation_slug FROM reactions
+                 WHERE voter_id = ?1 AND vote = 1 ORDER BY seq DESC",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare liked creations: {e}")))?;
+        let rows = stmt
+            .query_map(params![voter.as_bytes().as_slice()], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| NodeError::Storage(format!("query liked creations: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw_id, slug) =
+                row.map_err(|e| NodeError::Storage(format!("read liked row: {e}")))?;
+            if let Ok(arr) = <[u8; 32]>::try_from(raw_id.as_slice()) {
+                out.push((ChannelId::from_bytes(arr), slug));
+            }
+        }
+        Ok(out)
     }
 
     /// Fetch historical `SyncRecord`s for `channel` strictly after `since_seq` for catch-up sync.

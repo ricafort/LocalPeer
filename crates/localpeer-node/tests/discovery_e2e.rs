@@ -294,7 +294,50 @@ async fn cross_peer_social_sync_thread_moderation_analytics_and_edit_delete() {
     assert_eq!(analytics.total_likes, 1);
     assert_eq!(analytics.total_comments, 1);
 
-    // Creator pins & hearts Viewer's comment (thread-scoped, zero channel ban).
+    // Creator pins & hearts Viewer's comment (thread-scoped, zero channel ban),
+    // and replies to Viewer's comment with `parent_id` linking the thread cleanly.
+    let (reply_env, synced_reply) = node_a
+        .post_comment_and_sync_with_parent(
+            node_a.channel_id(),
+            published.payload.slug.clone(),
+            "Thanks for watching!".to_string(),
+            Some(comment_env.payload.comment_id),
+        )
+        .await
+        .expect("post threaded reply");
+    assert!(synced_reply);
+    assert_eq!(reply_env.payload.parent_id, Some(comment_env.payload.comment_id));
+
+    // Verify local Viewer Library (Watch History, Watch Later toggle, Liked Videos) works cleanly.
+    node_b
+        .store()
+        .record_watch_history(&node_a.channel_id(), &published.payload.slug, 42, 1_795_000_000)
+        .expect("record history");
+    let history = node_b.store().list_watch_history(10).expect("list history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].2, 42);
+
+    assert!(
+        node_b
+            .store()
+            .toggle_watch_later(&node_a.channel_id(), &published.payload.slug, 1_795_000_001)
+            .expect("add watch later")
+    );
+    assert_eq!(node_b.store().list_watch_later().expect("list wl").len(), 1);
+    assert!(
+        !node_b
+            .store()
+            .toggle_watch_later(&node_a.channel_id(), &published.payload.slug, 1_795_000_002)
+            .expect("remove watch later")
+    );
+    assert!(node_b.store().list_watch_later().expect("list wl empty").is_empty());
+
+    let liked = node_b
+        .store()
+        .list_liked_creations(&node_b.channel_id())
+        .expect("list liked");
+    assert_eq!(liked.len(), 1);
+
     node_a
         .moderate_comment(
             published.payload.slug.clone(),

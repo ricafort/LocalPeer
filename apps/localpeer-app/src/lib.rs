@@ -8,9 +8,10 @@
 //!   `Referrer-Policy: no-referrer`).
 //! - URL scheme allowlisting (`https://` / `http://` only) preventing `javascript:` XSS injection.
 //! - Automatic cleanup of staged upload files after `iroh-blobs` import to avoid 2x disk usage.
-//! - Live cross-peer comments, likes/dislikes, and thread-scoped moderation synced over QUIC.
+//! - Live cross-peer comments/replies, likes/dislikes, thread moderation, Watch History/Later,
+//!   Channel Art (`avatar_blob` + `banner_blob`), `.vtt` captions, and interactive chapters.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path as StdPath, PathBuf};
 use std::sync::Arc;
@@ -31,8 +32,8 @@ use localpeer_bridge::{
 use localpeer_media::{FfmpegMediaPipeline, MediaPipeline};
 use localpeer_node::{DiscoveryNotification, NodeError, ReplicaStore, node::parse_peer_target};
 use localpeer_proto::{
-    BlobHash, ChannelId, CreationManifest, MediaKind, SignedEnvelope, SponsorSlotManifest,
-    SponsorTarget, format_handle,
+    BlobHash, ChannelId, ChapterSegment, CreationManifest, MediaKind, PaymentMethod,
+    SignedEnvelope, SponsorSlotManifest, SponsorTarget, format_handle,
 };
 use localpeerd::{DaemonRpc, LocalDaemon};
 use serde::{Deserialize, Serialize};
@@ -46,8 +47,11 @@ pub const STUDIO_INDEX_HTML: &str = include_str!("../ui/index.html");
 /// Public privacy-preserving GitHub Pages deep-link launcher base URL.
 const SHARE_LINK_BASE: &str = "https://ricafort.github.io/LocalPeer/#watch/";
 
-/// Maximum thumbnail upload/fetch size (5 MiB).
-const MAX_THUMBNAIL_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum image upload/fetch size (5 MiB) for thumbnails, avatars, and channel banners.
+const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Maximum `.vtt` caption upload/fetch size (2 MiB).
+const MAX_CAPTION_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum text lengths enforced at the API boundary to prevent abuse or memory spikes.
 const MAX_TITLE_CHARS: usize = 200;
@@ -105,11 +109,6 @@ struct UiState {
 }
 
 /// Strict same-origin CSRF guard + security headers applied to every response.
-///
-/// Why this middleware is mandatory on `127.0.0.1`:
-/// Any public website open in the user's browser can attempt cross-origin `fetch()` / `<form>`
-/// requests to `http://127.0.0.1:4780/api/*`. Rejecting `Sec-Fetch-Site: cross-site` and any
-/// non-loopback `Origin` header stops localhost CSRF attacks cold.
 async fn security_middleware(req: Request, next: Next) -> Response {
     let is_mutating = !matches!(
         *req.method(),
@@ -201,7 +200,6 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         let _ = search.index_creation(env.author, &env.payload, None).await;
     }
 
-    // Background indexer: automatically index newly discovered P2P network creations in real time.
     let mut disc_rx = daemon.node().subscribe_discovery_events();
     let search_bg = search.clone();
     tokio::spawn(async move {
@@ -226,10 +224,10 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         imported_subs: RwLock::new(Vec::new()),
     });
 
-    // Streaming upload routes bypass Axum's 2 MiB default body cap so multi-GB 4K videos stream to disk.
     let upload_routes = Router::new()
         .route("/api/upload-file", post(api_upload_file))
         .route("/api/upload-thumbnail", post(api_upload_thumbnail))
+        .route("/api/upload-caption", post(api_upload_caption))
         .layer(DefaultBodyLimit::disable());
 
     Router::new()
@@ -240,7 +238,11 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .route("/api/discover", get(api_discover))
         .route("/api/discover-peer", post(api_discover_peer))
         .route("/api/discovery-settings", post(api_discovery_settings))
+        .route("/api/library", get(api_library))
+        .route("/api/history", post(api_record_history))
+        .route("/api/watch-later", post(api_toggle_watch_later))
         .route("/api/thumb/{creator}/{blob}", get(api_thumbnail))
+        .route("/api/vtt/{creator}/{blob}", get(api_caption_vtt))
         .route("/api/watch", post(api_watch))
         .route("/api/publish", post(api_publish))
         .route("/api/creations/update", post(api_update_creation))
@@ -277,11 +279,20 @@ pub async fn serve_local_shell(
     Ok((addr, handle))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
+struct ChapterDto {
+    start_ms: u64,
+    end_ms: u64,
+    title: String,
+}
+
+#[derive(Clone, Serialize)]
 struct CreationDto {
     creator: String,
     creator_handle: String,
+    creator_avatar_url: Option<String>,
     origin: String,
+    kind: String,
     slug: String,
     title: String,
     description_md: String,
@@ -290,9 +301,12 @@ struct CreationDto {
     byte_len: u64,
     duration_ms: Option<u64>,
     thumbnail_url: Option<String>,
+    caption_url: Option<String>,
+    chapters: Vec<ChapterDto>,
     stream_url: String,
     share_url: String,
     published_at: u64,
+    in_watch_later: bool,
 }
 
 #[derive(Serialize)]
@@ -304,28 +318,136 @@ struct SponsorDto {
     promo_code: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct PaymentLinkDto {
+    kind: String,
+    label: String,
+    value: String,
+}
+
+fn payment_to_dto(p: &PaymentMethod) -> PaymentLinkDto {
+    match p {
+        PaymentMethod::FiatLink { label, url } => PaymentLinkDto {
+            kind: "fiat".to_string(),
+            label: label.clone(),
+            value: url.clone(),
+        },
+        PaymentMethod::Bolt12Offer { offer } => PaymentLinkDto {
+            kind: "bolt12".to_string(),
+            label: "Bitcoin Lightning (BOLT 12)".to_string(),
+            value: offer.clone(),
+        },
+        PaymentMethod::Monero { address } => PaymentLinkDto {
+            kind: "monero".to_string(),
+            label: "Monero (XMR)".to_string(),
+            value: address.clone(),
+        },
+    }
+}
+
+fn kind_to_str(kind: &MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Video => "video",
+        MediaKind::ShortClip => "short",
+        MediaKind::LiveStream => "live",
+        MediaKind::Audio => "audio",
+        MediaKind::Article => "article",
+        MediaKind::AssetBundle => "bundle",
+    }
+}
+
+fn parse_media_kind(raw: &str) -> MediaKind {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "short" | "shortclip" => MediaKind::ShortClip,
+        "audio" | "podcast" => MediaKind::Audio,
+        "article" => MediaKind::Article,
+        "bundle" => MediaKind::AssetBundle,
+        _ => MediaKind::Video,
+    }
+}
+
+struct PeerVisualMeta {
+    handle: String,
+    avatar_url: Option<String>,
+}
+
+async fn build_visual_meta_map(state: &UiState) -> HashMap<ChannelId, PeerVisualMeta> {
+    let mut map = HashMap::new();
+    let self_ch = state.daemon.node().channel_id();
+    let (local_handle, _, _, local_avatar, _, _) = current_local_profile(state).await;
+    map.insert(
+        self_ch,
+        PeerVisualMeta {
+            handle: local_handle,
+            avatar_url: local_avatar,
+        },
+    );
+    for peer in state.daemon.node().discovered_peers() {
+        let hex = peer.channel_id.to_hex();
+        let handle = peer
+            .handle
+            .unwrap_or_else(|| format!("{}…", &hex[..12]));
+        let avatar_url = peer
+            .avatar_blob
+            .map(|b| format!("/api/thumb/{}/{}", hex, b.to_hex()));
+        map.insert(peer.channel_id, PeerVisualMeta { handle, avatar_url });
+    }
+    map
+}
+
+fn watch_later_key_set(state: &UiState) -> HashSet<(String, String)> {
+    state
+        .daemon
+        .node()
+        .store()
+        .list_watch_later()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(ch, slug, _)| (ch.to_hex(), slug))
+        .collect()
+}
+
 fn manifest_to_dto(
     state: &UiState,
     env: SignedEnvelope<CreationManifest>,
     origin: &str,
-    handle_map: &HashMap<ChannelId, String>,
+    meta_map: &HashMap<ChannelId, PeerVisualMeta>,
+    wl_set: &HashSet<(String, String)>,
 ) -> Option<CreationDto> {
     let first = env.payload.renditions.first()?;
     let blob_hex = first.blob.to_hex();
     let creator_hex = env.author.to_hex();
-    let creator_handle = handle_map
-        .get(&env.author)
-        .cloned()
-        .unwrap_or_else(|| format!("{}…", &creator_hex[..12]));
+    let (creator_handle, creator_avatar_url) = match meta_map.get(&env.author) {
+        Some(m) => (m.handle.clone(), m.avatar_url.clone()),
+        None => (format!("{}…", &creator_hex[..12]), None),
+    };
     let thumbnail_url = env
         .payload
         .thumbnail_blob
         .map(|tb| format!("/api/thumb/{}/{}", creator_hex, tb.to_hex()));
+    let caption_url = env
+        .payload
+        .captions
+        .first()
+        .map(|c| format!("/api/vtt/{}/{}", creator_hex, c.vtt_blob.to_hex()));
+    let chapters = env
+        .payload
+        .chapters
+        .into_iter()
+        .map(|c| ChapterDto {
+            start_ms: c.start_ms,
+            end_ms: c.end_ms,
+            title: c.title,
+        })
+        .collect();
+    let in_watch_later = wl_set.contains(&(creator_hex.clone(), env.payload.slug.clone()));
 
     Some(CreationDto {
         creator: creator_hex,
         creator_handle,
+        creator_avatar_url,
         origin: origin.to_string(),
+        kind: kind_to_str(&env.payload.kind).to_string(),
         slug: env.payload.slug,
         title: env.payload.title,
         description_md: env.payload.description_md,
@@ -333,18 +455,52 @@ fn manifest_to_dto(
         byte_len: first.byte_len,
         duration_ms: env.payload.duration_ms,
         thumbnail_url,
+        caption_url,
+        chapters,
         stream_url: state.daemon.node().http_blob_url(&first.blob),
         share_url: format!("{SHARE_LINK_BASE}{blob_hex}"),
         blob: blob_hex,
         published_at: env.payload.published_at,
+        in_watch_later,
     })
 }
 
-async fn current_local_handle(state: &UiState) -> (String, String, String) {
+async fn current_local_profile(
+    state: &UiState,
+) -> (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Vec<PaymentLinkDto>,
+) {
     let ch = state.daemon.node().channel_id();
+    let ch_hex = ch.to_hex();
     if let Ok(Some(prof)) = state.daemon.node().store().get_channel_profile(&ch).await {
         let handle = format_handle(&prof.payload.slug, &ch).unwrap_or_else(|_| "@creator".into());
-        return (handle, prof.payload.display_name, prof.payload.bio);
+        let avatar_url = prof
+            .payload
+            .avatar_blob
+            .map(|b| format!("/api/thumb/{}/{}", ch_hex, b.to_hex()));
+        let banner_url = prof
+            .payload
+            .banner_blob
+            .map(|b| format!("/api/thumb/{}/{}", ch_hex, b.to_hex()));
+        let payments = prof
+            .payload
+            .payment_links
+            .iter()
+            .map(payment_to_dto)
+            .collect();
+        return (
+            handle,
+            prof.payload.display_name,
+            prof.payload.bio,
+            avatar_url,
+            banner_url,
+            payments,
+        );
     }
     let fallback = state
         .daemon
@@ -352,26 +508,22 @@ async fn current_local_handle(state: &UiState) -> (String, String, String) {
         .await
         .map(|s| s.handle)
         .unwrap_or_else(|_| "@creator".into());
-    (fallback, "LocalPeer Creator".to_string(), String::new())
-}
-
-async fn build_handle_map(state: &UiState) -> HashMap<ChannelId, String> {
-    let mut map = HashMap::new();
-    let (local_handle, _, _) = current_local_handle(state).await;
-    map.insert(state.daemon.node().channel_id(), local_handle);
-    for peer in state.daemon.node().discovered_peers() {
-        if let Some(handle) = peer.handle {
-            map.insert(peer.channel_id, handle);
-        }
-    }
-    map
+    (
+        fallback,
+        "LocalPeer Creator".to_string(),
+        String::new(),
+        None,
+        None,
+        vec![],
+    )
 }
 
 async fn collect_channel_creations(
     state: &UiState,
     channel: &ChannelId,
     origin: &str,
-    handle_map: &HashMap<ChannelId, String>,
+    meta_map: &HashMap<ChannelId, PeerVisualMeta>,
+    wl_set: &HashSet<(String, String)>,
 ) -> Vec<CreationDto> {
     state
         .daemon
@@ -381,11 +533,49 @@ async fn collect_channel_creations(
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|env| manifest_to_dto(state, env, origin, handle_map))
+        .filter_map(|env| manifest_to_dto(state, env, origin, meta_map, wl_set))
         .collect()
 }
 
-/// Remove a temporary file ONLY if it resides inside `<data_dir>/uploads/` (never deletes user originals).
+/// Collect a unified map of ALL creations known to this node (local + subscriptions + network).
+async fn collect_all_known_creations(state: &UiState) -> HashMap<(String, String), CreationDto> {
+    let meta_map = build_visual_meta_map(state).await;
+    let wl_set = watch_later_key_set(state);
+    let self_ch = state.daemon.node().channel_id();
+    let subs = state
+        .daemon
+        .node()
+        .store()
+        .list_subscriptions()
+        .await
+        .unwrap_or_default();
+
+    let mut out: HashMap<(String, String), CreationDto> = HashMap::new();
+
+    for env in state.daemon.node().discovered_creations() {
+        let origin = if subs.contains(&env.author) {
+            "subscription"
+        } else {
+            "network"
+        };
+        if let Some(dto) = manifest_to_dto(state, env, origin, &meta_map, &wl_set) {
+            out.insert((dto.creator.clone(), dto.slug.clone()), dto);
+        }
+    }
+    for sub in &subs {
+        if *sub == self_ch {
+            continue;
+        }
+        for dto in collect_channel_creations(state, sub, "subscription", &meta_map, &wl_set).await {
+            out.insert((dto.creator.clone(), dto.slug.clone()), dto);
+        }
+    }
+    for dto in collect_channel_creations(state, &self_ch, "local", &meta_map, &wl_set).await {
+        out.insert((dto.creator.clone(), dto.slug.clone()), dto);
+    }
+    out
+}
+
 async fn cleanup_staged_upload(state: &UiState, candidate: &StdPath) {
     let Ok(uploads_root) = std::path::absolute(state.daemon.node().data_dir().join("uploads")) else {
         return;
@@ -422,9 +612,12 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let Ok(status) = state.daemon.status().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let (handle, display_name, bio) = current_local_handle(&state).await;
-    let handle_map = build_handle_map(&state).await;
-    let creations = collect_channel_creations(&state, &status.channel_id, "local", &handle_map).await;
+    let (handle, display_name, bio, avatar_url, banner_url, payment_links) =
+        current_local_profile(&state).await;
+    let meta_map = build_visual_meta_map(&state).await;
+    let wl_set = watch_later_key_set(&state);
+    let creations =
+        collect_channel_creations(&state, &status.channel_id, "local", &meta_map, &wl_set).await;
     let p2p_subscriptions: Vec<String> = state
         .daemon
         .node()
@@ -464,6 +657,9 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         "handle": handle,
         "display_name": display_name,
         "bio": bio,
+        "avatar_url": avatar_url,
+        "banner_url": banner_url,
+        "payment_links": payment_links,
         "lifeboat_bio_snippet": format!("localpeer:{handle}"),
         "peer_ticket": peer_ticket,
         "http_gateway_url": status.http_gateway_url,
@@ -480,7 +676,107 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     .into_response()
 }
 
-/// Returns a YouTube-style Channel Page snapshot (profile, online state, videos, sponsors).
+/// Returns Viewer Library (`history`, `watch_later`, `liked`).
+async fn api_library(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let known = collect_all_known_creations(&state).await;
+    let self_ch = state.daemon.node().channel_id();
+
+    let history: Vec<_> = state
+        .daemon
+        .node()
+        .store()
+        .list_watch_history(50)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(ch, slug, pos, ts)| {
+            let dto = known.get(&(ch.to_hex(), slug))?.clone();
+            Some(serde_json::json!({
+                "creation": dto,
+                "last_position_sec": pos,
+                "watched_at": ts,
+            }))
+        })
+        .collect();
+
+    let watch_later: Vec<CreationDto> = state
+        .daemon
+        .node()
+        .store()
+        .list_watch_later()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(ch, slug, _)| known.get(&(ch.to_hex(), slug)).cloned())
+        .collect();
+
+    let liked: Vec<CreationDto> = state
+        .daemon
+        .node()
+        .store()
+        .list_liked_creations(&self_ch)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(ch, slug)| known.get(&(ch.to_hex(), slug)).cloned())
+        .collect();
+
+    Json(serde_json::json!({
+        "history": history,
+        "watch_later": watch_later,
+        "liked": liked,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct HistoryBody {
+    creator: String,
+    slug: String,
+    #[serde(default)]
+    position_sec: u64,
+}
+
+async fn api_record_history(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<HistoryBody>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(body.creator.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    match state
+        .daemon
+        .node()
+        .store()
+        .record_watch_history(&creator, body.slug.trim(), body.position_sec, unix_now())
+    {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WatchLaterBody {
+    creator: String,
+    slug: String,
+}
+
+async fn api_toggle_watch_later(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<WatchLaterBody>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(body.creator.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    match state
+        .daemon
+        .node()
+        .store()
+        .toggle_watch_later(&creator, body.slug.trim(), unix_now())
+    {
+        Ok(saved) => (StatusCode::OK, Json(serde_json::json!({ "saved": saved }))).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Returns a YouTube-style Channel Page snapshot (avatar, banner, bio, tips, videos, sponsors).
 async fn api_channel(
     State(state): State<Arc<UiState>>,
     Path(creator_hex): Path<String>,
@@ -491,12 +787,12 @@ async fn api_channel(
     let self_ch = state.daemon.node().channel_id();
     let is_self = channel == self_ch;
 
-    // Best-effort live refresh from remote creator (bounded 3s timeout, falls back cleanly to cache).
     if !is_self {
         let _ = state.daemon.node().sync_channel_social(channel).await;
     }
 
-    let handle_map = build_handle_map(&state).await;
+    let meta_map = build_visual_meta_map(&state).await;
+    let wl_set = watch_later_key_set(&state);
     let subs = state
         .daemon
         .node()
@@ -516,12 +812,12 @@ async fn api_channel(
     let mut creations_map: HashMap<String, CreationDto> = HashMap::new();
     for env in state.daemon.node().discovered_creations() {
         if env.author == channel
-            && let Some(dto) = manifest_to_dto(&state, env, origin, &handle_map)
+            && let Some(dto) = manifest_to_dto(&state, env, origin, &meta_map, &wl_set)
         {
             creations_map.insert(dto.slug.clone(), dto);
         }
     }
-    for dto in collect_channel_creations(&state, &channel, origin, &handle_map).await {
+    for dto in collect_channel_creations(&state, &channel, origin, &meta_map, &wl_set).await {
         creations_map.insert(dto.slug.clone(), dto);
     }
     let mut creations: Vec<CreationDto> = creations_map.into_values().collect();
@@ -542,16 +838,30 @@ async fn api_channel(
         .into_iter()
         .find(|p| p.channel_id == channel);
 
+    let ch_hex = channel.to_hex();
     let handle = profile
         .as_ref()
         .and_then(|p| format_handle(&p.payload.slug, &channel).ok())
         .or_else(|| peer_info.as_ref().and_then(|p| p.handle.clone()))
-        .unwrap_or_else(|| format!("{}…", &creator_hex[..12]));
+        .unwrap_or_else(|| format!("{}…", &ch_hex[..12]));
     let display_name = profile
         .as_ref()
         .map(|p| p.payload.display_name.clone())
         .or_else(|| peer_info.as_ref().and_then(|p| p.display_name.clone()))
         .unwrap_or_else(|| handle.clone());
+    let avatar_url = profile
+        .as_ref()
+        .and_then(|p| p.payload.avatar_blob)
+        .or_else(|| peer_info.as_ref().and_then(|p| p.avatar_blob))
+        .map(|b| format!("/api/thumb/{}/{}", ch_hex, b.to_hex()));
+    let banner_url = profile
+        .as_ref()
+        .and_then(|p| p.payload.banner_blob)
+        .map(|b| format!("/api/thumb/{}/{}", ch_hex, b.to_hex()));
+    let payment_links: Vec<PaymentLinkDto> = profile
+        .as_ref()
+        .map(|p| p.payload.payment_links.iter().map(payment_to_dto).collect())
+        .unwrap_or_default();
     let bio = profile.map(|p| p.payload.bio).unwrap_or_default();
     let online = is_self || peer_info.is_some_and(|p| p.online);
 
@@ -574,10 +884,13 @@ async fn api_channel(
         .collect();
 
     Json(serde_json::json!({
-        "channel_id": channel.to_hex(),
+        "channel_id": ch_hex,
         "handle": handle,
         "display_name": display_name,
         "bio": bio,
+        "avatar_url": avatar_url,
+        "banner_url": banner_url,
+        "payment_links": payment_links,
         "online": online,
         "is_self": is_self,
         "is_subscribed": is_subscribed,
@@ -593,6 +906,12 @@ struct UpdateProfileBody {
     slug: String,
     #[serde(default)]
     bio: String,
+    #[serde(default)]
+    avatar_path: Option<String>,
+    #[serde(default)]
+    banner_path: Option<String>,
+    #[serde(default)]
+    payment_links: Vec<PaymentLinkDto>,
 }
 
 async fn api_update_profile(
@@ -606,12 +925,69 @@ async fn api_update_profile(
     if body.bio.len() > MAX_BIO_BYTES {
         return (StatusCode::BAD_REQUEST, "bio exceeds 2 KiB limit").into_response();
     }
-    match state
+
+    let mut validated_payments = Vec::new();
+    for item in body.payment_links.into_iter().take(6) {
+        let val = item.value.trim().to_string();
+        if val.is_empty() {
+            continue;
+        }
+        match item.kind.trim().to_ascii_lowercase().as_str() {
+            "fiat" => {
+                if !is_safe_external_url(&val) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        "support link URL must start with https:// or http://",
+                    )
+                        .into_response();
+                }
+                let label = if item.label.trim().is_empty() {
+                    "Support Creator".to_string()
+                } else {
+                    item.label.trim().chars().take(48).collect()
+                };
+                validated_payments.push(PaymentMethod::FiatLink { label, url: val });
+            }
+            "bolt12" => validated_payments.push(PaymentMethod::Bolt12Offer { offer: val }),
+            "monero" => validated_payments.push(PaymentMethod::Monero { address: val }),
+            _ => {}
+        }
+    }
+
+    let avatar_buf = body
+        .avatar_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let banner_buf = body
+        .banner_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let res = state
         .daemon
         .node()
-        .publish_channel_profile(display_name, body.slug, body.bio)
-        .await
-    {
+        .publish_channel_profile_full(
+            display_name,
+            body.slug,
+            body.bio,
+            avatar_buf.as_deref(),
+            banner_buf.as_deref(),
+            validated_payments,
+        )
+        .await;
+
+    if let Some(ref ap) = avatar_buf {
+        cleanup_staged_upload(&state, ap).await;
+    }
+    if let Some(ref bp) = banner_buf {
+        cleanup_staged_upload(&state, bp).await;
+    }
+
+    match res {
         Ok(env) => {
             let handle = format_handle(&env.payload.slug, &env.author).unwrap_or_default();
             (
@@ -660,7 +1036,6 @@ fn sanitize_filename(raw: &str) -> String {
     }
 }
 
-/// Streams a drag-and-drop media upload straight to `<data_dir>/uploads/` without buffering in RAM.
 async fn api_upload_file(
     State(state): State<Arc<UiState>>,
     Query(q): Query<UploadQuery>,
@@ -704,21 +1079,22 @@ async fn api_upload_file(
         .into_response()
 }
 
-/// Stores an auto-captured or creator-uploaded 16:9 thumbnail (<= 5 MiB) into `<data_dir>/uploads/`.
-async fn api_upload_thumbnail(
-    State(state): State<Arc<UiState>>,
-    Query(q): Query<UploadQuery>,
+async fn save_bounded_upload(
+    state: &UiState,
+    filename: &str,
+    prefix: &str,
+    max_bytes: usize,
     body: Body,
-) -> impl IntoResponse {
+) -> Response {
     let uploads_dir = state.daemon.node().data_dir().join("uploads");
     if let Err(e) = tokio::fs::create_dir_all(&uploads_dir).await {
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("mkdir uploads: {e}")).into_response();
     }
-    let safe = sanitize_filename(&q.filename);
-    let dest = uploads_dir.join(format!("{}-thumb-{safe}", unix_now()));
+    let safe = sanitize_filename(filename);
+    let dest = uploads_dir.join(format!("{}-{prefix}-{safe}", unix_now()));
     let mut file = match tokio::fs::File::create(&dest).await {
         Ok(f) => f,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("create thumb: {e}")).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("create upload: {e}")).into_response(),
     };
 
     let mut stream = body.into_data_stream();
@@ -727,14 +1103,18 @@ async fn api_upload_thumbnail(
         match chunk {
             Ok(bytes) => {
                 total_bytes += bytes.len();
-                if total_bytes > MAX_THUMBNAIL_BYTES {
-                    return (StatusCode::PAYLOAD_TOO_LARGE, "thumbnail exceeds 5 MiB").into_response();
+                if total_bytes > max_bytes {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&dest).await;
+                    return (StatusCode::PAYLOAD_TOO_LARGE, "uploaded file exceeds size limit")
+                        .into_response();
                 }
                 if let Err(e) = file.write_all(&bytes).await {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, format!("write thumb: {e}")).into_response();
+                    return (StatusCode::INTERNAL_SERVER_ERROR, format!("write upload: {e}"))
+                        .into_response();
                 }
             }
-            Err(e) => return (StatusCode::BAD_REQUEST, format!("read thumb stream: {e}")).into_response(),
+            Err(e) => return (StatusCode::BAD_REQUEST, format!("read stream: {e}")).into_response(),
         }
     }
     let _ = file.flush().await;
@@ -743,14 +1123,27 @@ async fn api_upload_thumbnail(
 
     (
         StatusCode::OK,
-        Json(serde_json::json!({
-            "path": abs_dest.to_string_lossy(),
-        })),
+        Json(serde_json::json!({ "path": abs_dest.to_string_lossy() })),
     )
         .into_response()
 }
 
-/// Fetches a creation's 16:9 thumbnail blob (locally or on demand from the creator over P2P).
+async fn api_upload_thumbnail(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<UploadQuery>,
+    body: Body,
+) -> impl IntoResponse {
+    save_bounded_upload(&state, &q.filename, "img", MAX_IMAGE_BYTES, body).await
+}
+
+async fn api_upload_caption(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<UploadQuery>,
+    body: Body,
+) -> impl IntoResponse {
+    save_bounded_upload(&state, &q.filename, "vtt", MAX_CAPTION_BYTES, body).await
+}
+
 async fn api_thumbnail(
     State(state): State<Arc<UiState>>,
     Path((creator_hex, blob_hex)): Path<(String, String)>,
@@ -765,7 +1158,7 @@ async fn api_thumbnail(
     match state
         .daemon
         .node()
-        .read_blob_bytes(creator, blob, MAX_THUMBNAIL_BYTES)
+        .read_blob_bytes(creator, blob, MAX_IMAGE_BYTES)
         .await
     {
         Ok(bytes) => {
@@ -791,6 +1184,35 @@ async fn api_thumbnail(
     }
 }
 
+async fn api_caption_vtt(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, blob_hex)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(&creator_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(&blob_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    match state
+        .daemon
+        .node()
+        .read_blob_bytes(creator, blob, MAX_CAPTION_BYTES)
+        .await
+    {
+        Ok(bytes) => {
+            let mut resp = Response::new(Body::from(bytes));
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/vtt; charset=utf-8"),
+            );
+            resp
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 struct DiscoverQuery {
     #[serde(default)]
@@ -799,6 +1221,8 @@ struct DiscoverQuery {
     topic: String,
     #[serde(default)]
     scope: String,
+    #[serde(default)]
+    kind: String,
     #[serde(default)]
     internet: bool,
 }
@@ -843,56 +1267,19 @@ async fn api_discover(
         }
     }
 
-    let handle_map = build_handle_map(&state).await;
-    let self_ch = state.daemon.node().channel_id();
-    let subs = state
-        .daemon
-        .node()
-        .store()
-        .list_subscriptions()
+    let mut all_items: Vec<CreationDto> = collect_all_known_creations(&state)
         .await
-        .unwrap_or_default();
-
-    let mut all_items: Vec<CreationDto> = Vec::new();
-    let mut seen: HashMap<(String, String), usize> = HashMap::new();
-
-    let mut push_dedup = |item: CreationDto| {
-        let key = (item.creator.clone(), item.slug.clone());
-        if let Some(&idx) = seen.get(&key) {
-            all_items[idx] = item;
-        } else {
-            seen.insert(key, all_items.len());
-            all_items.push(item);
-        }
-    };
-
-    for env in state.daemon.node().discovered_creations() {
-        let origin = if subs.contains(&env.author) {
-            "subscription"
-        } else {
-            "network"
-        };
-        if let Some(dto) = manifest_to_dto(&state, env, origin, &handle_map) {
-            push_dedup(dto);
-        }
-    }
-
-    for sub in &subs {
-        if *sub == self_ch {
-            continue;
-        }
-        for dto in collect_channel_creations(&state, sub, "subscription", &handle_map).await {
-            push_dedup(dto);
-        }
-    }
-
-    for dto in collect_channel_creations(&state, &self_ch, "local", &handle_map).await {
-        push_dedup(dto);
-    }
+        .into_values()
+        .collect();
 
     let scope = query.scope.trim().to_ascii_lowercase();
     if !scope.is_empty() && scope != "all" {
         all_items.retain(|item| item.origin == scope);
+    }
+
+    let kind_filter = query.kind.trim().to_ascii_lowercase();
+    if !kind_filter.is_empty() && kind_filter != "all" {
+        all_items.retain(|item| item.kind == kind_filter);
     }
 
     let mut results: Vec<CreationDto> = if !q_trimmed.is_empty() {
@@ -1031,10 +1418,22 @@ async fn api_watch(
 }
 
 #[derive(Deserialize)]
+struct ChapterInput {
+    start_ms: u64,
+    #[serde(default)]
+    end_ms: u64,
+    title: String,
+}
+
+#[derive(Deserialize)]
 struct PublishBody {
     file_path: String,
     #[serde(default)]
     thumbnail_path: Option<String>,
+    #[serde(default)]
+    caption_vtt_path: Option<String>,
+    #[serde(default)]
+    kind: String,
     title: String,
     #[serde(default)]
     description_md: String,
@@ -1042,6 +1441,8 @@ struct PublishBody {
     tags: Vec<String>,
     #[serde(default)]
     duration_ms: Option<u64>,
+    #[serde(default)]
+    chapters: Vec<ChapterInput>,
 }
 
 async fn api_publish(
@@ -1064,26 +1465,47 @@ async fn api_publish(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
+    let vtt_buf = body
+        .caption_vtt_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let chapters: Vec<ChapterSegment> = body
+        .chapters
+        .into_iter()
+        .take(50)
+        .filter(|c| !c.title.trim().is_empty())
+        .map(|c| ChapterSegment {
+            start_ms: c.start_ms,
+            end_ms: c.end_ms.max(c.start_ms),
+            title: c.title.trim().chars().take(80).collect(),
+        })
+        .collect();
 
     let res = state
         .daemon
         .node()
-        .publish_media_with_thumbnail(
+        .publish_media_full(
             &media_path,
             thumb_buf.as_deref(),
+            vtt_buf.as_deref(),
             title,
             body.description_md,
-            MediaKind::Video,
+            parse_media_kind(&body.kind),
             None,
             clean_tags,
             body.duration_ms,
+            chapters,
         )
         .await;
 
-    // Clean up temporary copies inside `<data_dir>/uploads/` after iroh-blobs finishes hashing.
     cleanup_staged_upload(&state, &media_path).await;
     if let Some(ref tp) = thumb_buf {
         cleanup_staged_upload(&state, tp).await;
+    }
+    if let Some(ref vp) = vtt_buf {
+        cleanup_staged_upload(&state, vp).await;
     }
 
     match res {
@@ -1271,12 +1693,11 @@ async fn api_social(
         return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
     };
 
-    // Pull latest live comments, likes/dislikes, moderation list & sponsors from remote creator.
     if channel != state.daemon.node().channel_id() {
         let _ = state.daemon.node().sync_channel_social(channel).await;
     }
 
-    let handle_map = build_handle_map(&state).await;
+    let meta_map = build_visual_meta_map(&state).await;
     let mod_list = state
         .daemon
         .node()
@@ -1307,25 +1728,25 @@ async fn api_social(
         .map(|c| {
             let cid = c.payload.comment_id;
             let author_hex = c.author.to_hex();
-            let author_handle = handle_map
-                .get(&c.author)
-                .cloned()
-                .unwrap_or_else(|| format!("{}…", &author_hex[..12]));
-            let is_pinned = pinned_id == Some(cid);
+            let (author_handle, author_avatar_url) = match meta_map.get(&c.author) {
+                Some(m) => (m.handle.clone(), m.avatar_url.clone()),
+                None => (format!("{}…", &author_hex[..12]), None),
+            };
             serde_json::json!({
                 "comment_id": cid.to_hex(),
+                "parent_id": c.payload.parent_id.map(|p| p.to_hex()),
                 "author": author_hex,
                 "author_handle": author_handle,
+                "author_avatar_url": author_avatar_url,
                 "body_md": c.payload.body_md,
                 "created_at": c.created_at,
-                "pinned": is_pinned,
+                "pinned": pinned_id == Some(cid),
                 "hearted": hearted.contains(&cid),
                 "hidden": hidden.contains(&cid),
             })
         })
         .collect();
 
-    // Surface pinned comment cleanly at the top of the thread.
     comments.sort_by(|a, b| {
         let pa = a["pinned"].as_bool().unwrap_or(false);
         let pb = b["pinned"].as_bool().unwrap_or(false);
@@ -1357,11 +1778,23 @@ async fn api_social(
         })
         .collect();
 
+    let payment_links: Vec<PaymentLinkDto> = state
+        .daemon
+        .node()
+        .store()
+        .get_channel_profile(&channel)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.payload.payment_links.iter().map(payment_to_dto).collect())
+        .unwrap_or_default();
+
     Json(serde_json::json!({
         "likes": likes,
         "dislikes": dislikes,
         "comments": comments,
         "active_sponsors": sponsors,
+        "payment_links": payment_links,
         "is_owner": channel == state.daemon.node().channel_id(),
     }))
     .into_response()
@@ -1372,6 +1805,8 @@ struct CommentBody {
     creator: String,
     slug: String,
     body_md: String,
+    #[serde(default)]
+    parent_id: Option<String>,
 }
 
 async fn api_comment(
@@ -1385,10 +1820,18 @@ async fn api_comment(
     if text.is_empty() || text.len() > MAX_COMMENT_BYTES {
         return (StatusCode::BAD_REQUEST, "comment must be 1..4096 bytes").into_response();
     }
+    let parent = match body.parent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hex) => match BlobHash::from_hex(hex) {
+            Ok(h) => Some(h),
+            Err(_) => return (StatusCode::BAD_REQUEST, "invalid parent_id hex").into_response(),
+        },
+        None => None,
+    };
+
     match state
         .daemon
         .node()
-        .post_comment_and_sync(channel, body.slug, text)
+        .post_comment_and_sync_with_parent(channel, body.slug, text, parent)
         .await
     {
         Ok((env, synced)) => (
@@ -1432,10 +1875,9 @@ async fn api_react(
     }
 }
 
-/// Powers Studio Tab `4. Community & Inbox`: lists all comments across all owned creations.
 async fn api_inbox(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let self_ch = state.daemon.node().channel_id();
-    let handle_map = build_handle_map(&state).await;
+    let meta_map = build_visual_meta_map(&state).await;
     let creations: HashMap<String, String> = state
         .daemon
         .node()
@@ -1467,9 +1909,9 @@ async fn api_inbox(State(state): State<Arc<UiState>>) -> impl IntoResponse {
             .map(|e| e.payload);
         let cid = c.payload.comment_id;
         let author_hex = c.author.to_hex();
-        let author_handle = handle_map
+        let author_handle = meta_map
             .get(&c.author)
-            .cloned()
+            .map(|m| m.handle.clone())
             .unwrap_or_else(|| format!("{}…", &author_hex[..12]));
         items.push(serde_json::json!({
             "comment_id": cid.to_hex(),
@@ -1513,7 +1955,6 @@ async fn api_moderate(
     }
 }
 
-/// Powers Studio Tab `3. Swarm Analytics` with real verifiable vault, peer, and engagement metrics.
 async fn api_analytics(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let self_ch = state.daemon.node().channel_id();
     let summary = state
@@ -1553,9 +1994,14 @@ async fn api_analytics(State(state): State<Arc<UiState>>) -> impl IntoResponse {
             .map(|v| v.len())
             .unwrap_or(0);
         let byte_len: u64 = env.payload.renditions.iter().map(|r| r.byte_len).sum();
+        let thumb_url = env
+            .payload
+            .thumbnail_blob
+            .map(|tb| format!("/api/thumb/{}/{}", self_ch.to_hex(), tb.to_hex()));
         per_video.push(serde_json::json!({
             "slug": slug,
             "title": env.payload.title,
+            "thumbnail_url": thumb_url,
             "byte_len": byte_len,
             "likes": likes,
             "dislikes": dislikes,

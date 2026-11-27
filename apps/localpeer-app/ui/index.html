@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LocalPeer — Sovereign Viewer &amp; Studio</title>
+  <title>LocalPeer — Sovereign Video &amp; Studio</title>
   <style>
     :root {
       --bg: #070b14;
@@ -25,16 +25,16 @@
       background: var(--bg);
       color: var(--text);
       display: grid;
-      grid-template-columns: 236px 1fr;
+      grid-template-columns: 232px 1fr;
       min-height: 100vh;
     }
     aside {
       background: var(--surface);
       border-right: 1px solid var(--border);
-      padding: 16px 12px;
+      padding: 14px 10px;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 3px;
       position: sticky;
       top: 0;
       height: 100vh;
@@ -42,7 +42,7 @@
     }
     .brand {
       display: flex; align-items: center; gap: 10px;
-      padding: 6px 10px 16px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
+      padding: 6px 10px 14px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
       cursor: pointer;
     }
     .brand-dot {
@@ -50,15 +50,21 @@
       background: linear-gradient(135deg, var(--cyan), var(--emerald));
       box-shadow: 0 0 12px rgba(34, 211, 238, 0.75);
     }
-    .brand strong { font-size: 17px; letter-spacing: -0.02em; }
+    .brand strong { font-size: 16.5px; letter-spacing: -0.02em; }
+    .mode-badge {
+      font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700;
+      padding: 2px 6px; border-radius: 5px;
+      background: rgba(34, 211, 238, 0.14); color: var(--cyan);
+    }
     .nav-group {
       font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
       color: var(--muted); padding: 12px 10px 4px;
     }
     .nav-btn {
       width: 100%; text-align: left; background: transparent; color: var(--text);
-      border: 1px solid transparent; border-radius: 9px; padding: 9px 12px;
-      cursor: pointer; font-size: 13.5px; font-weight: 500; transition: background 0.15s;
+      border: 1px solid transparent; border-radius: 9px; padding: 9px 11px;
+      cursor: pointer; font-size: 13.5px; font-weight: 500;
+      display: flex; align-items: center; gap: 10px; transition: background 0.14s;
     }
     .nav-btn:hover { background: var(--surface-2); }
     .nav-btn.active {
@@ -66,35 +72,35 @@
       border-color: rgba(34, 211, 238, 0.35);
       color: var(--cyan);
     }
-    .sidebar-profile {
-      margin-top: auto; padding: 12px 10px 6px; border-top: 1px solid var(--border);
-      cursor: pointer; border-radius: 9px;
+    .nav-divider { height: 1px; background: var(--border); margin: 10px 8px; }
+    .studio-ch-card {
+      text-align: center; padding: 14px 8px 10px; margin-bottom: 6px;
+      border-bottom: 1px solid var(--border);
     }
-    .sidebar-profile:hover { background: var(--surface-2); }
     .shell { display: flex; flex-direction: column; min-width: 0; }
     header.topbar {
-      position: sticky; top: 0; z-index: 20;
-      background: rgba(7, 11, 20, 0.92); backdrop-filter: blur(10px);
+      position: sticky; top: 0; z-index: 25;
+      background: rgba(7, 11, 20, 0.94); backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
-      padding: 12px 24px;
-      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+      padding: 10px 22px;
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
     }
     .search-shell {
-      display: flex; align-items: center; flex: 1; max-width: 620px; min-width: 240px;
+      display: flex; align-items: center; flex: 1; max-width: 580px; min-width: 220px;
       background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
-      padding: 4px 6px 4px 16px; gap: 8px;
+      padding: 3px 5px 3px 16px; gap: 8px;
     }
-    .search-shell:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.15); }
+    .search-shell:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.16); }
     .search-shell input {
       background: transparent; border: none; outline: none; color: var(--text);
-      font-size: 14px; flex: 1; padding: 6px 0; width: 100%;
+      font-size: 13.5px; flex: 1; padding: 6px 0; width: 100%;
     }
-    .search-shell .btn { border-radius: 999px; padding: 7px 16px; font-size: 13px; }
-    .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    main { padding: 20px 26px 40px; flex: 1; }
+    .search-shell .btn { border-radius: 999px; padding: 6px 15px; font-size: 12.5px; }
+    .top-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+    main { padding: 18px 24px 44px; flex: 1; }
     .pill {
       display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
-      padding: 5px 11px; border-radius: 999px;
+      padding: 5px 10px; border-radius: 999px;
       background: var(--surface); border: 1px solid var(--border); color: var(--muted);
     }
     .pill.online { color: var(--emerald); border-color: rgba(16, 185, 129, 0.4); }
@@ -103,7 +109,7 @@
     .topic-pill, .scope-pill {
       cursor: pointer; background: var(--surface); color: var(--text);
       border: 1px solid var(--border); border-radius: 999px; padding: 6px 13px;
-      font-size: 12.5px; font-weight: 500; transition: all 0.15s;
+      font-size: 12.5px; font-weight: 500; transition: all 0.14s;
     }
     .topic-pill:hover, .scope-pill:hover { background: var(--surface-2); }
     .topic-pill.active, .scope-pill.active {
@@ -116,11 +122,11 @@
       border-radius: 14px; padding: 18px; margin-bottom: 16px;
     }
     .video-grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 18px;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(285px, 1fr)); gap: 18px;
     }
     .video-card {
       background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-      overflow: hidden; cursor: pointer; transition: transform 0.15s, border-color 0.15s;
+      overflow: hidden; cursor: pointer; transition: transform 0.14s, border-color 0.14s;
       display: flex; flex-direction: column;
     }
     .video-card:hover { transform: translateY(-2px); border-color: rgba(34, 211, 238, 0.55); }
@@ -136,9 +142,17 @@
     }
     .dur-badge {
       position: absolute; right: 8px; bottom: 8px;
-      background: rgba(4, 10, 20, 0.86); color: #fff; font-size: 11px; font-weight: 600;
+      background: rgba(4, 10, 20, 0.88); color: #fff; font-size: 11px; font-weight: 600;
       padding: 2px 6px; border-radius: 5px;
     }
+    .wl-card-btn {
+      position: absolute; right: 8px; top: 8px; opacity: 0;
+      background: rgba(7, 11, 20, 0.88); color: #fff; border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+      transition: opacity 0.14s;
+    }
+    .video-card:hover .wl-card-btn, .wl-card-btn.saved { opacity: 1; }
+    .wl-card-btn.saved { border-color: var(--emerald); color: var(--emerald); }
     .origin-badge {
       position: absolute; left: 8px; top: 8px;
       font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700;
@@ -146,29 +160,91 @@
       background: rgba(7, 11, 20, 0.82); border: 1px solid rgba(34, 211, 238, 0.45); color: var(--cyan);
     }
     .origin-badge.local { border-color: rgba(16, 185, 129, 0.5); color: var(--emerald); }
-    .card-body { padding: 12px 14px 14px; display: flex; gap: 11px; align-items: flex-start; }
+    .card-body { padding: 11px 13px 13px; display: flex; gap: 11px; align-items: flex-start; }
     .avatar {
-      width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+      width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; overflow: hidden;
       background: linear-gradient(135deg, #0ea5e9, #10b981);
       color: #041019; font-weight: 800; font-size: 14px;
       display: flex; align-items: center; justify-content: center; text-transform: uppercase;
     }
-    .avatar.lg { width: 68px; height: 68px; font-size: 26px; }
+    .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .avatar.sm { width: 30px; height: 30px; font-size: 12px; }
+    .avatar.lg { width: 72px; height: 72px; font-size: 28px; }
     .card-meta { min-width: 0; flex: 1; }
     .card-title {
       font-size: 14.5px; font-weight: 600; line-height: 1.35; color: var(--text);
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
     }
-    .card-sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+    .card-sub { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
     .link-handle { color: var(--muted); cursor: pointer; }
     .link-handle:hover { color: var(--cyan); text-decoration: underline; }
-    .channel-banner {
-      border-radius: 16px; padding: 26px 24px; margin-bottom: 18px;
-      background: linear-gradient(135deg, #0b1c36, #0d2b36 60%, #091d2b);
-      border: 1px solid var(--border);
-      display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
+
+    /* 2-Column YouTube Watch Layout + Theater Mode */
+    .watch-layout {
+      display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 22px; align-items: start;
     }
-    .peer-strip { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+    .watch-layout.theater { grid-template-columns: 1fr; }
+    .watch-primary { min-width: 0; }
+    .watch-sidebar { min-width: 0; }
+    video#player {
+      width: 100%; aspect-ratio: 16 / 9; max-height: 600px; background: #000;
+      border-radius: 12px; border: 1px solid var(--border); display: block;
+    }
+    .watch-layout.theater video#player { max-height: 76vh; }
+    .player-controls-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      margin-top: 8px; padding: 7px 12px; border-radius: 10px;
+      background: var(--surface); border: 1px solid var(--border); font-size: 12px;
+    }
+    .upnext-card {
+      display: grid; grid-template-columns: 152px 1fr; gap: 10px;
+      padding: 8px; border-radius: 10px; cursor: pointer; transition: background 0.14s;
+      margin-bottom: 8px;
+    }
+    .upnext-card:hover { background: var(--surface); }
+    .upnext-thumb {
+      position: relative; width: 152px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden;
+      background: linear-gradient(135deg, #0b192f, #0f2c38);
+      display: flex; align-items: center; justify-content: center; color: var(--cyan); font-size: 11px;
+    }
+    .upnext-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .chapters-bar { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+    .chapter-chip {
+      cursor: pointer; background: var(--surface-2); border: 1px solid var(--border);
+      color: var(--text); border-radius: 8px; padding: 5px 10px; font-size: 12px;
+    }
+    .chapter-chip:hover { border-color: var(--cyan); color: var(--cyan); }
+    .ts-link { color: var(--cyan); cursor: pointer; text-decoration: none; font-weight: 600; }
+    .ts-link:hover { text-decoration: underline; }
+    .watch-title { font-size: 19px; font-weight: 700; margin-top: 12px; line-height: 1.3; }
+    .watch-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 12px; flex-wrap: wrap; margin-top: 10px; padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .desc-box {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 13px 15px; margin-top: 12px; font-size: 13.5px; line-height: 1.55;
+      white-space: pre-wrap;
+    }
+    .support-drawer {
+      background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 12px; padding: 13px 15px; margin-top: 12px;
+    }
+    .channel-hero {
+      border-radius: 16px; overflow: hidden; border: 1px solid var(--border);
+      background: var(--surface); margin-bottom: 18px;
+    }
+    .channel-banner-art {
+      height: 165px; width: 100%;
+      background: linear-gradient(135deg, #0b1c36, #0d2b36 55%, #091d2b);
+      background-size: cover; background-position: center;
+    }
+    .channel-header-bar {
+      padding: 18px 22px; display: flex; justify-content: space-between;
+      align-items: center; gap: 16px; flex-wrap: wrap;
+    }
+    .peer-strip { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
     .peer-chip {
       display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
       background: var(--surface); border: 1px solid var(--border);
@@ -177,24 +253,40 @@
     .peer-chip:hover { border-color: var(--cyan); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); }
     .dot.off { background: var(--slate); }
-    .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 14px; margin-bottom: 16px; }
-    .stat-num { font-size: 24px; font-weight: 700; color: var(--cyan); margin-top: 6px; }
-    video#player {
-      width: 100%; aspect-ratio: 16 / 9; max-height: 560px; background: #000;
-      border-radius: 12px; border: 1px solid var(--border);
+
+    /* Studio Dashboard 3-Column Overview */
+    .dash-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 18px;
     }
-    .watch-title { font-size: 20px; font-weight: 700; margin-top: 14px; }
-    .watch-bar {
-      display: flex; justify-content: space-between; align-items: center;
-      gap: 14px; flex-wrap: wrap; margin-top: 12px; padding-bottom: 14px;
-      border-bottom: 1px solid var(--border);
+    .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .stat-num { font-size: 24px; font-weight: 700; color: var(--cyan); margin-top: 5px; }
+
+    /* 3-Step YouTube Studio Upload Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 60;
+      background: rgba(3, 6, 14, 0.78); backdrop-filter: blur(5px);
+      display: none; align-items: center; justify-content: center; padding: 20px;
     }
-    .desc-box {
-      background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
-      padding: 14px; margin-top: 14px; font-size: 13.5px; line-height: 1.5;
+    .modal-backdrop.open { display: flex; }
+    .modal-dialog {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+      width: 100%; max-width: 920px; max-height: 90vh; overflow-y: auto;
+      display: flex; flex-direction: column;
     }
+    .modal-header {
+      padding: 16px 22px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .modal-body { padding: 20px 22px; }
+    .stepper { display: flex; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; }
+    .step-pill {
+      padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+      cursor: pointer;
+    }
+    .step-pill.active { background: rgba(34, 211, 238, 0.16); color: var(--cyan); border-color: var(--cyan); }
     .dropzone {
-      border: 2px dashed var(--border); border-radius: 16px; padding: 38px 20px;
+      border: 2px dashed var(--border); border-radius: 16px; padding: 44px 20px;
       text-align: center; background: var(--surface-2); cursor: pointer;
       transition: border-color 0.15s, background 0.15s;
     }
@@ -202,14 +294,15 @@
       border-color: var(--cyan); background: rgba(34, 211, 238, 0.06);
     }
     .dropzone-icon {
-      width: 56px; height: 56px; border-radius: 50%; margin: 0 auto 12px;
+      width: 58px; height: 58px; border-radius: 50%; margin: 0 auto 12px;
       background: rgba(34, 211, 238, 0.12); color: var(--cyan);
-      display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center; font-size: 26px; font-weight: 700;
     }
-    .studio-grid {
-      display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; margin-top: 16px;
+    .studio-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 20px; }
+    @media (max-width: 1050px) {
+      .watch-layout { grid-template-columns: 1fr; }
     }
-    @media (max-width: 920px) {
+    @media (max-width: 860px) {
       .studio-grid { grid-template-columns: 1fr; }
       body { grid-template-columns: 1fr; }
       aside { position: static; height: auto; }
@@ -228,13 +321,9 @@
       font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap;
     }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn.secondary {
-      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
-    }
+    .btn.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
     .btn.secondary:hover { border-color: var(--cyan); }
-    .btn.danger {
-      background: rgba(244, 63, 94, 0.14); color: var(--rose); border: 1px solid rgba(244, 63, 94, 0.35);
-    }
+    .btn.danger { background: rgba(244, 63, 94, 0.14); color: var(--rose); border: 1px solid rgba(244, 63, 94, 0.35); }
     .btn.sm { padding: 5px 10px; font-size: 12px; }
     .tag-box {
       display: flex; flex-wrap: wrap; gap: 6px; padding: 6px;
@@ -245,41 +334,20 @@
       padding: 3px 9px; border-radius: 999px;
       background: rgba(34, 211, 238, 0.14); color: var(--cyan);
     }
-    .tag-chip button {
-      background: none; border: none; color: var(--cyan); cursor: pointer; font-weight: 700;
-    }
-    .tag-input-inline {
-      border: none; background: transparent; padding: 4px 6px; flex: 1; min-width: 130px;
-    }
-    .progress-track {
-      height: 8px; background: var(--surface-3); border-radius: 999px; overflow: hidden; margin-top: 10px;
-    }
-    .progress-fill {
-      height: 100%; width: 0%;
-      background: linear-gradient(90deg, var(--cyan), var(--emerald));
-      transition: width 0.15s;
-    }
-    .preview-video {
-      width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; border: 1px solid var(--border);
-    }
-    .thumb-preview {
-      width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 9px;
-      border: 1px solid var(--border); background: var(--surface-3); display: block;
-    }
+    .tag-chip button { background: none; border: none; color: var(--cyan); cursor: pointer; font-weight: 700; }
+    .tag-input-inline { border: none; background: transparent; padding: 4px 6px; flex: 1; min-width: 130px; }
+    .progress-track { height: 8px; background: var(--surface-3); border-radius: 999px; overflow: hidden; margin-top: 10px; }
+    .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); transition: width 0.15s; }
+    .preview-video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; border: 1px solid var(--border); }
+    .thumb-preview { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-3); display: block; }
     .sponsor-card {
-      background: rgba(16, 185, 129, 0.08);
-      border: 1px solid rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.35);
       border-radius: 10px; padding: 12px 14px; margin-top: 12px;
       display: flex; justify-content: space-between; align-items: center; gap: 12px;
     }
-    .comment-row {
-      display: flex; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--border);
-      align-items: flex-start;
-    }
-    .badge {
-      display: inline-block; font-size: 10.5px; font-weight: 700; padding: 2px 7px;
-      border-radius: 999px; margin-left: 6px;
-    }
+    .comment-row { display: flex; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--border); align-items: flex-start; }
+    .replies-nest { margin-left: 40px; padding-left: 12px; border-left: 2px solid var(--border); }
+    .badge { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; margin-left: 6px; }
     .badge.pin { background: rgba(34, 211, 238, 0.16); color: var(--cyan); }
     .badge.heart { background: rgba(244, 63, 94, 0.16); color: var(--rose); }
     .badge.hide { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
@@ -287,18 +355,10 @@
     table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
     th { color: var(--muted); font-weight: 600; }
-    .mini-thumb {
-      width: 88px; height: 50px; border-radius: 6px; object-fit: cover;
-      background: linear-gradient(135deg, #0b192f, #112a36); display: block;
-    }
+    .mini-thumb { width: 92px; height: 52px; border-radius: 6px; object-fit: cover; background: linear-gradient(135deg, #0b192f, #112a36); display: block; }
     .muted { color: var(--muted); font-size: 13px; }
-    .tag {
-      display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px;
-      background: rgba(34, 211, 238, 0.12); color: var(--cyan); margin-right: 4px;
-    }
-    details.advanced {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-top: 18px;
-    }
+    .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(34, 211, 238, 0.12); color: var(--cyan); margin-right: 4px; }
+    details.advanced { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-top: 18px; }
     details.advanced summary { cursor: pointer; font-size: 13px; color: var(--muted); font-weight: 500; }
   </style>
 </head>
@@ -307,22 +367,39 @@
     <div class="brand" id="brand-home">
       <span class="brand-dot"></span>
       <strong>LocalPeer</strong>
+      <span class="mode-badge" id="mode-badge" style="display:none">Studio</span>
     </div>
-    <div class="nav-group">Browse</div>
-    <button class="nav-btn active" data-tab="discover">Home &amp; Discover</button>
-    <button class="nav-btn" data-tab="subscriptions">Subscriptions</button>
-    <button class="nav-btn" data-tab="viewer">Watch Player</button>
-    <button class="nav-btn" data-tab="channel">Channel Page</button>
-    <div class="nav-group">LocalPeer Studio</div>
-    <button class="nav-btn" data-tab="dashboard">1. Dashboard</button>
-    <button class="nav-btn" data-tab="content">2. Upload &amp; Content</button>
-    <button class="nav-btn" data-tab="analytics">3. Swarm Analytics</button>
-    <button class="nav-btn" data-tab="community">4. Community &amp; Inbox</button>
-    <button class="nav-btn" data-tab="earn">5. Earn &amp; Sponsors</button>
-    <button class="nav-btn" data-tab="settings">6. Channel &amp; Vault</button>
-    <div class="sidebar-profile" id="sidebar-profile-btn" title="Open your Channel Page">
-      <div style="font-size:13px;font-weight:600" id="sidebar-name">Creator</div>
-      <div class="muted mono" style="font-size:11px;margin-top:2px" id="sidebar-handle">@creator</div>
+
+    <!-- Clean Viewer Mode Navigation (YouTube mental model) -->
+    <div id="nav-viewer-mode">
+      <button class="nav-btn active" data-tab="discover" data-kind="all">Home</button>
+      <button class="nav-btn" data-tab="discover" data-kind="short">Shorts</button>
+      <button class="nav-btn" data-tab="subscriptions">Subscriptions</button>
+      <div class="nav-divider"></div>
+      <div class="nav-group">You</div>
+      <button class="nav-btn" id="btn-my-channel">Your Channel</button>
+      <button class="nav-btn" data-tab="history">History</button>
+      <button class="nav-btn" data-tab="watchlater">Watch Later</button>
+      <button class="nav-btn" data-tab="liked">Liked Videos</button>
+      <div class="nav-divider"></div>
+      <button class="nav-btn" id="btn-enter-studio" style="color:var(--cyan)">LocalPeer Studio →</button>
+    </div>
+
+    <!-- Clean Studio Mode Navigation (YouTube Studio mental model) -->
+    <div id="nav-studio-mode" style="display:none">
+      <div class="studio-ch-card">
+        <div class="avatar" id="studio-side-avatar" style="width:54px;height:54px;font-size:20px;margin:0 auto 8px">L</div>
+        <div style="font-size:13.5px;font-weight:700" id="studio-side-name">Your Channel</div>
+        <div class="muted mono" style="font-size:11px;margin-top:2px" id="studio-side-handle">@creator</div>
+      </div>
+      <button class="nav-btn" data-tab="dashboard">1. Dashboard</button>
+      <button class="nav-btn" data-tab="content">2. Content</button>
+      <button class="nav-btn" data-tab="analytics">3. Swarm Analytics</button>
+      <button class="nav-btn" data-tab="community">4. Community</button>
+      <button class="nav-btn" data-tab="earn">5. Earn &amp; Sponsors</button>
+      <button class="nav-btn" data-tab="settings">6. Customization</button>
+      <div class="nav-divider"></div>
+      <button class="nav-btn" id="btn-exit-studio" style="color:var(--emerald)">← Back to LocalPeer</button>
     </div>
   </aside>
 
@@ -333,9 +410,11 @@
         <button class="btn" id="btn-global-search">Search</button>
       </div>
       <div class="top-actions">
-        <button class="btn" id="btn-quick-create">+ Create</button>
-        <span class="pill online" id="peers-pill">Online · 0 peers</span>
+        <button class="btn" id="btn-open-upload">+ Create</button>
+        <button class="btn secondary" id="btn-mode-toggle">Studio</button>
+        <span class="pill online" id="peers-pill">Online · 0</span>
         <span class="pill" id="encoder-pill">GPU</span>
+        <div class="avatar sm" id="top-avatar" style="cursor:pointer" title="Your Channel">L</div>
       </div>
     </header>
 
@@ -376,8 +455,8 @@
         <div class="card">
           <h3>Import Your YouTube / FreeTube / NewPipe Subscriptions (100% Offline)</h3>
           <p class="muted" style="margin-top:6px">
-            Zero Google login. Import your <code>subscriptions.csv</code>, NewPipe <code>.json</code>, FreeTube <code>.db</code>, or OPML file.
-            Channels that publish a verified <code>localpeer:@handle</code> Lifeboat Link automatically upgrade to native P2P streaming.
+            Zero Google login. Import <code>subscriptions.csv</code>, NewPipe <code>.json</code>, FreeTube <code>.db</code>, or OPML.
+            Channels with a verified <code>localpeer:@handle</code> Lifeboat Link automatically upgrade to native P2P streaming.
           </p>
           <div class="row">
             <input type="file" id="sub-file" accept=".csv,.json,.db,.ndjson,.opml,.xml" style="max-width:360px" />
@@ -389,212 +468,187 @@
             <tbody id="imported-subs-rows"></tbody>
           </table>
         </div>
-
         <details class="advanced">
           <summary>Advanced: Subscribe &amp; Auto-Pin by ChannelId or Peer Ticket</summary>
           <div class="row">
             <textarea id="sub-ticket" rows="2" placeholder="Paste 64-hex ChannelId OR Peer Ticket JSON"></textarea>
-            <label class="pill" style="cursor:pointer">
-              <input type="checkbox" id="sub-autopin" checked style="width:auto" /> Auto-Pin &amp; Co-Seed
-            </label>
+            <label class="pill" style="cursor:pointer"><input type="checkbox" id="sub-autopin" checked style="width:auto" /> Auto-Pin &amp; Co-Seed</label>
             <button class="btn secondary" id="btn-subscribe">Subscribe &amp; Sync</button>
           </div>
           <div class="muted" id="sub-status" style="margin-top:8px"></div>
         </details>
       </section>
 
-      <!-- Viewer 3: Cinema Watch Page -->
+      <!-- Viewer Library: History, Watch Later, Liked Videos -->
+      <section id="tab-history" class="panel">
+        <h2 style="margin-bottom:14px">Watch History</h2>
+        <div id="history-grid" class="video-grid"></div>
+      </section>
+      <section id="tab-watchlater" class="panel">
+        <h2 style="margin-bottom:14px">Watch Later</h2>
+        <div id="watchlater-grid" class="video-grid"></div>
+      </section>
+      <section id="tab-liked" class="panel">
+        <h2 style="margin-bottom:14px">Liked Videos</h2>
+        <div id="liked-grid" class="video-grid"></div>
+      </section>
+
+      <!-- Viewer: 2-Column YouTube Watch Page -->
       <section id="tab-viewer" class="panel">
-        <video id="player" controls playsinline></video>
-        <div class="watch-title" id="now-playing-title">Select a video to watch</div>
-        <div class="watch-bar">
-          <div style="display:flex;align-items:center;gap:12px">
-            <div class="avatar" id="watch-avatar" style="cursor:pointer">L</div>
-            <div>
-              <strong id="watch-creator" class="link-handle">@creator</strong>
-              <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · M · F</div>
+        <div id="watch-layout" class="watch-layout">
+          <div class="watch-primary">
+            <video id="player" controls playsinline crossorigin="anonymous"></video>
+            <div class="player-controls-bar">
+              <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · T (Theater) · M · F</div>
+              <div class="row" style="margin-top:0;gap:6px">
+                <select id="sel-speed" style="width:auto;padding:4px 8px;font-size:12px">
+                  <option value="0.5">0.5×</option>
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1× Speed</option>
+                  <option value="1.25">1.25×</option>
+                  <option value="1.5">1.5×</option>
+                  <option value="2">2×</option>
+                </select>
+                <button class="btn secondary sm" id="btn-theater">Theater (T)</button>
+                <button class="btn secondary sm" id="btn-pip">PiP</button>
+                <button class="btn secondary sm" id="btn-watch-later">+ Watch Later</button>
+                <label class="pill" style="cursor:pointer;padding:3px 9px">
+                  <input type="checkbox" id="chk-autoplay" checked style="width:auto" /> Autoplay
+                </label>
+              </div>
             </div>
-            <button class="btn" id="btn-watch-subscribe" style="margin-left:8px;display:none">Subscribe &amp; Co-Seed</button>
-          </div>
-          <div class="row" style="margin-top:0">
-            <button class="btn secondary" id="btn-like">Like (<span id="like-count">0</span>)</button>
-            <button class="btn secondary" id="btn-dislike">Dislike (<span id="dislike-count">0</span>)</button>
-            <button class="btn secondary" id="btn-share">Share Link</button>
-            <label class="pill" style="cursor:pointer">
-              <input type="checkbox" id="support-mode" checked style="width:auto" /> Support Mode
-            </label>
-          </div>
-        </div>
-        <div class="muted" id="social-sync-note" style="margin-top:6px"></div>
 
-        <div id="sponsor-banner" class="sponsor-card" style="display:none">
-          <div>
-            <strong id="sponsor-name"></strong> — <span id="sponsor-cta"></span>
-            <div class="muted" id="sponsor-code"></div>
-          </div>
-          <a id="sponsor-link" class="btn" target="_blank" rel="noopener noreferrer">Visit Sponsor</a>
-        </div>
+            <div id="chapters-bar" class="chapters-bar" style="display:none"></div>
 
-        <div class="desc-box" id="watch-desc-box" style="display:none">
-          <div class="muted" id="watch-meta-line" style="margin-bottom:6px"></div>
-          <div id="watch-desc-text"></div>
-          <div id="watch-tags-row" style="margin-top:8px"></div>
-        </div>
+            <div class="watch-title" id="now-playing-title">Select a video to watch</div>
+            <div class="watch-bar">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="avatar" id="watch-avatar" style="cursor:pointer">L</div>
+                <div>
+                  <strong id="watch-creator" class="link-handle">@creator</strong>
+                  <div class="muted" style="font-size:12px" id="watch-creator-sub">Click to view channel</div>
+                </div>
+                <button class="btn" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
+                <button class="btn secondary" id="btn-watch-tip" style="display:none">Support (0% Cut)</button>
+              </div>
+              <div class="row" style="margin-top:0">
+                <button class="btn secondary" id="btn-like">Like (<span id="like-count">0</span>)</button>
+                <button class="btn secondary" id="btn-dislike">Dislike (<span id="dislike-count">0</span>)</button>
+                <button class="btn secondary" id="btn-share">Share</button>
+                <label class="pill" style="cursor:pointer">
+                  <input type="checkbox" id="support-mode" checked style="width:auto" /> Support Mode
+                </label>
+              </div>
+            </div>
+            <div class="muted" id="social-sync-note" style="margin-top:6px"></div>
 
-        <div class="card" style="margin-top:16px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-            <h3>Comments</h3>
-            <button class="btn secondary sm" id="btn-toggle-hidden" style="display:none"></button>
+            <div id="tip-drawer" class="support-drawer" style="display:none"></div>
+
+            <div id="sponsor-banner" class="sponsor-card" style="display:none">
+              <div>
+                <strong id="sponsor-name"></strong> — <span id="sponsor-cta"></span>
+                <div class="muted" id="sponsor-code"></div>
+              </div>
+              <a id="sponsor-link" class="btn" target="_blank" rel="noopener noreferrer">Visit Sponsor</a>
+            </div>
+
+            <div class="desc-box" id="watch-desc-box" style="display:none">
+              <div class="muted" id="watch-meta-line" style="margin-bottom:6px"></div>
+              <div id="watch-desc-text"></div>
+              <div id="watch-tags-row" style="margin-top:8px"></div>
+            </div>
+
+            <div class="card" style="margin-top:16px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <h3>Comments</h3>
+                <button class="btn secondary sm" id="btn-toggle-hidden" style="display:none"></button>
+              </div>
+              <div class="row">
+                <input id="comment-input" placeholder="Add a comment (supports clickable 02:15 timestamps · zero channel bans)..." style="flex:1" />
+                <button class="btn" id="btn-comment">Comment</button>
+              </div>
+              <div id="comments-list" style="margin-top:12px"></div>
+            </div>
           </div>
-          <div class="row">
-            <input id="comment-input" placeholder="Add a comment (synced over P2P with anti-bot micro-PoW · zero account bans)..." style="flex:1" />
-            <button class="btn" id="btn-comment">Comment</button>
+
+          <div class="watch-sidebar">
+            <h4 style="margin-bottom:10px;color:var(--muted);font-size:13px;text-transform:uppercase;letter-spacing:0.06em">Up Next</h4>
+            <div id="upnext-list"></div>
           </div>
-          <div id="comments-list" style="margin-top:14px"></div>
         </div>
       </section>
 
-      <!-- Viewer 4: Creator Channel Page -->
+      <!-- Viewer: Creator Channel Page -->
       <section id="tab-channel" class="panel">
-        <div class="channel-banner">
-          <div style="display:flex;align-items:center;gap:16px">
-            <div class="avatar lg" id="ch-avatar">L</div>
-            <div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-                <h2 id="ch-display-name">Channel</h2>
-                <span class="pill" id="ch-online-pill">Offline</span>
+        <div class="channel-hero">
+          <div class="channel-banner-art" id="ch-banner-art"></div>
+          <div class="channel-header-bar">
+            <div style="display:flex;align-items:center;gap:16px">
+              <div class="avatar lg" id="ch-avatar">L</div>
+              <div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <h2 id="ch-display-name">Channel</h2>
+                  <span class="pill" id="ch-online-pill">Offline</span>
+                </div>
+                <div class="mono muted" id="ch-handle" style="margin-top:3px">@creator</div>
+                <div class="muted" id="ch-bio" style="margin-top:6px;max-width:620px"></div>
+                <div id="ch-tip-links" class="row" style="margin-top:8px"></div>
               </div>
-              <div class="mono muted" id="ch-handle" style="margin-top:3px">@creator</div>
-              <div class="muted" id="ch-bio" style="margin-top:6px;max-width:620px"></div>
             </div>
-          </div>
-          <div class="row" style="margin-top:0">
-            <button class="btn" id="btn-ch-subscribe" style="display:none">Subscribe &amp; Co-Seed</button>
-            <button class="btn secondary" id="btn-ch-customize" style="display:none">Customize Channel</button>
+            <div class="row" style="margin-top:0">
+              <button class="btn" id="btn-ch-subscribe" style="display:none">Subscribe &amp; Co-Seed</button>
+              <button class="btn secondary" id="btn-ch-customize" style="display:none">Customize Channel</button>
+            </div>
           </div>
         </div>
         <div id="ch-videos-grid" class="video-grid"></div>
       </section>
 
-      <!-- Studio Tab 1: Dashboard -->
+      <!-- Studio Tab 1: Rich YouTube Studio Dashboard -->
       <section id="tab-dashboard" class="panel">
-        <div class="stat-grid">
-          <div class="card"><div class="muted">Videos Seeded</div><div class="stat-num" id="stat-creations">0</div></div>
-          <div class="card"><div class="muted">Online Peers Discovered</div><div class="stat-num" id="stat-peers">0</div></div>
-          <div class="card"><div class="muted">Channels Followed</div><div class="stat-num" id="stat-p2p-subs">0</div></div>
-          <div class="card"><div class="muted">Auto-Pin Disk Budget</div><div class="stat-num" id="stat-budget">10 GiB</div></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+          <h2>Channel Dashboard</h2>
+          <button class="btn" id="btn-dash-upload">+ Upload Video</button>
+        </div>
+        <div class="dash-grid">
+          <div class="card">
+            <h3 style="margin-bottom:12px">Latest Video Performance</h3>
+            <div id="dash-latest-video" class="muted">Upload your first video to see verifiable P2P engagement here.</div>
+          </div>
+          <div class="card">
+            <h3 style="margin-bottom:12px">Channel Summary</h3>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div><div class="muted">Videos Seeded</div><div class="stat-num" id="stat-creations">0</div></div>
+              <div><div class="muted">Online Peers</div><div class="stat-num" id="stat-peers">0</div></div>
+              <div><div class="muted">Verified Likes</div><div class="stat-num" id="dash-likes">0</div></div>
+              <div><div class="muted">Comments</div><div class="stat-num" id="dash-comments">0</div></div>
+            </div>
+            <div class="muted" style="margin-top:12px" id="dash-vault-line">Vault: 0 MB · Auto-pin budget: 10 GiB</div>
+          </div>
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+              <h3>Latest Comments</h3>
+              <button class="btn secondary sm" id="btn-dash-goto-inbox">View All</button>
+            </div>
+            <div id="dash-latest-comments" class="muted">No comments yet.</div>
+          </div>
         </div>
       </section>
 
-      <!-- Studio Tab 2: YouTube Studio-Style Upload & Content -->
+      <!-- Studio Tab 2: Content Management -->
       <section id="tab-content" class="panel">
-        <div class="card">
-          <h3 style="margin-bottom:14px">Upload &amp; Publish Video</h3>
-
-          <div id="upload-dropzone" class="dropzone">
-            <div class="dropzone-icon">↑</div>
-            <strong style="font-size:16px">Drag and drop video or audio files to publish</strong>
-            <p class="muted" style="margin:6px 0 16px">
-              MP4, WebM, MOV, MKV, FLAC, MP3 · Seeded directly from your vault with 0% hosting cost
-            </p>
-            <button class="btn" type="button" id="btn-pick-file">Select File</button>
-            <input type="file" id="file-picker" accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.flac,.mp3" style="display:none" />
-          </div>
-
-          <div id="studio-editor" style="display:none">
-            <div class="studio-grid">
-              <div>
-                <div class="field">
-                  <label>Title (required)</label>
-                  <input id="pub-title" placeholder="Add a title that describes your video" />
-                </div>
-                <div class="field">
-                  <label>Description</label>
-                  <textarea id="pub-desc" rows="4" placeholder="Tell viewers about your video (Markdown supported)"></textarea>
-                </div>
-                <div class="field">
-                  <label>Topic Tags (helps viewers discover you across the P2P internet)</label>
-                  <div class="tag-box" id="tag-box">
-                    <input id="tag-input" class="tag-input-inline" placeholder="Type a tag and press Enter..." />
-                  </div>
-                  <div class="row" style="margin-top:8px">
-                    <span class="muted" style="font-size:12px">Quick add:</span>
-                    <button type="button" class="topic-pill quick-tag" data-tag="local-ai">#local-ai</button>
-                    <button type="button" class="topic-pill quick-tag" data-tag="hardware">#hardware</button>
-                    <button type="button" class="topic-pill quick-tag" data-tag="opensource">#opensource</button>
-                    <button type="button" class="topic-pill quick-tag" data-tag="gamedev">#gamedev</button>
-                    <button type="button" class="topic-pill quick-tag" data-tag="music">#music</button>
-                    <button type="button" class="topic-pill quick-tag" data-tag="3d-art">#3d-art</button>
-                  </div>
-                </div>
-                <div class="field">
-                  <label>Visibility</label>
-                  <select id="pub-visibility">
-                    <option value="public" selected>Public — Searchable by title, @handle &amp; #topics on LocalPeer</option>
-                    <option value="unlisted">Unlisted — Only people with your link can watch</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <div class="field">
-                  <label>Video Preview</label>
-                  <video id="preview-video" class="preview-video" controls muted playsinline></video>
-                  <div class="muted" id="file-summary" style="margin-top:6px"></div>
-                </div>
-                <div class="field">
-                  <label>Thumbnail (auto-captured 16:9 · or upload custom)</label>
-                  <img id="thumb-preview" class="thumb-preview" alt="Thumbnail preview" />
-                  <div class="row" style="margin-top:8px">
-                    <button type="button" class="btn secondary" id="btn-capture-frame">Use Current Frame</button>
-                    <button type="button" class="btn secondary" id="btn-pick-thumb">Upload Custom Thumbnail</button>
-                    <input type="file" id="thumb-picker" accept="image/jpeg,image/png,image/webp" style="display:none" />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div class="progress-track" id="upload-progress-track" style="display:none">
-              <div class="progress-fill" id="upload-progress-fill"></div>
-            </div>
-            <div class="row" style="justify-content:space-between;margin-top:14px">
-              <div class="muted" id="pub-status"></div>
-              <div class="row" style="margin-top:0">
-                <button type="button" class="btn secondary" id="btn-cancel-upload">Cancel</button>
-                <button type="button" class="btn" id="btn-publish">Publish Video</button>
-              </div>
-            </div>
-          </div>
-
-          <details class="advanced" style="margin-top:14px">
-            <summary>Power user: publish directly from an existing local file path without copying</summary>
-            <div class="row">
-              <input id="pub-path-manual" placeholder="Absolute path to local .mp4 / .flac / .md / .zip file" style="flex:1" />
-              <button type="button" class="btn secondary" id="btn-use-manual-path">Load Path in Editor</button>
-            </div>
-          </details>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+          <h2>Channel Content</h2>
+          <button class="btn" id="btn-content-upload">+ Upload Video</button>
         </div>
 
-        <!-- Inline Edit Creation Card -->
         <div class="card" id="edit-creation-card" style="display:none;border-color:rgba(34,211,238,0.45)">
           <h3>Edit Video Details</h3>
           <input type="hidden" id="edit-slug" />
-          <div class="field" style="margin-top:12px">
-            <label>Title</label>
-            <input id="edit-title" />
-          </div>
-          <div class="field">
-            <label>Description</label>
-            <textarea id="edit-desc" rows="3"></textarea>
-          </div>
-          <div class="field">
-            <label>Tags (comma-separated)</label>
-            <input id="edit-tags" placeholder="local-ai, hardware, opensource" />
-          </div>
-          <div class="field">
-            <label>Replace Thumbnail (optional)</label>
-            <input type="file" id="edit-thumb-file" accept="image/jpeg,image/png,image/webp" style="max-width:340px" />
-          </div>
+          <div class="field" style="margin-top:12px"><label>Title</label><input id="edit-title" /></div>
+          <div class="field"><label>Description</label><textarea id="edit-desc" rows="3"></textarea></div>
+          <div class="field"><label>Tags (comma-separated)</label><input id="edit-tags" /></div>
+          <div class="field"><label>Replace Thumbnail (optional)</label><input type="file" id="edit-thumb-file" accept="image/jpeg,image/png,image/webp" style="max-width:340px" /></div>
           <div class="row">
             <button class="btn" id="btn-save-edit">Save Changes</button>
             <button class="btn secondary" id="btn-cancel-edit">Cancel</button>
@@ -603,9 +657,8 @@
         </div>
 
         <div class="card">
-          <h3>Channel Content</h3>
           <table>
-            <thead><tr><th>Video</th><th>Title &amp; Tags</th><th>Duration</th><th>Size</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Video</th><th>Title &amp; Tags</th><th>Type</th><th>Duration</th><th>Size</th><th>Actions</th></tr></thead>
             <tbody id="catalog-rows"></tbody>
           </table>
         </div>
@@ -639,9 +692,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center">
             <div>
               <h3>Community &amp; Comment Inbox</h3>
-              <p class="muted" style="margin-top:4px">
-                Living-room moderation: Pin, Heart, or Hide comments strictly within your own threads — never banning anyone's channel.
-              </p>
+              <p class="muted" style="margin-top:4px">Pin, Heart, or Hide comments strictly within your own threads — never banning anyone's channel.</p>
             </div>
             <button class="btn secondary sm" id="btn-refresh-inbox">Refresh Inbox</button>
           </div>
@@ -657,7 +708,7 @@
           <div class="row">
             <input id="sp-name" placeholder="Sponsor Name (e.g. OpenHardware Lab)" />
             <input id="sp-cta" placeholder="CTA Headline (e.g. 20% off RISC-V kits)" />
-            <input id="sp-url" placeholder="https://example.org/offer (https:// or http://)" />
+            <input id="sp-url" placeholder="https://example.org/offer" />
             <input id="sp-code" placeholder="Promo Code (optional)" />
             <button class="btn" id="btn-sponsor">Activate Across Catalog</button>
           </div>
@@ -665,26 +716,31 @@
         </div>
       </section>
 
-      <!-- Studio Tab 6: Channel & Vault Settings -->
+      <!-- Studio Tab 6: Channel Customization (Avatar, Banner, Tips & Lifeboat) -->
       <section id="tab-settings" class="panel">
         <div class="card">
-          <h3>Customize Your Channel</h3>
-          <div class="row">
-            <div class="field" style="flex:1;min-width:200px">
-              <label>Channel Display Name</label>
-              <input id="prof-name" placeholder="e.g. Ricafort Labs" />
+          <h3>Channel Branding &amp; Profile</h3>
+          <div class="row" style="margin-bottom:14px">
+            <div style="flex:1;min-width:200px">
+              <label class="muted" style="display:block;margin-bottom:6px">Profile Avatar (PNG / JPG / WebP)</label>
+              <input type="file" id="prof-avatar-file" accept="image/jpeg,image/png,image/webp" />
             </div>
-            <div class="field" style="flex:1;min-width:200px">
-              <label>Handle Slug (lowercase letters, numbers, - or _)</label>
-              <input id="prof-slug" placeholder="e.g. ricafort" />
+            <div style="flex:1;min-width:200px">
+              <label class="muted" style="display:block;margin-bottom:6px">Channel Banner Image (16:4 recommended)</label>
+              <input type="file" id="prof-banner-file" accept="image/jpeg,image/png,image/webp" />
             </div>
           </div>
-          <div class="field">
-            <label>Channel Bio</label>
-            <textarea id="prof-bio" rows="2" placeholder="What do you create?"></textarea>
+          <div class="row">
+            <div class="field" style="flex:1;min-width:200px"><label>Display Name</label><input id="prof-name" placeholder="e.g. Ricafort Labs" /></div>
+            <div class="field" style="flex:1;min-width:200px"><label>Handle Slug</label><input id="prof-slug" placeholder="e.g. ricafort" /></div>
+          </div>
+          <div class="field"><label>Channel Bio</label><textarea id="prof-bio" rows="2" placeholder="What do you create?"></textarea></div>
+          <div class="row">
+            <div class="field" style="flex:1;min-width:220px"><label>Direct Tip / Support Link (Stripe / Ko-fi / PayPal — 0% Cut)</label><input id="prof-fiat-url" placeholder="https://ko-fi.com/yourname" /></div>
+            <div class="field" style="flex:1;min-width:220px"><label>Bitcoin Lightning BOLT 12 Offer (optional)</label><input id="prof-bolt12" placeholder="lno1..." /></div>
           </div>
           <div class="row">
-            <button class="btn" id="btn-save-profile">Save &amp; Broadcast Profile</button>
+            <button class="btn" id="btn-save-profile">Save &amp; Broadcast Channel</button>
             <span class="muted" id="prof-status"></span>
           </div>
         </div>
@@ -730,42 +786,193 @@
     </main>
   </div>
 
+  <!-- 3-Step YouTube Studio Upload Wizard Modal -->
+  <div id="upload-modal" class="modal-backdrop">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <strong style="font-size:16px">Upload &amp; Publish to LocalPeer</strong>
+        <button class="btn secondary sm" id="btn-close-modal">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="upload-dropzone" class="dropzone">
+          <div class="dropzone-icon">↑</div>
+          <strong style="font-size:16px">Drag and drop video or audio files to publish</strong>
+          <p class="muted" style="margin:6px 0 16px">MP4, WebM, MOV, MKV, FLAC, MP3 · Seeded directly from your vault (0% hosting fee)</p>
+          <button class="btn" type="button" id="btn-pick-file">Select File</button>
+          <input type="file" id="file-picker" accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.flac,.mp3" style="display:none" />
+          <div style="margin-top:18px" onclick="event.stopPropagation()">
+            <details class="advanced" style="margin-top:0;text-align:left">
+              <summary>Power user: publish directly from an existing local file path</summary>
+              <div class="row">
+                <input id="pub-path-manual" placeholder="Absolute path to local .mp4 / .flac / .md / .zip file" style="flex:1" />
+                <button type="button" class="btn secondary sm" id="btn-use-manual-path">Load</button>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div id="studio-editor" style="display:none">
+          <div class="stepper">
+            <button type="button" class="step-pill active" data-step="1">1. Details &amp; Thumbnail</button>
+            <button type="button" class="step-pill" data-step="2">2. Chapters &amp; Subtitles</button>
+            <button type="button" class="step-pill" data-step="3">3. Visibility &amp; Publish</button>
+          </div>
+
+          <div class="studio-grid">
+            <div>
+              <!-- Step 1 -->
+              <div id="upload-step-1">
+                <div class="field"><label>Title (required)</label><input id="pub-title" placeholder="Add a title that describes your video" /></div>
+                <div class="field"><label>Description (02:15 timestamps become clickable!)</label><textarea id="pub-desc" rows="4" placeholder="Tell viewers about your video..."></textarea></div>
+                <div class="field">
+                  <label>Format</label>
+                  <select id="pub-kind">
+                    <option value="video" selected>Standard Video (16:9)</option>
+                    <option value="short">Short / Vertical Clip</option>
+                    <option value="audio">Audio / Podcast</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Topic Tags</label>
+                  <div class="tag-box" id="tag-box"><input id="tag-input" class="tag-input-inline" placeholder="Type a tag and press Enter..." /></div>
+                  <div class="row" style="margin-top:8px">
+                    <button type="button" class="topic-pill quick-tag" data-tag="local-ai">#local-ai</button>
+                    <button type="button" class="topic-pill quick-tag" data-tag="hardware">#hardware</button>
+                    <button type="button" class="topic-pill quick-tag" data-tag="opensource">#opensource</button>
+                    <button type="button" class="topic-pill quick-tag" data-tag="gamedev">#gamedev</button>
+                    <button type="button" class="topic-pill quick-tag" data-tag="music">#music</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Step 2 -->
+              <div id="upload-step-2" style="display:none">
+                <div class="field">
+                  <label>Timeline Chapters (one per line, e.g. <code>00:00 Intro</code>)</label>
+                  <textarea id="pub-chapters" rows="6" placeholder="00:00 Intro&#10;01:30 Architecture Walkthrough&#10;04:45 Live Benchmark"></textarea>
+                </div>
+                <div class="field">
+                  <label>Subtitles / Closed Captions (.vtt WebVTT file, optional)</label>
+                  <input type="file" id="pub-vtt-file" accept=".vtt,text/vtt" />
+                </div>
+              </div>
+
+              <!-- Step 3 -->
+              <div id="upload-step-3" style="display:none">
+                <div class="field">
+                  <label>Visibility</label>
+                  <select id="pub-visibility">
+                    <option value="public" selected>Public — Searchable by title, @handle &amp; #topics on LocalPeer</option>
+                    <option value="unlisted">Unlisted — Only people with your link can watch</option>
+                  </select>
+                </div>
+                <div class="card" style="background:var(--surface-2);margin-top:12px">
+                  <strong>Ready to Publish</strong>
+                  <p class="muted" style="margin-top:6px">
+                    Your video is hashed with BLAKE3, signed with your permanent Ed25519 key, seeded directly from your vault,
+                    and announced to the global P2P network with 0% hosting cost and zero platform censorship.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div class="field">
+                <label>Video Preview</label>
+                <video id="preview-video" class="preview-video" controls muted playsinline></video>
+                <div class="muted" id="file-summary" style="margin-top:6px"></div>
+              </div>
+              <div class="field">
+                <label>Thumbnail (auto-captured 16:9 · or custom)</label>
+                <img id="thumb-preview" class="thumb-preview" alt="Thumbnail preview" />
+                <div class="row" style="margin-top:8px">
+                  <button type="button" class="btn secondary sm" id="btn-capture-frame">Use Current Frame</button>
+                  <button type="button" class="btn secondary sm" id="btn-pick-thumb">Custom Thumbnail</button>
+                  <input type="file" id="thumb-picker" accept="image/jpeg,image/png,image/webp" style="display:none" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="progress-track" id="upload-progress-track" style="display:none"><div class="progress-fill" id="upload-progress-fill"></div></div>
+          <div class="row" style="justify-content:space-between;margin-top:14px">
+            <div class="muted" id="pub-status"></div>
+            <div class="row" style="margin-top:0">
+              <button type="button" class="btn secondary" id="btn-step-prev" style="display:none">Back</button>
+              <button type="button" class="btn secondary" id="btn-step-next">Next Step →</button>
+              <button type="button" class="btn" id="btn-publish">Publish Video</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
+    let isStudioMode = false;
     let currentCreation = null;
     let currentSocial = null;
     let currentChannelId = null;
+    let allKnownItems = [];
     let showHiddenComments = false;
     let statusData = null;
     let activeTopic = "all";
     let activeScope = "all";
+    let activeKind = "all";
+    let uploadStep = 1;
     let selectedFile = null;
     let manualFilePath = null;
     let selectedThumbBlob = null;
     let detectedDurationMs = null;
     let editorTags = [];
+    let historyTimer = null;
 
-    function switchTab(tab) {
-      document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-      document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
-      if (tab === "analytics") loadAnalytics();
-      if (tab === "community") loadInbox();
-      if (tab === "channel" && !currentChannelId && statusData?.channel_id) {
-        openChannelPage(statusData.channel_id);
-      }
+    function setMode(studio) {
+      isStudioMode = studio;
+      document.getElementById("nav-viewer-mode").style.display = studio ? "none" : "block";
+      document.getElementById("nav-studio-mode").style.display = studio ? "block" : "none";
+      document.getElementById("mode-badge").style.display = studio ? "inline-block" : "none";
+      document.getElementById("btn-mode-toggle").textContent = studio ? "Back to Viewer" : "Studio";
+      switchTab(studio ? "dashboard" : "discover");
     }
 
-    document.querySelectorAll(".nav-btn").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    function switchTab(tab) {
+      document.querySelectorAll(".nav-btn").forEach((b) => {
+        const matchesTab = b.dataset.tab === tab;
+        const matchesKind = !b.dataset.kind || b.dataset.kind === activeKind;
+        b.classList.toggle("active", matchesTab && matchesKind);
+      });
+      document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
+      if (tab === "dashboard") loadDashboard();
+      if (tab === "analytics") loadAnalytics();
+      if (tab === "community") loadInbox();
+      if (["history", "watchlater", "liked"].includes(tab)) loadLibrary();
+    }
+
+    document.querySelectorAll(".nav-btn[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.kind) {
+          activeKind = btn.dataset.kind;
+          refreshDiscover(false);
+        }
+        switchTab(btn.dataset.tab);
+      });
+    });
+    document.getElementById("btn-enter-studio").addEventListener("click", () => setMode(true));
+    document.getElementById("btn-exit-studio").addEventListener("click", () => setMode(false));
+    document.getElementById("btn-mode-toggle").addEventListener("click", () => setMode(!isStudioMode));
+    document.getElementById("btn-my-channel").addEventListener("click", () => {
+      if (statusData?.channel_id) openChannelPage(statusData.channel_id);
+    });
+    document.getElementById("top-avatar").addEventListener("click", () => {
+      if (statusData?.channel_id) openChannelPage(statusData.channel_id);
     });
     document.getElementById("brand-home").addEventListener("click", () => {
-      document.getElementById("global-search").value = "";
+      activeKind = "all";
       activeTopic = "all";
-      switchTab("discover");
+      document.getElementById("global-search").value = "";
+      setMode(false);
       refreshDiscover(true);
-    });
-    document.getElementById("btn-quick-create").addEventListener("click", () => switchTab("content"));
-    document.getElementById("sidebar-profile-btn").addEventListener("click", () => {
-      if (statusData?.channel_id) openChannelPage(statusData.channel_id);
     });
 
     function fmtDuration(ms) {
@@ -774,9 +981,7 @@
       const h = Math.floor(sec / 3600);
       const m = Math.floor((sec % 3600) / 60);
       const s = sec % 60;
-      return h > 0
-        ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
-        : `${m}:${String(s).padStart(2, "0")}`;
+      return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
     }
     function fmtBytes(b) {
       if (!b) return "0 B";
@@ -796,6 +1001,11 @@
       const clean = (handle || "L").replace(/^@/, "");
       return (clean[0] || "L").toUpperCase();
     }
+    function avatarInnerHtml(avatarUrl, handle) {
+      return avatarUrl
+        ? `<img src="${escapeHtml(avatarUrl)}" alt="" />`
+        : escapeHtml(avatarLetter(handle));
+    }
     function escapeHtml(s) {
       return (s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
@@ -803,9 +1013,42 @@
       const trimmed = (url || "").trim();
       return /^https?:\/\//i.test(trimmed) ? trimmed : "#";
     }
+    // Safely linkify MM:SS / H:MM:SS timestamps AFTER escaping HTML (prevents XSS).
+    function renderTextWithTimestamps(raw) {
+      const safe = escapeHtml(raw || "");
+      return safe.replace(/\b(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\b/g, (match, h, m, s) => {
+        const secs = (h ? Number(h) * 3600 : 0) + Number(m) * 60 + Number(s);
+        return `<a class="ts-link" data-seek="${secs}">${match}</a>`;
+      });
+    }
+    function bindTimestampClicks(container) {
+      container.querySelectorAll(".ts-link").forEach((el) => {
+        el.addEventListener("click", () => {
+          video.currentTime = Number(el.dataset.seek || 0);
+          video.play().catch(() => {});
+        });
+      });
+    }
 
-    // Cinema Player hotkeys (J/K/L, F, M, 0-9, ,/.).
+    // Cinema Player hotkeys (J/K/L, T Theater, F, M, 0-9, ,/.).
     const video = document.getElementById("player");
+    function toggleTheater() {
+      document.getElementById("watch-layout").classList.toggle("theater");
+    }
+    document.getElementById("btn-theater").addEventListener("click", toggleTheater);
+    document.getElementById("sel-speed").addEventListener("change", (e) => {
+      video.playbackRate = Number(e.target.value || 1);
+    });
+    document.getElementById("btn-pip").addEventListener("click", () => {
+      if (document.pictureInPictureElement) document.exitPictureInPicture?.();
+      else video.requestPictureInPicture?.().catch(() => {});
+    });
+    video.addEventListener("ended", () => {
+      if (document.getElementById("chk-autoplay").checked && currentCreation) {
+        const next = allKnownItems.find((i) => !(i.creator === currentCreation.creator && i.slug === currentCreation.slug));
+        if (next) loadCreation(next);
+      }
+    });
     window.addEventListener("keydown", (e) => {
       if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
       const k = e.key.toLowerCase();
@@ -813,60 +1056,128 @@
       else if (k === "l") video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
       else if (k === "k" || k === " ") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
       else if (k === "m") video.muted = !video.muted;
+      else if (k === "t") toggleTheater();
       else if (k === "f") { document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen?.(); }
       else if (k === ",") video.currentTime = Math.max(0, video.currentTime - 1 / 30);
       else if (k === ".") video.currentTime = Math.min(video.duration || 0, video.currentTime + 1 / 30);
       else if (k >= "0" && k <= "9" && video.duration) video.currentTime = (Number(k) / 10) * video.duration;
     });
 
-    function buildVideoCard(item) {
+    async function toggleWatchLater(creator, slug, btnEl) {
+      const res = await fetch("/api/watch-later", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ creator, slug }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (btnEl) {
+        btnEl.classList.toggle("saved", data.saved);
+        btnEl.textContent = data.saved ? "Saved ✓" : "+ Watch Later";
+      }
+      if (currentCreation && currentCreation.creator === creator && currentCreation.slug === slug) {
+        currentCreation.in_watch_later = data.saved;
+        document.getElementById("btn-watch-later").textContent = data.saved ? "Saved ✓" : "+ Watch Later";
+      }
+    }
+
+    function buildVideoCard(item, resumeSec = 0) {
       const card = document.createElement("div");
       card.className = "video-card";
       const dur = fmtDuration(item.duration_ms);
-      const originLabel = item.origin === "network" ? "P2P Live" : item.origin === "subscription" ? "Subscribed" : "Your Video";
+      const originLabel = item.origin === "network" ? "P2P Live" : item.origin === "subscription" ? "Subscribed" : "Yours";
       const thumbHtml = item.thumbnail_url
         ? `<img src="${item.thumbnail_url}" alt="${escapeHtml(item.title)}" loading="lazy" />`
-        : `<div class="thumb-fallback"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${escapeHtml(item.creator_handle)}</span></div>`;
+        : `<div class="thumb-fallback"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${escapeHtml(item.creator_handle)}</span></div>`;
 
       card.innerHTML = `
         <div class="thumb-wrap">
           ${thumbHtml}
           <span class="origin-badge ${item.origin === "local" ? "local" : ""}">${originLabel}</span>
+          <button class="wl-card-btn ${item.in_watch_later ? "saved" : ""}" data-wl="1">${item.in_watch_later ? "Saved ✓" : "+ Watch Later"}</button>
           ${dur ? `<span class="dur-badge">${dur}</span>` : ""}
         </div>
         <div class="card-body">
-          <div class="avatar" data-ch="1">${escapeHtml(avatarLetter(item.creator_handle))}</div>
+          <div class="avatar" data-ch="1">${avatarInnerHtml(item.creator_avatar_url, item.creator_handle)}</div>
           <div class="card-meta">
             <div class="card-title">${escapeHtml(item.title)}</div>
             <div class="card-sub"><span class="link-handle" data-ch="1">${escapeHtml(item.creator_handle)}</span></div>
-            <div class="card-sub">${fmtAgo(item.published_at)} · ${fmtBytes(item.byte_len)}</div>
+            <div class="card-sub">${fmtAgo(item.published_at)} · ${fmtBytes(item.byte_len)}${resumeSec > 5 ? ` · Resume ${fmtDuration(resumeSec * 1000)}` : ""}</div>
           </div>
         </div>
       `;
+      card.querySelector('[data-wl="1"]').addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleWatchLater(item.creator, item.slug, e.target);
+      });
       card.querySelectorAll('[data-ch="1"]').forEach((el) => {
         el.addEventListener("click", (e) => {
           e.stopPropagation();
           openChannelPage(item.creator);
         });
       });
-      card.addEventListener("click", () => loadCreation(item));
+      card.addEventListener("click", () => loadCreation(item, resumeSec));
       return card;
+    }
+
+    async function loadLibrary() {
+      const res = await fetch("/api/library");
+      if (!res.ok) return;
+      const lib = await res.json();
+
+      const hGrid = document.getElementById("history-grid");
+      hGrid.innerHTML = "";
+      if (!lib.history?.length) hGrid.innerHTML = `<div class="card" style="grid-column:1/-1"><span class="muted">No watch history yet. Videos you watch are saved locally with resume position.</span></div>`;
+      for (const entry of lib.history || []) hGrid.appendChild(buildVideoCard(entry.creation, entry.last_position_sec));
+
+      const wGrid = document.getElementById("watchlater-grid");
+      wGrid.innerHTML = "";
+      if (!lib.watch_later?.length) wGrid.innerHTML = `<div class="card" style="grid-column:1/-1"><span class="muted">Watch Later is empty. Click "+ Watch Later" on any video to queue it here.</span></div>`;
+      for (const item of lib.watch_later || []) wGrid.appendChild(buildVideoCard(item));
+
+      const lGrid = document.getElementById("liked-grid");
+      lGrid.innerHTML = "";
+      if (!lib.liked?.length) lGrid.innerHTML = `<div class="card" style="grid-column:1/-1"><span class="muted">Videos you Like appear here.</span></div>`;
+      for (const item of lib.liked || []) lGrid.appendChild(buildVideoCard(item));
     }
 
     async function openChannelPage(channelId) {
       currentChannelId = channelId;
+      if (isStudioMode) setMode(false);
       switchTab("channel");
       const res = await fetch(`/api/channel/${encodeURIComponent(channelId)}`);
       if (!res.ok) return;
       const ch = await res.json();
 
-      document.getElementById("ch-avatar").textContent = avatarLetter(ch.handle);
+      const bannerEl = document.getElementById("ch-banner-art");
+      bannerEl.style.backgroundImage = ch.banner_url ? `url("${ch.banner_url}")` : "";
+      document.getElementById("ch-avatar").innerHTML = avatarInnerHtml(ch.avatar_url, ch.handle);
       document.getElementById("ch-display-name").textContent = ch.display_name || ch.handle;
       document.getElementById("ch-handle").textContent = `${ch.handle} · ${ch.channel_id.slice(0, 16)}…`;
       document.getElementById("ch-bio").textContent = ch.bio || "Independent creator on LocalPeer P2P.";
       const onlinePill = document.getElementById("ch-online-pill");
       onlinePill.textContent = ch.online ? "Online Now" : "Cached Offline";
       onlinePill.className = "pill " + (ch.online ? "online" : "");
+
+      const tipRow = document.getElementById("ch-tip-links");
+      tipRow.innerHTML = "";
+      for (const p of ch.payment_links || []) {
+        if (p.kind === "fiat") {
+          const a = document.createElement("a");
+          a.className = "btn secondary sm";
+          a.href = safeHref(p.value);
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = `${p.label} (0% Cut)`;
+          tipRow.appendChild(a);
+        } else {
+          const b = document.createElement("button");
+          b.className = "btn secondary sm";
+          b.textContent = `Copy ${p.label}`;
+          b.onclick = () => { navigator.clipboard?.writeText(p.value); b.textContent = "Copied!"; setTimeout(() => (b.textContent = `Copy ${p.label}`), 1500); };
+          tipRow.appendChild(b);
+        }
+      }
 
       const subBtn = document.getElementById("btn-ch-subscribe");
       const custBtn = document.getElementById("btn-ch-customize");
@@ -883,29 +1194,26 @@
         await refresh();
       };
       custBtn.style.display = ch.is_self ? "inline-block" : "none";
-      custBtn.onclick = () => switchTab("settings");
+      custBtn.onclick = () => { setMode(true); switchTab("settings"); };
 
       const grid = document.getElementById("ch-videos-grid");
       grid.innerHTML = "";
-      if (!ch.creations || ch.creations.length === 0) {
+      if (!ch.creations?.length) {
         grid.innerHTML = `<div class="card" style="grid-column:1/-1"><span class="muted">No videos published on this channel yet.</span></div>`;
         return;
       }
-      for (const item of ch.creations) {
-        grid.appendChild(buildVideoCard(item));
-      }
+      for (const item of ch.creations) grid.appendChild(buildVideoCard(item));
     }
 
     function renderPeersStrip(peers, onlineCount) {
       const pill = document.getElementById("peers-pill");
-      pill.textContent = `Online · ${onlineCount} peer${onlineCount === 1 ? "" : "s"}`;
+      pill.textContent = `Online · ${onlineCount}`;
       pill.classList.toggle("net", onlineCount > 0);
       document.getElementById("stat-peers").textContent = onlineCount;
 
       const strip = document.getElementById("online-peers-strip");
       strip.innerHTML = "";
-      if (!peers || peers.length === 0) return;
-      for (const p of peers) {
+      for (const p of peers || []) {
         const chip = document.createElement("button");
         chip.className = "peer-chip";
         const label = p.handle || (p.channel_id.slice(0, 12) + "…");
@@ -920,18 +1228,15 @@
       const banner = document.getElementById("search-banner");
       if (searchInternet) {
         banner.style.display = "block";
-        banner.textContent = q
-          ? `Searching LocalPeer P2P internet for "${q}"...`
-          : activeTopic !== "all"
-            ? `Searching online #${activeTopic} creators across LocalPeer...`
-            : "Discovering online LocalPeer creators across the internet...";
+        banner.textContent = q ? `Searching LocalPeer P2P internet for "${q}"...` : "Discovering online LocalPeer creators...";
       }
 
-      const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}&scope=${encodeURIComponent(activeScope)}&internet=${searchInternet ? "true" : "false"}`;
+      const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}&scope=${encodeURIComponent(activeScope)}&kind=${encodeURIComponent(activeKind)}&internet=${searchInternet ? "true" : "false"}`;
       const res = await fetch(url);
       const data = await res.json();
+      allKnownItems = data.items || [];
       if (searchInternet) {
-        banner.textContent = q ? `Found ${(data.items || []).length} result(s) for "${q}"` : "";
+        banner.textContent = q ? `Found ${allKnownItems.length} result(s) for "${q}"` : "";
         if (!banner.textContent) banner.style.display = "none";
       }
 
@@ -939,22 +1244,20 @@
 
       const grid = document.getElementById("discover-grid");
       grid.innerHTML = "";
-      if (!data.items || data.items.length === 0) {
+      if (!allKnownItems.length) {
         grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;padding:34px">
           <strong style="font-size:16px">No videos found yet</strong>
-          <p class="muted" style="margin:8px 0 16px">Upload your first video with <strong>+ Create</strong>, or search any online creator by <code>@handle</code>, topic (<code>#local-ai</code>), or video title.</p>
-          <button class="btn" id="btn-empty-create">+ Upload First Video</button>
+          <p class="muted" style="margin:8px 0 16px">Click <strong>+ Create</strong> to upload your first video, or search any online creator by <code>@handle</code>, <code>#topic</code>, or title.</p>
+          <button class="btn" id="btn-empty-create">+ Upload Video</button>
         </div>`;
-        document.getElementById("btn-empty-create")?.addEventListener("click", () => switchTab("content"));
+        document.getElementById("btn-empty-create")?.addEventListener("click", openUploadModal);
         return;
       }
-
-      for (const item of data.items) {
-        grid.appendChild(buildVideoCard(item));
-      }
+      for (const item of allKnownItems) grid.appendChild(buildVideoCard(item));
     }
 
     function runGlobalSearch() {
+      if (isStudioMode) setMode(false);
       switchTab("discover");
       refreshDiscover(true);
     }
@@ -962,7 +1265,6 @@
     document.getElementById("global-search").addEventListener("keydown", (e) => {
       if (e.key === "Enter") runGlobalSearch();
     });
-
     document.querySelectorAll("#topic-bar .topic-pill").forEach((pill) => {
       pill.addEventListener("click", () => {
         document.querySelectorAll("#topic-bar .topic-pill").forEach((p) => p.classList.remove("active"));
@@ -999,11 +1301,53 @@
       }
     });
 
-    // === Studio Upload, Auto-Thumbnail, Edit & Delete ===
+    // === 3-Step YouTube Studio Upload Modal ===
+    const uploadModal = document.getElementById("upload-modal");
     const dropzone = document.getElementById("upload-dropzone");
     const filePicker = document.getElementById("file-picker");
     const previewVideo = document.getElementById("preview-video");
     const thumbPreview = document.getElementById("thumb-preview");
+
+    function setUploadStep(step) {
+      uploadStep = step;
+      [1, 2, 3].forEach((n) => {
+        document.getElementById(`upload-step-${n}`).style.display = n === step ? "block" : "none";
+      });
+      document.querySelectorAll(".step-pill").forEach((p) => p.classList.toggle("active", Number(p.dataset.step) === step));
+      document.getElementById("btn-step-prev").style.display = step > 1 ? "inline-block" : "none";
+      document.getElementById("btn-step-next").style.display = step < 3 ? "inline-block" : "none";
+    }
+    document.querySelectorAll(".step-pill").forEach((p) => p.addEventListener("click", () => setUploadStep(Number(p.dataset.step))));
+    document.getElementById("btn-step-prev").addEventListener("click", () => setUploadStep(Math.max(1, uploadStep - 1)));
+    document.getElementById("btn-step-next").addEventListener("click", () => setUploadStep(Math.min(3, uploadStep + 1)));
+
+    function resetUploadModal() {
+      selectedFile = null;
+      manualFilePath = null;
+      selectedThumbBlob = null;
+      detectedDurationMs = null;
+      editorTags = [];
+      renderEditorTags();
+      filePicker.value = "";
+      document.getElementById("pub-vtt-file").value = "";
+      document.getElementById("pub-chapters").value = "";
+      previewVideo.removeAttribute("src");
+      document.getElementById("upload-progress-track").style.display = "none";
+      document.getElementById("studio-editor").style.display = "none";
+      dropzone.style.display = "block";
+      setUploadStep(1);
+    }
+    function openUploadModal() {
+      uploadModal.classList.add("open");
+    }
+    function closeUploadModal() {
+      uploadModal.classList.remove("open");
+      resetUploadModal();
+    }
+    document.getElementById("btn-open-upload").addEventListener("click", openUploadModal);
+    document.getElementById("btn-dash-upload").addEventListener("click", openUploadModal);
+    document.getElementById("btn-content-upload").addEventListener("click", openUploadModal);
+    document.getElementById("btn-close-modal").addEventListener("click", closeUploadModal);
 
     function renderEditorTags() {
       const box = document.getElementById("tag-box");
@@ -1022,33 +1366,37 @@
     }
     function addEditorTag(raw) {
       const clean = raw.trim().replace(/^#/, "").toLowerCase();
-      if (clean && !editorTags.includes(clean)) {
-        editorTags.push(clean);
-        renderEditorTags();
-      }
+      if (clean && !editorTags.includes(clean)) { editorTags.push(clean); renderEditorTags(); }
     }
     document.getElementById("tag-input").addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === ",") {
-        e.preventDefault();
-        addEditorTag(e.target.value);
-        e.target.value = "";
+      if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addEditorTag(e.target.value); e.target.value = ""; }
+    });
+    document.querySelectorAll(".quick-tag").forEach((btn) => btn.addEventListener("click", () => addEditorTag(btn.dataset.tag)));
+
+    function parseChaptersText(raw, totalMs) {
+      const rows = [];
+      for (const line of (raw || "").split(/\r?\n/)) {
+        const m = line.trim().match(/^(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\s+(.+)$/);
+        if (m) {
+          const secs = (m[1] ? Number(m[1]) * 3600 : 0) + Number(m[2]) * 60 + Number(m[3]);
+          rows.push({ start_ms: secs * 1000, end_ms: secs * 1000, title: m[4].trim() });
+        }
       }
-    });
-    document.querySelectorAll(".quick-tag").forEach((btn) => {
-      btn.addEventListener("click", () => addEditorTag(btn.dataset.tag));
-    });
+      rows.sort((a, b) => a.start_ms - b.start_ms);
+      for (let i = 0; i < rows.length; i++) {
+        rows[i].end_ms = i + 1 < rows.length ? rows[i + 1].start_ms : (totalMs || rows[i].start_ms + 60000);
+      }
+      return rows;
+    }
 
     function captureFrameFromPreview() {
       if (!previewVideo.videoWidth || !previewVideo.videoHeight) return;
       const canvas = document.createElement("canvas");
-      canvas.width = 640;
-      canvas.height = 360;
+      canvas.width = 640; canvas.height = 360;
       const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#000";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
       const scale = Math.max(canvas.width / previewVideo.videoWidth, canvas.height / previewVideo.videoHeight);
-      const w = previewVideo.videoWidth * scale;
-      const h = previewVideo.videoHeight * scale;
+      const w = previewVideo.videoWidth * scale, h = previewVideo.videoHeight * scale;
       ctx.drawImage(previewVideo, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
       canvas.toBlob((blob) => {
         if (!blob) return;
@@ -1058,53 +1406,37 @@
     }
 
     function openStudioEditorForFile(file) {
-      selectedFile = file;
-      manualFilePath = null;
-      selectedThumbBlob = null;
-      detectedDurationMs = null;
-
+      selectedFile = file; manualFilePath = null; selectedThumbBlob = null; detectedDurationMs = null;
       const cleanTitle = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
       document.getElementById("pub-title").value = cleanTitle || "Untitled Video";
       document.getElementById("pub-desc").value = "";
       document.getElementById("pub-status").textContent = "";
       document.getElementById("file-summary").textContent = `${file.name} · ${fmtBytes(file.size)}`;
       thumbPreview.removeAttribute("src");
-
-      const objUrl = URL.createObjectURL(file);
-      previewVideo.src = objUrl;
+      previewVideo.src = URL.createObjectURL(file);
       previewVideo.onloadedmetadata = () => {
         if (Number.isFinite(previewVideo.duration) && previewVideo.duration > 0) {
           detectedDurationMs = Math.round(previewVideo.duration * 1000);
-          document.getElementById("file-summary").textContent =
-            `${file.name} · ${fmtBytes(file.size)} · ${fmtDuration(detectedDurationMs)}`;
+          document.getElementById("file-summary").textContent = `${file.name} · ${fmtBytes(file.size)} · ${fmtDuration(detectedDurationMs)}`;
           previewVideo.currentTime = Math.min(1.5, previewVideo.duration * 0.25);
         }
       };
-      previewVideo.onseeked = () => {
-        if (!selectedThumbBlob) captureFrameFromPreview();
-      };
-
+      previewVideo.onseeked = () => { if (!selectedThumbBlob) captureFrameFromPreview(); };
       dropzone.style.display = "none";
       document.getElementById("studio-editor").style.display = "block";
+      setUploadStep(1);
     }
 
-    document.getElementById("btn-pick-file").addEventListener("click", (e) => {
-      e.stopPropagation();
-      filePicker.click();
-    });
+    document.getElementById("btn-pick-file").addEventListener("click", (e) => { e.stopPropagation(); filePicker.click(); });
     dropzone.addEventListener("click", () => filePicker.click());
     dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
     dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
     dropzone.addEventListener("drop", (e) => {
-      e.preventDefault();
-      dropzone.classList.remove("dragover");
+      e.preventDefault(); dropzone.classList.remove("dragover");
       const file = e.dataTransfer.files?.[0];
       if (file) openStudioEditorForFile(file);
     });
-    filePicker.addEventListener("change", () => {
-      const file = filePicker.files?.[0];
-      if (file) openStudioEditorForFile(file);
-    });
+    filePicker.addEventListener("change", () => { if (filePicker.files?.[0]) openStudioEditorForFile(filePicker.files[0]); });
     document.getElementById("btn-capture-frame").addEventListener("click", captureFrameFromPreview);
     document.getElementById("btn-pick-thumb").addEventListener("click", () => document.getElementById("thumb-picker").click());
     document.getElementById("thumb-picker").addEventListener("change", (e) => {
@@ -1116,34 +1448,20 @@
     document.getElementById("btn-use-manual-path").addEventListener("click", () => {
       const p = document.getElementById("pub-path-manual").value.trim();
       if (!p) return;
-      selectedFile = null;
-      manualFilePath = p;
+      selectedFile = null; manualFilePath = p;
       const base = p.split(/[\\/]/).pop() || "Video";
       document.getElementById("pub-title").value = base.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
       document.getElementById("file-summary").textContent = "Local path: " + p;
       dropzone.style.display = "none";
       document.getElementById("studio-editor").style.display = "block";
-    });
-    document.getElementById("btn-cancel-upload").addEventListener("click", () => {
-      selectedFile = null;
-      manualFilePath = null;
-      selectedThumbBlob = null;
-      editorTags = [];
-      renderEditorTags();
-      filePicker.value = "";
-      previewVideo.removeAttribute("src");
-      document.getElementById("upload-progress-track").style.display = "none";
-      document.getElementById("studio-editor").style.display = "none";
-      dropzone.style.display = "block";
+      setUploadStep(1);
     });
 
     function uploadBinaryWithProgress(url, blob, onProgress) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", url);
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total);
-        };
+        xhr.upload.onprogress = (ev) => { if (ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total); };
         xhr.onload = () => {
           if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText));
           else reject(new Error(xhr.responseText || `HTTP ${xhr.status}`));
@@ -1159,7 +1477,10 @@
 
       const title = document.getElementById("pub-title").value.trim();
       const description_md = document.getElementById("pub-desc").value.trim();
+      const kind = document.getElementById("pub-kind").value;
       const visibility = document.getElementById("pub-visibility").value;
+      const chapters = parseChaptersText(document.getElementById("pub-chapters").value, detectedDurationMs);
+      const vttFile = document.getElementById("pub-vtt-file").files?.[0];
       const out = document.getElementById("pub-status");
       const btn = document.getElementById("btn-publish");
       const track = document.getElementById("upload-progress-track");
@@ -1168,21 +1489,17 @@
       if (!title) { out.textContent = "Please enter a video title."; return; }
       if (!selectedFile && !manualFilePath) { out.textContent = "Select a media file first."; return; }
 
-      btn.disabled = true;
-      track.style.display = "block";
-      fill.style.width = "8%";
-
+      btn.disabled = true; track.style.display = "block"; fill.style.width = "8%";
       try {
         let serverFilePath = manualFilePath;
         if (selectedFile) {
-          out.textContent = "Uploading media to local LocalPeer vault...";
+          out.textContent = "Copying media to local vault...";
           const up = await uploadBinaryWithProgress(
             `/api/upload-file?filename=${encodeURIComponent(selectedFile.name)}`,
             selectedFile,
             (loaded, total) => {
-              const pct = Math.min(75, Math.round((loaded / total) * 75));
-              fill.style.width = pct + "%";
-              out.textContent = `Copying to vault ${Math.round((loaded / total) * 100)}% (${fmtBytes(loaded)} / ${fmtBytes(total)})`;
+              fill.style.width = Math.min(72, Math.round((loaded / total) * 72)) + "%";
+              out.textContent = `Uploading ${Math.round((loaded / total) * 100)}% (${fmtBytes(loaded)} / ${fmtBytes(total)})`;
             }
           );
           serverFilePath = up.path;
@@ -1190,10 +1507,16 @@
 
         let serverThumbPath = null;
         if (selectedThumbBlob) {
-          fill.style.width = "82%";
-          out.textContent = "Saving 16:9 thumbnail...";
+          fill.style.width = "80%";
           const tRes = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=thumb.jpg`, selectedThumbBlob);
           serverThumbPath = tRes.path;
+        }
+
+        let serverVttPath = null;
+        if (vttFile) {
+          fill.style.width = "86%";
+          const vRes = await uploadBinaryWithProgress(`/api/upload-caption?filename=${encodeURIComponent(vttFile.name)}`, vttFile);
+          serverVttPath = vRes.path;
         }
 
         await fetch("/api/discovery-settings", {
@@ -1202,28 +1525,28 @@
           body: JSON.stringify({ public_discovery: visibility === "public" }),
         });
 
-        fill.style.width = "92%";
-        out.textContent = "Hashing BLAKE3, signing & announcing to P2P network...";
+        fill.style.width = "93%";
+        out.textContent = "Hashing BLAKE3, signing & broadcasting to P2P network...";
         const res = await fetch("/api/publish", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             file_path: serverFilePath,
             thumbnail_path: serverThumbPath,
+            caption_vtt_path: serverVttPath,
+            kind,
             title,
             description_md,
             tags: editorTags,
             duration_ms: detectedDurationMs,
+            chapters,
           }),
         });
         if (!res.ok) throw new Error(await res.text());
 
         fill.style.width = "100%";
-        out.textContent = "Published & broadcast! Viewers can now find it by title, @handle, or #tags.";
-        setTimeout(() => {
-          document.getElementById("btn-cancel-upload").click();
-          refresh();
-        }, 800);
+        out.textContent = "Published & broadcast across LocalPeer!";
+        setTimeout(() => { closeUploadModal(); refresh(); }, 700);
       } catch (err) {
         out.textContent = "Publish error: " + err.message;
       } finally {
@@ -1240,11 +1563,8 @@
       document.getElementById("edit-thumb-file").value = "";
       document.getElementById("edit-status").textContent = "";
       document.getElementById("edit-creation-card").style.display = "block";
-      document.getElementById("edit-creation-card").scrollIntoView({ behavior: "smooth" });
     }
-    document.getElementById("btn-cancel-edit").addEventListener("click", () => {
-      document.getElementById("edit-creation-card").style.display = "none";
-    });
+    document.getElementById("btn-cancel-edit").addEventListener("click", () => { document.getElementById("edit-creation-card").style.display = "none"; });
     document.getElementById("btn-save-edit").addEventListener("click", async () => {
       const slug = document.getElementById("edit-slug").value;
       const title = document.getElementById("edit-title").value.trim();
@@ -1265,15 +1585,39 @@
           body: JSON.stringify({ slug, title, description_md, tags, thumbnail_path }),
         });
         if (!res.ok) throw new Error(await res.text());
-        out.textContent = "Saved & broadcast!";
-        setTimeout(() => {
-          document.getElementById("edit-creation-card").style.display = "none";
-          refresh();
-        }, 600);
-      } catch (err) {
-        out.textContent = "Error: " + err.message;
-      }
+        out.textContent = "Saved!";
+        setTimeout(() => { document.getElementById("edit-creation-card").style.display = "none"; refresh(); }, 500);
+      } catch (err) { out.textContent = "Error: " + err.message; }
     });
+
+    async function loadDashboard() {
+      const [anRes, inRes] = await Promise.all([fetch("/api/analytics"), fetch("/api/inbox")]);
+      if (anRes.ok) {
+        const an = await anRes.json();
+        const s = an.summary || {};
+        document.getElementById("dash-likes").textContent = s.total_likes || 0;
+        document.getElementById("dash-comments").textContent = s.total_comments || 0;
+        document.getElementById("dash-vault-line").textContent = `Vault: ${fmtBytes(s.vault_bytes || 0)} · Auto-pinned: ${fmtBytes(s.auto_pinned_bytes || 0)}`;
+        const latestBox = document.getElementById("dash-latest-video");
+        const v = (an.per_video || [])[0];
+        if (v) {
+          latestBox.innerHTML = `
+            ${v.thumbnail_url ? `<img src="${v.thumbnail_url}" class="thumb-preview" style="margin-bottom:10px" />` : ""}
+            <strong style="color:var(--text)">${escapeHtml(v.title)}</strong>
+            <div class="muted" style="margin-top:6px">Likes: ${v.likes} · Dislikes: ${v.dislikes} · Comments: ${v.comments}</div>
+          `;
+        }
+      }
+      if (inRes.ok) {
+        const inbox = await inRes.json();
+        const box = document.getElementById("dash-latest-comments");
+        const top3 = (inbox.comments || []).slice(0, 3);
+        box.innerHTML = top3.length
+          ? top3.map((c) => `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><strong style="color:var(--text)">${escapeHtml(c.author_handle)}</strong> <span class="muted">on ${escapeHtml(c.creation_title)}</span><div style="margin-top:3px;color:var(--text)">${escapeHtml(c.body_md)}</div></div>`).join("")
+          : "No comments yet.";
+      }
+    }
+    document.getElementById("btn-dash-goto-inbox").addEventListener("click", () => switchTab("community"));
 
     async function loadAnalytics() {
       const res = await fetch("/api/analytics");
@@ -1289,7 +1633,7 @@
 
       const tbody = document.getElementById("analytics-rows");
       tbody.innerHTML = "";
-      if (!data.per_video || data.per_video.length === 0) {
+      if (!data.per_video?.length) {
         tbody.innerHTML = `<tr><td colspan="6" class="muted">Publish a video to see verified engagement metrics.</td></tr>`;
         return;
       }
@@ -1317,8 +1661,8 @@
       const data = await res.json();
       const list = document.getElementById("inbox-list");
       list.innerHTML = "";
-      if (!data.comments || data.comments.length === 0) {
-        list.innerHTML = `<div class="muted">No comments received on your videos yet. When viewers comment on your videos over P2P, they appear here in real time.</div>`;
+      if (!data.comments?.length) {
+        list.innerHTML = `<div class="muted">No comments received on your videos yet.</div>`;
         return;
       }
       for (const c of data.comments) {
@@ -1330,13 +1674,9 @@
           c.hidden ? '<span class="badge hide">Hidden in thread</span>' : "",
         ].join("");
         row.innerHTML = `
-          <div class="avatar" style="width:32px;height:32px;font-size:12px">${escapeHtml(avatarLetter(c.author_handle))}</div>
+          <div class="avatar sm">${escapeHtml(avatarLetter(c.author_handle))}</div>
           <div style="flex:1;min-width:0">
-            <div>
-              <strong>${escapeHtml(c.author_handle)}</strong>
-              <span class="muted">on <em>${escapeHtml(c.creation_title)}</em> · ${fmtAgo(c.created_at)}</span>
-              ${badges}
-            </div>
+            <div><strong>${escapeHtml(c.author_handle)}</strong> <span class="muted">on <em>${escapeHtml(c.creation_title)}</em> · ${fmtAgo(c.created_at)}</span>${badges}</div>
             <div style="margin-top:4px">${escapeHtml(c.body_md)}</div>
             <div class="row" style="margin-top:8px">
               <button class="btn secondary sm" data-mod="pin">${c.pinned ? "Unpin" : "Pin"}</button>
@@ -1356,16 +1696,21 @@
     async function refresh() {
       const res = await fetch("/api/status");
       statusData = await res.json();
-      document.getElementById("sidebar-name").textContent = statusData.display_name || "Creator";
-      document.getElementById("sidebar-handle").textContent = statusData.handle;
+      const avHtml = avatarInnerHtml(statusData.avatar_url, statusData.handle);
+      document.getElementById("top-avatar").innerHTML = avHtml;
+      document.getElementById("studio-side-avatar").innerHTML = avHtml;
+      document.getElementById("studio-side-name").textContent = statusData.display_name || "Your Channel";
+      document.getElementById("studio-side-handle").textContent = statusData.handle;
       document.getElementById("stat-creations").textContent = statusData.creations.length;
-      document.getElementById("stat-p2p-subs").textContent = statusData.p2p_subscriptions.length;
-      document.getElementById("stat-budget").textContent = (statusData.auto_pin_budget_bytes / (1024 ** 3)).toFixed(0) + " GiB";
       document.getElementById("encoder-pill").textContent = "HW: " + (statusData.top_encoder || "CPU");
       document.getElementById("toggle-public-discovery").checked = !!statusData.public_discovery;
       document.getElementById("prof-name").value = statusData.display_name || "";
       document.getElementById("prof-slug").value = (statusData.handle || "").replace(/^@/, "").split("#")[0];
       document.getElementById("prof-bio").value = statusData.bio || "";
+      const fiat = (statusData.payment_links || []).find((p) => p.kind === "fiat");
+      const b12 = (statusData.payment_links || []).find((p) => p.kind === "bolt12");
+      document.getElementById("prof-fiat-url").value = fiat ? fiat.value : "";
+      document.getElementById("prof-bolt12").value = b12 ? b12.value : "";
       document.getElementById("channel-id-box").value = statusData.channel_id;
       document.getElementById("lifeboat-snippet").value = statusData.lifeboat_bio_snippet;
       document.getElementById("peer-ticket-box").value = statusData.peer_ticket;
@@ -1376,12 +1721,11 @@
       for (const c of statusData.creations) {
         const tr = document.createElement("tr");
         const tagsHtml = (c.tags || []).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("");
-        const thumbCell = c.thumbnail_url
-          ? `<img class="mini-thumb" src="${c.thumbnail_url}" alt="" />`
-          : `<div class="mini-thumb"></div>`;
+        const thumbCell = c.thumbnail_url ? `<img class="mini-thumb" src="${c.thumbnail_url}" alt="" />` : `<div class="mini-thumb"></div>`;
         tr.innerHTML = `
           <td>${thumbCell}</td>
           <td><strong>${escapeHtml(c.title)}</strong><div style="margin-top:4px">${tagsHtml}</div></td>
+          <td><span class="pill">${escapeHtml(c.kind)}</span></td>
           <td>${fmtDuration(c.duration_ms) || "—"}</td>
           <td>${fmtBytes(c.byte_len)}</td>
           <td>
@@ -1391,7 +1735,7 @@
             <button class="btn danger sm" data-act="del">Delete</button>
           </td>
         `;
-        tr.querySelector('[data-act="watch"]').addEventListener("click", () => loadCreation(c));
+        tr.querySelector('[data-act="watch"]').addEventListener("click", () => { setMode(false); loadCreation(c); });
         tr.querySelector('[data-act="edit"]').addEventListener("click", () => openEditCreation(c));
         tr.querySelector('[data-act="share"]').addEventListener("click", (e) => {
           navigator.clipboard?.writeText(c.share_url);
@@ -1400,11 +1744,7 @@
         });
         tr.querySelector('[data-act="del"]').addEventListener("click", async () => {
           if (!confirm(`Delete "${c.title}" from your channel catalog?`)) return;
-          await fetch("/api/creations/delete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ slug: c.slug }),
-          });
+          await fetch("/api/creations/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slug: c.slug }) });
           await refresh();
         });
         tbody.appendChild(tr);
@@ -1418,14 +1758,13 @@
         tr.innerHTML = `<td>${escapeHtml(s.title)}</td><td class="mono">${escapeHtml(s.external_channel_id)}</td><td><span class="pill">${mode}</span></td>`;
         subsBody.appendChild(tr);
       }
-
       await refreshDiscover(false);
     }
 
     function renderSponsor(sponsors) {
       const box = document.getElementById("sponsor-banner");
       const enabled = document.getElementById("support-mode").checked;
-      const sp = (sponsors || statusData?.active_sponsors || [])[0];
+      const sp = (sponsors || [])[0];
       if (enabled && sp) {
         box.style.display = "flex";
         document.getElementById("sponsor-name").textContent = sp.sponsor_name;
@@ -1438,29 +1777,81 @@
     }
     document.getElementById("support-mode").addEventListener("change", () => renderSponsor(currentSocial?.active_sponsors));
 
-    async function loadCreation(c) {
+    function renderUpNext() {
+      const box = document.getElementById("upnext-list");
+      box.innerHTML = "";
+      const related = allKnownItems.filter((i) => !currentCreation || !(i.creator === currentCreation.creator && i.slug === currentCreation.slug));
+      if (!related.length) {
+        box.innerHTML = `<div class="muted">More videos from creators across the P2P network will appear here.</div>`;
+        return;
+      }
+      for (const item of related.slice(0, 12)) {
+        const row = document.createElement("div");
+        row.className = "upnext-card";
+        const dur = fmtDuration(item.duration_ms);
+        row.innerHTML = `
+          <div class="upnext-thumb">
+            ${item.thumbnail_url ? `<img src="${item.thumbnail_url}" alt="" />` : "P2P"}
+            ${dur ? `<span class="dur-badge">${dur}</span>` : ""}
+          </div>
+          <div style="min-width:0">
+            <div class="card-title" style="font-size:13px">${escapeHtml(item.title)}</div>
+            <div class="card-sub">${escapeHtml(item.creator_handle)}</div>
+            <div class="card-sub">${fmtAgo(item.published_at)}</div>
+          </div>
+        `;
+        row.addEventListener("click", () => loadCreation(item));
+        box.appendChild(row);
+      }
+    }
+
+    async function loadCreation(c, resumeSec = 0) {
       currentCreation = c;
       showHiddenComments = false;
+      if (isStudioMode) setMode(false);
       document.getElementById("social-sync-note").textContent = "";
+      document.getElementById("tip-drawer").style.display = "none";
       document.getElementById("now-playing-title").textContent = c.title;
       document.getElementById("watch-creator").textContent = c.creator_handle;
-      document.getElementById("watch-avatar").textContent = avatarLetter(c.creator_handle);
+      document.getElementById("watch-avatar").innerHTML = avatarInnerHtml(c.creator_avatar_url, c.creator_handle);
       document.getElementById("watch-creator").onclick = () => openChannelPage(c.creator);
       document.getElementById("watch-avatar").onclick = () => openChannelPage(c.creator);
+      document.getElementById("btn-watch-later").textContent = c.in_watch_later ? "Saved ✓" : "+ Watch Later";
 
       const subBtn = document.getElementById("btn-watch-subscribe");
       subBtn.style.display = c.origin === "local" ? "none" : "inline-block";
-      subBtn.textContent = c.origin === "subscription" ? "Subscribed ✓" : "Subscribe & Co-Seed";
+      subBtn.textContent = c.origin === "subscription" ? "Subscribed ✓" : "Subscribe";
+
+      const chBar = document.getElementById("chapters-bar");
+      chBar.innerHTML = "";
+      if (c.chapters && c.chapters.length > 0) {
+        chBar.style.display = "flex";
+        for (const ch of c.chapters) {
+          const btn = document.createElement("button");
+          btn.className = "chapter-chip";
+          btn.textContent = `${fmtDuration(ch.start_ms) || "0:00"} ${ch.title}`;
+          btn.addEventListener("click", () => { video.currentTime = ch.start_ms / 1000; video.play().catch(() => {}); });
+          chBar.appendChild(btn);
+        }
+      } else {
+        chBar.style.display = "none";
+      }
 
       const descBox = document.getElementById("watch-desc-box");
       descBox.style.display = "block";
       document.getElementById("watch-meta-line").textContent = `${fmtAgo(c.published_at)} · ${fmtBytes(c.byte_len)}`;
-      document.getElementById("watch-desc-text").textContent = c.description_md || "No description provided.";
+      const descText = document.getElementById("watch-desc-text");
+      descText.innerHTML = renderTextWithTimestamps(c.description_md || "No description provided.");
+      bindTimestampClicks(descText);
       document.getElementById("watch-tags-row").innerHTML = (c.tags || []).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("");
 
       const pStatus = document.getElementById("player-status");
       switchTab("viewer");
+      renderUpNext();
       pStatus.textContent = "Streaming verified P2P chunks...";
+
+      // Clear any previous subtitle <track> elements.
+      video.querySelectorAll("track").forEach((t) => t.remove());
 
       const res = await fetch("/api/watch", {
         method: "POST",
@@ -1470,15 +1861,45 @@
       if (res.ok) {
         const info = await res.json();
         video.src = info.stream_url;
-        pStatus.textContent = info.fetched_from_network
-          ? "Streamed & verified over P2P swarm · Hotkeys: J/K/L · M · F"
-          : "Playing from local vault · Hotkeys: J/K/L · M · F";
+        if (c.caption_url) {
+          const track = document.createElement("track");
+          track.kind = "subtitles";
+          track.label = "English";
+          track.srclang = "en";
+          track.src = c.caption_url;
+          track.default = true;
+          video.appendChild(track);
+        }
+        if (resumeSec > 3) {
+          video.onloadedmetadata = () => { video.currentTime = resumeSec; video.onloadedmetadata = null; };
+        }
+        pStatus.textContent = info.fetched_from_network ? "Streamed & verified over P2P swarm" : "Playing from local vault";
+
+        // Record Watch History immediately & periodically save playback position.
+        fetch("/api/history", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ creator: c.creator, slug: c.slug, position_sec: resumeSec || 0 }),
+        });
+        if (historyTimer) clearInterval(historyTimer);
+        historyTimer = setInterval(() => {
+          if (currentCreation && !video.paused && video.currentTime > 2) {
+            fetch("/api/history", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, position_sec: Math.floor(video.currentTime) }),
+            });
+          }
+        }, 10000);
       } else {
         pStatus.textContent = "Could not stream from peer: " + (await res.text());
       }
       await loadSocial();
     }
 
+    document.getElementById("btn-watch-later").addEventListener("click", (e) => {
+      if (currentCreation) toggleWatchLater(currentCreation.creator, currentCreation.slug, e.target);
+    });
     document.getElementById("btn-watch-subscribe").addEventListener("click", async (e) => {
       if (!currentCreation) return;
       e.target.textContent = "Subscribing...";
@@ -1487,40 +1908,65 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ peer_ticket: currentCreation.creator, auto_pin: true }),
       });
-      e.target.textContent = res.ok ? "Subscribed ✓" : "Retry Subscribe";
+      e.target.textContent = res.ok ? "Subscribed ✓" : "Retry";
       await refresh();
+    });
+    document.getElementById("btn-watch-tip").addEventListener("click", () => {
+      const drawer = document.getElementById("tip-drawer");
+      drawer.style.display = drawer.style.display === "none" ? "block" : "none";
     });
 
     document.getElementById("btn-save-profile").addEventListener("click", async () => {
       const display_name = document.getElementById("prof-name").value.trim();
       const slug = document.getElementById("prof-slug").value.trim();
       const bio = document.getElementById("prof-bio").value.trim();
+      const fiatUrl = document.getElementById("prof-fiat-url").value.trim();
+      const bolt12 = document.getElementById("prof-bolt12").value.trim();
+      const avatarFile = document.getElementById("prof-avatar-file").files?.[0];
+      const bannerFile = document.getElementById("prof-banner-file").files?.[0];
       const out = document.getElementById("prof-status");
-      const res = await fetch("/api/profile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ display_name, slug, bio }),
-      });
-      out.textContent = res.ok ? "Profile saved & announced to P2P network!" : "Error: " + (await res.text());
-      await refresh();
+      out.textContent = "Saving & broadcasting...";
+      try {
+        let avatar_path = null, banner_path = null;
+        if (avatarFile) {
+          const r = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(avatarFile.name)}`, avatarFile);
+          avatar_path = r.path;
+        }
+        if (bannerFile) {
+          const r = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(bannerFile.name)}`, bannerFile);
+          banner_path = r.path;
+        }
+        const payment_links = [];
+        if (fiatUrl) payment_links.push({ kind: "fiat", label: "Support Creator", value: fiatUrl });
+        if (bolt12) payment_links.push({ kind: "bolt12", label: "Lightning", value: bolt12 });
+        const res = await fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ display_name, slug, bio, avatar_path, banner_path, payment_links }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        document.getElementById("prof-avatar-file").value = "";
+        document.getElementById("prof-banner-file").value = "";
+        out.textContent = "Channel saved & broadcast to P2P network!";
+        await refresh();
+      } catch (err) { out.textContent = "Error: " + err.message; }
     });
 
     document.getElementById("toggle-public-discovery").addEventListener("change", async (e) => {
       const public_discovery = e.target.checked;
-      const out = document.getElementById("disc-toggle-status");
       const res = await fetch("/api/discovery-settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ public_discovery }),
       });
-      out.textContent = res.ok ? (public_discovery ? "Public discovery ON" : "Private mode ON") : "Error";
+      document.getElementById("disc-toggle-status").textContent = res.ok ? (public_discovery ? "Public ON" : "Private ON") : "Error";
     });
 
     document.getElementById("btn-share").addEventListener("click", (e) => {
       if (!currentCreation) return;
       navigator.clipboard?.writeText(currentCreation.share_url);
       e.target.textContent = "Copied!";
-      setTimeout(() => (e.target.textContent = "Share Link"), 1400);
+      setTimeout(() => (e.target.textContent = "Share"), 1400);
     });
     document.getElementById("btn-copy-channel-id").addEventListener("click", (e) => {
       navigator.clipboard?.writeText(document.getElementById("channel-id-box").value);
@@ -1538,6 +1984,55 @@
       setTimeout(() => (e.target.textContent = "Copy"), 1400);
     });
 
+    function buildCommentRow(c, isReply) {
+      const row = document.createElement("div");
+      row.className = "comment-row";
+      const badges = [
+        c.pinned ? '<span class="badge pin">Pinned</span>' : "",
+        c.hearted ? '<span class="badge heart">♥ Creator</span>' : "",
+        c.hidden ? '<span class="badge hide">Hidden by creator</span>' : "",
+      ].join("");
+      const ownerControls = currentSocial?.is_owner
+        ? `<button class="btn secondary sm" data-mod="pin">${c.pinned ? "Unpin" : "Pin"}</button>
+           <button class="btn secondary sm" data-mod="heart">${c.hearted ? "Unheart" : "♥ Heart"}</button>
+           <button class="btn secondary sm" data-mod="hide">${c.hidden ? "Unhide" : "Hide"}</button>`
+        : "";
+      row.innerHTML = `
+        <div class="avatar sm" style="cursor:pointer" data-ch="1">${avatarInnerHtml(c.author_avatar_url, c.author_handle)}</div>
+        <div style="flex:1">
+          <div><strong class="link-handle" data-ch="1">${escapeHtml(c.author_handle)}</strong> <span class="muted">${fmtAgo(c.created_at)}</span>${badges}</div>
+          <div style="margin-top:3px" data-body="1">${renderTextWithTimestamps(c.body_md)}</div>
+          <div class="row" style="margin-top:6px;gap:6px">
+            ${!isReply ? `<button class="btn secondary sm" data-reply-btn="1">Reply</button>` : ""}
+            ${ownerControls}
+          </div>
+          <div class="row" data-reply-box="1" style="display:none;margin-top:8px">
+            <input data-reply-input="1" placeholder="Write a reply..." style="flex:1" />
+            <button class="btn sm" data-reply-send="1">Post Reply</button>
+          </div>
+        </div>
+      `;
+      bindTimestampClicks(row.querySelector('[data-body="1"]'));
+      row.querySelectorAll('[data-ch="1"]').forEach((el) => el.addEventListener("click", () => openChannelPage(c.author)));
+      if (!isReply) {
+        const rBox = row.querySelector('[data-reply-box="1"]');
+        row.querySelector('[data-reply-btn="1"]').addEventListener("click", () => {
+          rBox.style.display = rBox.style.display === "none" ? "flex" : "none";
+        });
+        row.querySelector('[data-reply-send="1"]').addEventListener("click", async () => {
+          const text = row.querySelector('[data-reply-input="1"]').value.trim();
+          if (!text) return;
+          await postComment(text, c.comment_id);
+        });
+      }
+      if (currentSocial?.is_owner) {
+        row.querySelector('[data-mod="pin"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "pin", "watch"));
+        row.querySelector('[data-mod="heart"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "heart", "watch"));
+        row.querySelector('[data-mod="hide"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "hide", "watch"));
+      }
+      return row;
+    }
+
     function renderCommentsList() {
       const list = document.getElementById("comments-list");
       const toggleBtn = document.getElementById("btn-toggle-hidden");
@@ -1546,54 +2041,38 @@
       const hiddenCount = all.filter((c) => c.hidden).length;
       if (hiddenCount > 0) {
         toggleBtn.style.display = "inline-block";
-        toggleBtn.textContent = showHiddenComments
-          ? `Hide thread-hidden (${hiddenCount})`
-          : `Show hidden comments (${hiddenCount})`;
+        toggleBtn.textContent = showHiddenComments ? `Hide thread-hidden (${hiddenCount})` : `Show hidden comments (${hiddenCount})`;
       } else {
         toggleBtn.style.display = "none";
       }
 
       const visible = showHiddenComments ? all : all.filter((c) => !c.hidden);
-      if (visible.length === 0) {
+      if (!visible.length) {
         list.innerHTML = '<div class="muted">No comments yet. Be the first to comment!</div>';
         return;
       }
+      const repliesByParent = new Map();
+      const topLevel = [];
       for (const c of visible) {
-        const row = document.createElement("div");
-        row.className = "comment-row";
-        const badges = [
-          c.pinned ? '<span class="badge pin">Pinned</span>' : "",
-          c.hearted ? '<span class="badge heart">♥ Creator</span>' : "",
-          c.hidden ? '<span class="badge hide">Hidden by creator</span>' : "",
-        ].join("");
-        const ownerControls = currentSocial?.is_owner
-          ? `<div class="row" style="margin-top:6px">
-              <button class="btn secondary sm" data-mod="pin">${c.pinned ? "Unpin" : "Pin"}</button>
-              <button class="btn secondary sm" data-mod="heart">${c.hearted ? "Unheart" : "♥ Heart"}</button>
-              <button class="btn secondary sm" data-mod="hide">${c.hidden ? "Unhide" : "Hide in thread"}</button>
-            </div>`
-          : "";
-        row.innerHTML = `
-          <div class="avatar" style="width:30px;height:30px;font-size:12px;cursor:pointer" data-ch="1">${escapeHtml(avatarLetter(c.author_handle))}</div>
-          <div style="flex:1">
-            <div><strong class="link-handle" data-ch="1">${escapeHtml(c.author_handle)}</strong> <span class="muted">${fmtAgo(c.created_at)}</span>${badges}</div>
-            <div style="margin-top:3px">${escapeHtml(c.body_md)}</div>
-            ${ownerControls}
-          </div>
-        `;
-        row.querySelectorAll('[data-ch="1"]').forEach((el) => el.addEventListener("click", () => openChannelPage(c.author)));
-        if (currentSocial?.is_owner) {
-          row.querySelector('[data-mod="pin"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "pin", "watch"));
-          row.querySelector('[data-mod="heart"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "heart", "watch"));
-          row.querySelector('[data-mod="hide"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "hide", "watch"));
+        if (c.parent_id) {
+          if (!repliesByParent.has(c.parent_id)) repliesByParent.set(c.parent_id, []);
+          repliesByParent.get(c.parent_id).push(c);
+        } else {
+          topLevel.push(c);
         }
-        list.appendChild(row);
+      }
+      for (const c of topLevel) {
+        list.appendChild(buildCommentRow(c, false));
+        const replies = repliesByParent.get(c.comment_id) || [];
+        if (replies.length) {
+          const nest = document.createElement("div");
+          nest.className = "replies-nest";
+          for (const r of replies) nest.appendChild(buildCommentRow(r, true));
+          list.appendChild(nest);
+        }
       }
     }
-    document.getElementById("btn-toggle-hidden").addEventListener("click", () => {
-      showHiddenComments = !showHiddenComments;
-      renderCommentsList();
-    });
+    document.getElementById("btn-toggle-hidden").addEventListener("click", () => { showHiddenComments = !showHiddenComments; renderCommentsList(); });
 
     async function loadSocial() {
       if (!currentCreation) return;
@@ -1602,8 +2081,65 @@
       document.getElementById("like-count").textContent = currentSocial.likes;
       document.getElementById("dislike-count").textContent = currentSocial.dislikes;
       renderSponsor(currentSocial.active_sponsors);
+
+      const tipBtn = document.getElementById("btn-watch-tip");
+      const tipDrawer = document.getElementById("tip-drawer");
+      const tips = currentSocial.payment_links || [];
+      if (tips.length > 0) {
+        tipBtn.style.display = "inline-block";
+        tipDrawer.innerHTML = `<strong>Support ${escapeHtml(currentCreation.creator_handle)} Directly (0% Platform Cut)</strong><div class="row">` +
+          tips.map((p) => p.kind === "fiat"
+            ? `<a class="btn sm" href="${safeHref(p.value)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.label)}</a>`
+            : `<span class="pill mono">${escapeHtml(p.label)}: ${escapeHtml(p.value.slice(0, 28))}…</span>`
+          ).join("") + `</div>`;
+      } else {
+        tipBtn.style.display = "none";
+      }
       renderCommentsList();
     }
+
+    async function postComment(body_md, parent_id = null) {
+      if (!currentCreation) return;
+      const note = document.getElementById("social-sync-note");
+      note.textContent = "Signing (anti-bot micro-PoW) & delivering to creator over P2P...";
+      const res = await fetch("/api/comment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, body_md, parent_id }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        document.getElementById("comment-input").value = "";
+        note.textContent = info.synced_to_creator ? "Delivered to creator over P2P!" : "Saved locally.";
+        await loadSocial();
+      } else {
+        note.textContent = "Error: " + (await res.text());
+      }
+    }
+    document.getElementById("btn-comment").addEventListener("click", () => {
+      const text = document.getElementById("comment-input").value.trim();
+      if (text) postComment(text, null);
+    });
+
+    async function react(vote) {
+      if (!currentCreation) return;
+      const note = document.getElementById("social-sync-note");
+      note.textContent = "Signing & syncing reaction...";
+      const res = await fetch("/api/react", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, vote }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        note.textContent = info.synced_to_creator ? "Reaction synced to creator!" : "Reaction saved locally.";
+        await loadSocial();
+      } else {
+        note.textContent = "Error: " + (await res.text());
+      }
+    }
+    document.getElementById("btn-like").addEventListener("click", () => react(1));
+    document.getElementById("btn-dislike").addEventListener("click", () => react(-1));
 
     document.getElementById("btn-subscribe").addEventListener("click", async () => {
       const peer_ticket = document.getElementById("sub-ticket").value.trim();
@@ -1633,51 +2169,6 @@
       await refresh();
     });
 
-    document.getElementById("btn-comment").addEventListener("click", async () => {
-      if (!currentCreation) return;
-      const body_md = document.getElementById("comment-input").value.trim();
-      if (!body_md) return;
-      const note = document.getElementById("social-sync-note");
-      note.textContent = "Signing (with anti-bot micro-PoW) & delivering to creator over P2P...";
-      const res = await fetch("/api/comment", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, body_md }),
-      });
-      if (res.ok) {
-        const info = await res.json();
-        document.getElementById("comment-input").value = "";
-        note.textContent = info.synced_to_creator
-          ? "Comment delivered to creator over P2P!"
-          : "Comment saved locally (creator node unreachable right now).";
-        await loadSocial();
-      } else {
-        note.textContent = "Error: " + (await res.text());
-      }
-    });
-
-    async function react(vote) {
-      if (!currentCreation) return;
-      const note = document.getElementById("social-sync-note");
-      note.textContent = "Signing & syncing reaction over P2P...";
-      const res = await fetch("/api/react", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, vote }),
-      });
-      if (res.ok) {
-        const info = await res.json();
-        note.textContent = info.synced_to_creator
-          ? "Reaction synced to creator!"
-          : "Reaction saved locally.";
-        await loadSocial();
-      } else {
-        note.textContent = "Error: " + (await res.text());
-      }
-    }
-    document.getElementById("btn-like").addEventListener("click", () => react(1));
-    document.getElementById("btn-dislike").addEventListener("click", () => react(-1));
-
     document.getElementById("btn-sponsor").addEventListener("click", async () => {
       const res = await fetch("/api/sponsor", {
         method: "POST",
@@ -1695,9 +2186,7 @@
 
     refresh().then(() => refreshDiscover(true));
     setInterval(() => {
-      if (document.getElementById("tab-discover").classList.contains("active")) {
-        refreshDiscover(false);
-      }
+      if (document.getElementById("tab-discover").classList.contains("active")) refreshDiscover(false);
     }, 5000);
   </script>
 </body>

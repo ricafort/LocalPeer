@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iroh::EndpointAddr;
 use iroh_gossip::{GossipSender, TopicId};
 use localpeer_proto::{
-    ChannelId, ChannelProfile, CreationManifest, SignedEnvelope, format_handle,
+    BlobHash, ChannelId, ChannelProfile, CreationManifest, SignedEnvelope, format_handle,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -56,6 +56,9 @@ pub struct DiscoveredPeer {
     pub handle: Option<String>,
     /// Creator display name if a signed profile was received.
     pub display_name: Option<String>,
+    /// Optional creator avatar blob hash from their signed `ChannelProfile`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_blob: Option<BlobHash>,
     /// Discovery mechanism (`"lan-mdns"`, `"gossip"`, `"dht"`, `"bootstrap"`).
     pub source: String,
     /// Whether the peer is currently connected / active in the mesh.
@@ -84,7 +87,7 @@ pub enum DiscoveryNotification {
     /// A new or updated verified remote `CreationManifest` was discovered on the P2P network.
     CreationDiscovered(Box<SignedEnvelope<CreationManifest>>),
     /// A peer came online, updated its profile, or went offline.
-    PeerUpdated(DiscoveredPeer),
+    PeerUpdated(Box<DiscoveredPeer>),
 }
 
 /// Thread-safe registry of P2P-discovered peers and remote creation metadata.
@@ -148,6 +151,7 @@ impl NetworkDiscoveryState {
                 channel_id,
                 handle: None,
                 display_name: None,
+                avatar_blob: None,
                 source: source.to_string(),
                 online,
                 last_seen_unix: now,
@@ -165,7 +169,7 @@ impl NetworkDiscoveryState {
         };
         let _ = self
             .events_tx
-            .send(DiscoveryNotification::PeerUpdated(updated));
+            .send(DiscoveryNotification::PeerUpdated(Box::new(updated)));
     }
 
     /// Mark a previously seen peer offline (e.g., on `NeighborDown` or mDNS expiry).
@@ -180,7 +184,7 @@ impl NetworkDiscoveryState {
         if let Some(updated) = maybe_updated {
             let _ = self
                 .events_tx
-                .send(DiscoveryNotification::PeerUpdated(updated));
+                .send(DiscoveryNotification::PeerUpdated(Box::new(updated)));
         }
     }
 
@@ -195,6 +199,7 @@ impl NetworkDiscoveryState {
         }
         let handle = format_handle(&env.payload.slug, &env.author).ok();
         let display_name = Some(env.payload.display_name.clone());
+        let avatar_blob = env.payload.avatar_blob;
         let now = unix_now();
         let updated = {
             let mut guard = self.peers.write().expect("peers rwlock poisoned");
@@ -202,6 +207,7 @@ impl NetworkDiscoveryState {
                 channel_id: env.author,
                 handle: handle.clone(),
                 display_name: display_name.clone(),
+                avatar_blob,
                 source: source.to_string(),
                 online: true,
                 last_seen_unix: now,
@@ -209,13 +215,16 @@ impl NetworkDiscoveryState {
             });
             entry.handle = handle;
             entry.display_name = display_name;
+            if avatar_blob.is_some() {
+                entry.avatar_blob = avatar_blob;
+            }
             entry.online = true;
             entry.last_seen_unix = now;
             entry.clone()
         };
         let _ = self
             .events_tx
-            .send(DiscoveryNotification::PeerUpdated(updated));
+            .send(DiscoveryNotification::PeerUpdated(Box::new(updated)));
         true
     }
 
