@@ -134,6 +134,11 @@ impl LocalDaemon {
         let pin_budget_bytes = config.auto_pin_budget_bytes;
         let pow_bits = config.unknown_key_pow_bits;
         let node = LocalPeerNode::start(identity, config).await?;
+        // Ensure every started node publishes its signed `ChannelProfile` so remote peers
+        // discovered over LAN mDNS or internet Mainline DHT immediately see its @handle#tag.
+        let _ = node
+            .publish_channel_profile(slug.clone(), slug.clone(), String::new())
+            .await;
         Ok(Self {
             node,
             slug,

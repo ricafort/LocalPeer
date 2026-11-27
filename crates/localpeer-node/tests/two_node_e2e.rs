@@ -33,6 +33,7 @@ fn offline_config(dir: &TempDir, pow_bits: u8) -> NodeConfig {
         relay: RelaySetting::Disabled,
         enable_mdns: false,
         enable_mainline_dht: false,
+        ..NodeConfig::default()
     }
 }
 

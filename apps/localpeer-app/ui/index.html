@@ -69,11 +69,12 @@
       background: var(--surface); border: 1px solid var(--border); color: var(--muted);
     }
     .pill.online { color: var(--emerald); border-color: rgba(16, 185, 129, 0.4); }
-    .topic-pill {
+    .pill.net { color: var(--cyan); border-color: rgba(34, 211, 238, 0.4); }
+    .topic-pill, .scope-pill {
       cursor: pointer; background: var(--surface-2); color: var(--muted);
       border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 12px;
     }
-    .topic-pill.active {
+    .topic-pill.active, .scope-pill.active {
       background: rgba(34, 211, 238, 0.15); color: var(--cyan); border-color: var(--cyan);
     }
     .panel { display: none; }
@@ -88,11 +89,19 @@
       padding: 14px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
     }
     .media-thumb {
-      height: 120px; border-radius: 8px;
+      height: 118px; border-radius: 8px;
       background: linear-gradient(135deg, #0b192f, #112a36);
-      border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
-      color: var(--cyan); font-weight: 700; font-size: 13px; letter-spacing: 0.04em;
+      border: 1px solid var(--border); display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 6px;
+      color: var(--cyan); font-weight: 700; font-size: 12px; letter-spacing: 0.04em;
     }
+    .peer-chip {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 8px 12px; font-size: 12px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); }
+    .dot.off { background: var(--slate); }
     .stat-num { font-size: 24px; font-weight: 700; color: var(--cyan); margin-top: 6px; }
     video {
       width: 100%; max-height: 480px; background: #000; border-radius: 10px;
@@ -106,7 +115,7 @@
     .btn {
       background: linear-gradient(135deg, var(--cyan), var(--emerald));
       color: #041019; border: none; border-radius: 8px; padding: 9px 14px;
-      font-weight: 600; font-size: 13px; cursor: pointer;
+      font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap;
     }
     .btn.secondary {
       background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
@@ -125,6 +134,11 @@
     .tag {
       display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px;
       background: rgba(34, 211, 238, 0.12); color: var(--cyan); margin-right: 4px;
+    }
+    .origin-badge {
+      display: inline-block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em;
+      padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border);
+      background: rgba(16, 185, 129, 0.12); color: var(--emerald);
     }
   </style>
 </head>
@@ -155,17 +169,24 @@
       </div>
       <div class="row" style="margin-top:0">
         <span class="pill online" id="swarm-pill">iroh 1.5 Online</span>
+        <span class="pill" id="peers-pill">Peers Online: 0</span>
         <span class="pill" id="codec-pill">Codec Check...</span>
         <span class="pill" id="encoder-pill">Probing GPU...</span>
       </div>
     </div>
 
-    <!-- Viewer 1: Discover & Local Tantivy Search -->
+    <!-- Viewer 1: Discover & Live P2P Network Search -->
     <section id="tab-discover" class="panel active">
       <div class="card">
         <div class="row" style="margin-top:0">
-          <input id="discover-query" placeholder="Search local tantivy index by title, topic tag, description, or transcript..." style="flex:1;min-width:240px" />
-          <button class="btn" id="btn-search">Search Locally</button>
+          <input id="discover-query" placeholder="Search online P2P network &amp; local index by title, #topic, @handle, or paste a 64-char ChannelId..." style="flex:1;min-width:240px" />
+          <button class="btn" id="btn-search">Search Network</button>
+        </div>
+        <div class="row" id="scope-bar">
+          <button class="scope-pill active" data-scope="all">All (Network + Local)</button>
+          <button class="scope-pill" data-scope="network">Online Network P2P</button>
+          <button class="scope-pill" data-scope="subscription">Subscriptions</button>
+          <button class="scope-pill" data-scope="local">Local Vault</button>
         </div>
         <div class="row" id="topic-bar">
           <button class="topic-pill active" data-topic="all">All Topics</button>
@@ -177,19 +198,33 @@
           <button class="topic-pill" data-topic="3d-art">#3d-art</button>
         </div>
       </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <strong>Find Creator Directly on the Internet (Mainline DHT · Zero-Server)</strong>
+          <span class="muted">Paste any online creator's 64-char ChannelId (no Peer Ticket needed) or Peer Ticket JSON</span>
+        </div>
+        <div class="row">
+          <input id="dht-target" placeholder="64-hex ChannelId (resolved via BitTorrent Mainline DHT) or Peer Ticket JSON" style="flex:1;min-width:260px" />
+          <button class="btn secondary" id="btn-dht-find">Find &amp; Pull Catalog</button>
+        </div>
+        <div class="muted" id="dht-status" style="margin-top:8px"></div>
+        <div id="online-peers-strip" class="row" style="margin-top:10px"></div>
+      </div>
+
       <div id="discover-grid" class="grid"></div>
     </section>
 
-    <!-- Viewer 2: Subscriptions, Peer Ticket Connect & Day-1 Import -->
+    <!-- Viewer 2: Subscriptions, Peer Connect & Day-1 Import -->
     <section id="tab-subscriptions" class="panel">
       <div class="card">
         <h3>Subscribe &amp; Auto-Pin a Creator Over P2P (iroh 1.5)</h3>
         <p class="muted" style="margin-top:6px">
-          Paste a creator's Peer Ticket JSON (found in their <em>Channel &amp; Vault</em> tab) to connect directly over QUIC,
-          sync their catalog, and auto-pin their newest uploads locally.
+          Paste a creator's 64-char <code>ChannelId</code> (resolved via BitTorrent Mainline DHT) or Peer Ticket JSON
+          to sync their catalog over QUIC and auto-pin their newest uploads locally.
         </p>
         <div class="row">
-          <textarea id="sub-ticket" rows="2" placeholder='Paste Peer Ticket JSON {"id":"...","addrs":[...]}'></textarea>
+          <textarea id="sub-ticket" rows="2" placeholder='Paste 64-hex ChannelId OR Peer Ticket JSON {"id":"...","addrs":[...]}'></textarea>
           <label class="pill" style="cursor:pointer">
             <input type="checkbox" id="sub-autopin" checked style="width:auto" /> Auto-Pin &amp; Co-Seed
           </label>
@@ -222,7 +257,7 @@
         <div class="row" style="justify-content:space-between">
           <div>
             <strong id="now-playing-title">Select a creation from Discover or Content to play</strong>
-            <div class="muted">Hotkeys: J (-10s) · K/Space (Play/Pause) · L (+10s) · M (Mute) · F (Fullscreen) · 0–9 (Seek) · ,/. (Frame)</div>
+            <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space (Play/Pause) · L (+10s) · M (Mute) · F (Fullscreen) · 0–9 (Seek) · ,/. (Frame)</div>
           </div>
           <div class="row" style="margin-top:0">
             <button class="btn secondary" id="btn-share">Copy #watch Share Link</button>
@@ -256,8 +291,8 @@
     <section id="tab-dashboard" class="panel">
       <div class="grid">
         <div class="card"><div class="muted">Local Creations Seeded</div><div class="stat-num" id="stat-creations">0</div></div>
+        <div class="card"><div class="muted">Online P2P Peers Discovered</div><div class="stat-num" id="stat-peers">0</div></div>
         <div class="card"><div class="muted">P2P Channels Followed</div><div class="stat-num" id="stat-p2p-subs">0</div></div>
-        <div class="card"><div class="muted">Active Sponsor Campaigns</div><div class="stat-num" id="stat-sponsors">0</div></div>
         <div class="card"><div class="muted">Auto-Pin Disk Budget</div><div class="stat-num" id="stat-budget">10 GiB</div></div>
       </div>
     </section>
@@ -265,13 +300,13 @@
     <!-- Studio Tab 2: Content & Publish -->
     <section id="tab-content" class="panel">
       <div class="card">
-        <h3>Publish Local Media File to P2P Vault &amp; Discover Index</h3>
+        <h3>Publish Local Media File to P2P Vault &amp; Network Discovery</h3>
         <div class="row">
           <input id="pub-path" placeholder="Absolute path to local .mp4 / .flac / .md / .zip file" />
           <input id="pub-title" placeholder="Creation title" />
           <input id="pub-tags" placeholder="Topic tags (comma-separated, e.g. local-ai, hardware, opensource)" />
           <textarea id="pub-desc" rows="2" placeholder="Description (Markdown)"></textarea>
-          <button class="btn" id="btn-publish">Hash, Sign &amp; Seed</button>
+          <button class="btn" id="btn-publish">Hash, Sign &amp; Broadcast</button>
         </div>
         <div class="muted" id="pub-status" style="margin-top:8px"></div>
       </div>
@@ -325,22 +360,38 @@
     <!-- Studio Tab 6: Channel & Vault Settings -->
     <section id="tab-settings" class="panel">
       <div class="card">
+        <h3>Public P2P Network Discovery</h3>
+        <div class="row">
+          <label class="pill" style="cursor:pointer">
+            <input type="checkbox" id="toggle-public-discovery" checked style="width:auto" />
+            Broadcast Channel &amp; New Uploads to Public P2P Network (LAN mDNS + iroh-gossip + Mainline DHT)
+          </label>
+          <span class="muted" id="disc-toggle-status"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Your Public ChannelId (Share Anywhere — Resolved Globally via Mainline DHT)</h3>
+        <div class="row">
+          <input id="channel-id-box" class="mono" readonly style="flex:1;min-width:260px" />
+          <button class="btn secondary" id="btn-copy-channel-id">Copy ChannelId</button>
+        </div>
+      </div>
+      <div class="card">
         <h3>Your YouTube "Lifeboat Link" (Paste Into Your YouTube About Bio Before Any Ban)</h3>
         <div class="row">
-          <input id="lifeboat-snippet" class="mono" readonly />
+          <input id="lifeboat-snippet" class="mono" readonly style="flex:1;min-width:260px" />
           <button class="btn secondary" id="btn-copy-lifeboat">Copy Lifeboat Tag</button>
         </div>
       </div>
       <div class="card">
-        <h3>Direct P2P Peer Ticket (Share With Another LocalPeer Node to Connect &amp; Co-Seed)</h3>
+        <h3>Direct P2P Peer Ticket (Optional Fast-Connect Ticket Including Direct Socket Addresses)</h3>
         <div class="row">
           <textarea id="peer-ticket-box" class="mono" rows="3" readonly></textarea>
           <button class="btn secondary" id="btn-copy-ticket">Copy Peer Ticket</button>
         </div>
       </div>
       <div class="card">
-        <h3>Channel Identity &amp; OBS SuperChat Alerts</h3>
-        <div class="mono" style="margin-top:10px" id="settings-identity"></div>
+        <h3>OBS SuperChat Alerts</h3>
         <div class="mono" style="margin-top:8px" id="settings-obs"></div>
       </div>
     </section>
@@ -350,6 +401,7 @@
     let currentCreation = null;
     let statusData = null;
     let activeTopic = "all";
+    let activeScope = "all";
 
     // Runtime WebView AV1 check (SPEC.md §8.5).
     const av1Ok = typeof MediaSource !== "undefined" && MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"');
@@ -384,26 +436,54 @@
       else if (k >= "0" && k <= "9" && video.duration) video.currentTime = (Number(k) / 10) * video.duration;
     });
 
+    function renderPeersStrip(peers, onlineCount) {
+      const pill = document.getElementById("peers-pill");
+      pill.textContent = `Peers Online: ${onlineCount}`;
+      pill.classList.toggle("net", onlineCount > 0);
+      document.getElementById("stat-peers").textContent = onlineCount;
+
+      const strip = document.getElementById("online-peers-strip");
+      strip.innerHTML = "";
+      if (!peers || peers.length === 0) {
+        strip.innerHTML = `<span class="muted">No other LocalPeer nodes discovered yet — start a second instance on this PC/LAN or paste any online creator's 64-hex ChannelId above.</span>`;
+        return;
+      }
+      for (const p of peers) {
+        const chip = document.createElement("div");
+        chip.className = "peer-chip";
+        const label = p.handle || (p.channel_id.slice(0, 12) + "…");
+        chip.innerHTML = `<span class="dot ${p.online ? "" : "off"}"></span><strong>${label}</strong><span class="tag">${p.source}</span>`;
+        strip.appendChild(chip);
+      }
+    }
+
     async function refreshDiscover() {
       const q = document.getElementById("discover-query").value.trim();
-      const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}`;
+      const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}&scope=${encodeURIComponent(activeScope)}`;
       const res = await fetch(url);
       const data = await res.json();
+      renderPeersStrip(data.peers || [], data.online_peer_count || 0);
+
       const grid = document.getElementById("discover-grid");
       grid.innerHTML = "";
       if (!data.items || data.items.length === 0) {
-        grid.innerHTML = `<div class="card" style="grid-column:1/-1"><strong>No indexed creations match yet.</strong><p class="muted" style="margin-top:6px">Publish your first local video in <em>2. Content &amp; Publish</em>, or paste a creator's Peer Ticket in <em>Subscriptions &amp; Import</em> to populate your P2P feed.</p></div>`;
+        grid.innerHTML = `<div class="card" style="grid-column:1/-1"><strong>No creations match yet.</strong><p class="muted" style="margin-top:6px">Publish a local video in <em>2. Content &amp; Publish</em>, start a second LocalPeer instance on your LAN, or paste any online creator's 64-hex ChannelId above to pull their catalog over the P2P network.</p></div>`;
         return;
       }
       for (const item of data.items) {
         const card = document.createElement("div");
         card.className = "media-card";
         const tagsHtml = (item.tags || []).map((t) => `<span class="tag">#${t}</span>`).join("");
+        const originLabel = item.origin === "network" ? "Network P2P" : item.origin === "subscription" ? "Subscribed" : "Local Vault";
         card.innerHTML = `
-          <div class="media-thumb">BLAKE3 · ${item.blob.slice(0, 12)}…</div>
+          <div class="media-thumb">
+            <span class="origin-badge">${originLabel}</span>
+            <span>BLAKE3 · ${item.blob.slice(0, 12)}…</span>
+          </div>
           <div>
             <strong>${item.title}</strong>
-            <div class="muted" style="margin-top:4px">${item.description_md || "Seeded locally via iroh-blobs"}</div>
+            <div class="muted mono" style="margin-top:3px">${item.creator_handle}</div>
+            <div class="muted" style="margin-top:4px">${item.description_md || "Verified Ed25519 manifest over iroh 1.5"}</div>
             <div style="margin-top:6px">${tagsHtml}</div>
           </div>
           <div class="row" style="margin-top:4px">
@@ -433,6 +513,33 @@
         refreshDiscover();
       });
     });
+    document.querySelectorAll(".scope-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        document.querySelectorAll(".scope-pill").forEach((p) => p.classList.remove("active"));
+        pill.classList.add("active");
+        activeScope = pill.dataset.scope;
+        refreshDiscover();
+      });
+    });
+
+    document.getElementById("btn-dht-find").addEventListener("click", async () => {
+      const target = document.getElementById("dht-target").value.trim();
+      const out = document.getElementById("dht-status");
+      if (!target) { out.textContent = "Paste a 64-hex ChannelId or Peer Ticket JSON first."; return; }
+      out.textContent = "Resolving via BitTorrent Mainline DHT / iroh 1.5 QUIC and pulling signed catalog...";
+      const res = await fetch("/api/discover-peer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = `Connected to ${info.handle || info.channel_id.slice(0, 16) + "…"} — discovered ${info.creations_discovered} creation(s) and joined global gossip mesh!`;
+        await refreshDiscover();
+      } else {
+        out.textContent = "Error: " + (await res.text());
+      }
+    });
 
     async function refresh() {
       const res = await fetch("/api/status");
@@ -440,12 +547,12 @@
       document.getElementById("handle-line").textContent = `${statusData.handle} · ${statusData.channel_id}`;
       document.getElementById("stat-creations").textContent = statusData.creations.length;
       document.getElementById("stat-p2p-subs").textContent = statusData.p2p_subscriptions.length;
-      document.getElementById("stat-sponsors").textContent = statusData.active_sponsors.length;
       document.getElementById("stat-budget").textContent = (statusData.auto_pin_budget_bytes / (1024 ** 3)).toFixed(0) + " GiB";
       document.getElementById("encoder-pill").textContent = "HW: " + (statusData.top_encoder || "CPU");
+      document.getElementById("toggle-public-discovery").checked = !!statusData.public_discovery;
+      document.getElementById("channel-id-box").value = statusData.channel_id;
       document.getElementById("lifeboat-snippet").value = statusData.lifeboat_bio_snippet;
       document.getElementById("peer-ticket-box").value = statusData.peer_ticket;
-      document.getElementById("settings-identity").textContent = "ChannelId: " + statusData.channel_id;
       document.getElementById("settings-obs").textContent = "OBS Browser Source: " + statusData.http_gateway_url + "/obs-alerts";
 
       const tbody = document.getElementById("catalog-rows");
@@ -490,16 +597,51 @@
     async function loadCreation(c) {
       currentCreation = c;
       document.getElementById("now-playing-title").textContent = c.title;
-      video.src = c.stream_url;
+      const pStatus = document.getElementById("player-status");
       document.querySelector('[data-tab="viewer"]').click();
+
+      // Ensure remote network-discovered blobs are streamed & BLAKE3-verified on demand before playback.
+      pStatus.textContent = "Verifying local vault / streaming BLAKE3 chunks over iroh 1.5...";
+      const res = await fetch("/api/watch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ creator: c.creator, blob: c.blob }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        video.src = info.stream_url;
+        pStatus.textContent = info.fetched_from_network
+          ? "Fetched & BLAKE3-verified over P2P swarm! Hotkeys: J/K/L · M · F · 0–9 · ,/."
+          : "Streaming from local vault (HTTP 206). Hotkeys: J/K/L · M · F · 0–9 · ,/.";
+      } else {
+        pStatus.textContent = "Could not fetch blob from peer: " + (await res.text());
+      }
       await loadSocial();
     }
+
+    document.getElementById("toggle-public-discovery").addEventListener("change", async (e) => {
+      const public_discovery = e.target.checked;
+      const out = document.getElementById("disc-toggle-status");
+      const res = await fetch("/api/discovery-settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ public_discovery }),
+      });
+      out.textContent = res.ok
+        ? (public_discovery ? "Public P2P broadcast ON" : "Private / invite-only mode ON")
+        : "Update failed";
+    });
 
     document.getElementById("btn-share").addEventListener("click", (e) => {
       if (!currentCreation) return;
       navigator.clipboard?.writeText(currentCreation.share_url);
       e.target.textContent = "Copied #watch Link!";
       setTimeout(() => (e.target.textContent = "Copy #watch Share Link"), 1500);
+    });
+    document.getElementById("btn-copy-channel-id").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("channel-id-box").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy ChannelId"), 1500);
     });
     document.getElementById("btn-copy-lifeboat").addEventListener("click", (e) => {
       navigator.clipboard?.writeText(document.getElementById("lifeboat-snippet").value);
@@ -535,7 +677,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ file_path, title, description_md, tags }),
       });
-      out.textContent = res.ok ? "Published, seeded & indexed in Discover!" : "Error: " + (await res.text());
+      out.textContent = res.ok ? "Published, seeded & broadcast to P2P Discover mesh!" : "Error: " + (await res.text());
       await refresh();
     });
 
@@ -608,6 +750,12 @@
     });
 
     refresh();
+    // Periodically refresh live online peers & newly gossiped creations on the Discover screen.
+    setInterval(() => {
+      if (document.getElementById("tab-discover").classList.contains("active")) {
+        refreshDiscover();
+      }
+    }, 4000);
   </script>
 </body>
 </html>

@@ -2524,6 +2524,7 @@ name = "localpeer-app"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "clap",
  "iroh",
  "localpeer-ai",
  "localpeer-bridge",
@@ -2588,6 +2589,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

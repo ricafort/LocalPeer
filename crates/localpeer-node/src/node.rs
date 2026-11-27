@@ -2,26 +2,34 @@
 //! `SqliteReplicaStore`, subscriber auto-pinning LRU, and the loopback HTTP `206` gateway.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
+use futures_util::StreamExt;
+use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
-use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey};
 use iroh_blobs::api::Store;
 use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::{BlobsProtocol, HashAndFormat};
-use iroh_gossip::Gossip;
+use iroh_gossip::{Event as GossipEvent, Gossip, GossipSender};
 use iroh_mainline_address_lookup::DhtAddressLookup;
-use iroh_mdns_address_lookup::MdnsAddressLookup;
+use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddressLookup};
 use localpeer_proto::{
-    BlobHash, ChannelId, CommentEntry, CreationManifest, LicenseKind, MediaKind, MediaRendition,
-    ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity, SponsorSlotManifest, compute_pow,
-    normalize_slug,
+    BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, LicenseKind, MediaKind,
+    MediaRendition, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity,
+    SponsorSlotManifest, canonical_cbor_bytes, compute_pow, format_handle, normalize_slug,
 };
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
+use crate::discovery::{
+    DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
+    MAX_DISCOVERY_GOSSIP_BYTES, NetworkDiscoveryState, global_directory_topic_id,
+};
 use crate::gateway::HttpRangeGateway;
 use crate::store::SqliteReplicaStore;
 use crate::sync::{LocalPeerSyncHandler, SyncRecord, fetch_records_since, push_records};
@@ -38,18 +46,21 @@ pub struct SubscribeSyncSummary {
     pub blobs_evicted: usize,
 }
 
-/// Running LocalPeer P2P node holding the `iroh 1.5` Router, blob vault, SQLite store, and HTTP gateway.
+/// Running LocalPeer P2P node holding the `iroh 1.5` Router, blob vault, SQLite store,
+/// global `iroh-gossip` discovery mesh, and loopback HTTP `206` gateway.
 pub struct LocalPeerNode {
     identity: SigningIdentity,
     config: NodeConfig,
     endpoint: Endpoint,
     router: Router,
     blobs: FsStore,
-    #[allow(dead_code)]
     gossip: Gossip,
     store: SqliteReplicaStore,
     gateway: HttpRangeGateway,
     boost_tx: broadcast::Sender<SignedBoost>,
+    discovery: Arc<NetworkDiscoveryState>,
+    memory_lookup: MemoryLookup,
+    bg_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl LocalPeerNode {
@@ -86,13 +97,12 @@ impl LocalPeerNode {
         };
 
         // Start from `presets::Minimal` so we never implicitly pull in n0's rate-limited dev DNS/relays.
+        let memory_lookup = MemoryLookup::new();
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(secret_key)
-            .relay_mode(relay_mode);
+            .relay_mode(relay_mode)
+            .address_lookup(memory_lookup.clone());
 
-        if config.enable_mdns {
-            builder = builder.address_lookup(MdnsAddressLookup::builder());
-        }
         if config.enable_mainline_dht {
             builder = builder.address_lookup(DhtAddressLookup::builder());
         }
@@ -101,6 +111,23 @@ impl LocalPeerNode {
             .bind()
             .await
             .map_err(|e| NodeError::Transport(format!("bind iroh endpoint: {e}")))?;
+
+        let mdns_lookup = if config.enable_mdns {
+            match MdnsAddressLookup::builder().build(endpoint.id()) {
+                Ok(mdns) => {
+                    if let Ok(services) = endpoint.address_lookup() {
+                        services.add(mdns.clone());
+                    }
+                    Some(mdns)
+                }
+                Err(e) => {
+                    warn!("LAN mDNS discovery unavailable, continuing without mDNS: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let (boost_tx, _) = broadcast::channel::<SignedBoost>(128);
@@ -122,9 +149,167 @@ impl LocalPeerNode {
             HttpRangeGateway::start(config.http_gateway_port, blob_store_api, boost_tx.clone())
                 .await?;
 
+        let local_channel = identity.channel_id();
+        let discovery = NetworkDiscoveryState::new(local_channel, config.public_discovery);
+        let mut bg_tasks = Vec::new();
+
+        // Join the global LocalPeer discovery `iroh-gossip` mesh so online peers exchange
+        // lightweight signed profiles and creation manifests in real time.
+        if let Ok(topic) = gossip.subscribe(global_directory_topic_id(), vec![]).await {
+            let (gossip_tx, mut gossip_rx) = topic.split();
+            discovery.set_gossip_sender(gossip_tx.clone()).await;
+
+            let disc = discovery.clone();
+            let ep = endpoint.clone();
+            let st = store.clone();
+            let tx_clone = gossip_tx;
+            bg_tasks.push(tokio::spawn(async move {
+                while let Some(item) = gossip_rx.next().await {
+                    match item {
+                        Ok(GossipEvent::NeighborUp(peer_id)) => {
+                            let peer_ch = ChannelId::from_bytes(*peer_id.as_bytes());
+                            disc.upsert_peer(peer_ch, "gossip", true, None);
+                            // Share our signed catalog with the newly connected mesh neighbor.
+                            if disc.is_public_broadcast_enabled() {
+                                let _ = broadcast_catalog_from_store(&st, &local_channel, &tx_clone)
+                                    .await;
+                            }
+                            // Pull the neighbor's lightweight signed metadata over QUIC without
+                            // downloading video blobs until the user clicks Watch.
+                            let ep_pull = ep.clone();
+                            let disc_pull = disc.clone();
+                            tokio::spawn(async move {
+                                let _ = pull_peer_metadata_into_discovery(
+                                    &ep_pull,
+                                    &disc_pull,
+                                    peer_ch,
+                                    EndpointAddr::from(peer_id),
+                                    "gossip",
+                                )
+                                .await;
+                            });
+                        }
+                        Ok(GossipEvent::NeighborDown(peer_id)) => {
+                            let peer_ch = ChannelId::from_bytes(*peer_id.as_bytes());
+                            disc.mark_peer_offline(&peer_ch);
+                        }
+                        Ok(GossipEvent::Received(msg)) => {
+                            if msg.content.len() > MAX_DISCOVERY_GOSSIP_BYTES {
+                                continue;
+                            }
+                            if let Ok(decoded) =
+                                ciborium::from_reader::<DiscoveryGossipMessage, _>(
+                                    msg.content.as_ref(),
+                                )
+                            {
+                                match decoded {
+                                    DiscoveryGossipMessage::Profile(env) => {
+                                        disc.ingest_profile(env, "gossip");
+                                    }
+                                    DiscoveryGossipMessage::Creation(env) => {
+                                        disc.ingest_creation(env, "gossip");
+                                    }
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            debug!("global discovery gossip stream ended: {e}");
+                            break;
+                        }
+                    }
+                }
+            }));
+        }
+
+        // Automatically discover other LocalPeer nodes on the same LAN/machine via mDNS,
+        // join them into the global gossip mesh, and pull their lightweight signed catalog.
+        if let Some(mdns) = mdns_lookup {
+            let disc = discovery.clone();
+            let ep = endpoint.clone();
+            let st = store.clone();
+            bg_tasks.push(tokio::spawn(async move {
+                let mut stream = mdns.subscribe().await;
+                while let Some(ev) = stream.next().await {
+                    match ev {
+                        MdnsDiscoveryEvent::Discovered { endpoint_info, .. } => {
+                            let peer_id = endpoint_info.endpoint_id;
+                            let peer_ch = ChannelId::from_bytes(*peer_id.as_bytes());
+                            if peer_ch == local_channel {
+                                continue;
+                            }
+                            let addr: EndpointAddr = endpoint_info.into();
+                            disc.upsert_peer(peer_ch, "lan-mdns", true, Some(addr.clone()));
+                            if let Some(tx) = disc.gossip_sender().await {
+                                let _ = tx.join_peers(vec![peer_id]).await;
+                                if disc.is_public_broadcast_enabled() {
+                                    let _ = broadcast_catalog_from_store(&st, &local_channel, &tx)
+                                        .await;
+                                }
+                            }
+                            let ep_pull = ep.clone();
+                            let disc_pull = disc.clone();
+                            tokio::spawn(async move {
+                                let _ = pull_peer_metadata_into_discovery(
+                                    &ep_pull,
+                                    &disc_pull,
+                                    peer_ch,
+                                    addr,
+                                    "lan-mdns",
+                                )
+                                .await;
+                            });
+                        }
+                        MdnsDiscoveryEvent::Expired { endpoint_id } => {
+                            let peer_ch = ChannelId::from_bytes(*endpoint_id.as_bytes());
+                            disc.mark_peer_offline(&peer_ch);
+                        }
+                        _ => {}
+                    }
+                }
+            }));
+        }
+
+        // Dial any configured internet/LAN bootstrap peers in the background.
+        if !config.bootstrap_peers.is_empty() {
+            let targets = config.bootstrap_peers.clone();
+            let ep = endpoint.clone();
+            let disc = discovery.clone();
+            let st = store.clone();
+            let mem = memory_lookup.clone();
+            bg_tasks.push(tokio::spawn(async move {
+                for raw in targets {
+                    if let Ok((peer_ch, peer_addr)) = parse_peer_target(&raw) {
+                        if peer_ch == local_channel {
+                            continue;
+                        }
+                        mem.add_endpoint_info(peer_addr.clone());
+                        disc.upsert_peer(peer_ch, "bootstrap", true, Some(peer_addr.clone()));
+                        if let Some(tx) = disc.gossip_sender().await {
+                            let _ = tx.join_peers(vec![peer_addr.id]).await;
+                            if disc.is_public_broadcast_enabled() {
+                                let _ = broadcast_catalog_from_store(&st, &local_channel, &tx)
+                                    .await;
+                            }
+                        }
+                        let _ = pull_peer_metadata_into_discovery(
+                            &ep,
+                            &disc,
+                            peer_ch,
+                            peer_addr,
+                            "bootstrap",
+                        )
+                        .await;
+                    }
+                }
+            }));
+        }
+
         info!(
             channel_id = %identity.channel_id(),
             gateway = %gateway.base_url(),
+            mdns = config.enable_mdns,
+            mainline_dht = config.enable_mainline_dht,
             "LocalPeerNode started"
         );
 
@@ -138,6 +323,9 @@ impl LocalPeerNode {
             store,
             gateway,
             boost_tx,
+            discovery,
+            memory_lookup,
+            bg_tasks,
         })
     }
 
@@ -174,6 +362,213 @@ impl LocalPeerNode {
     /// Broadcast channel for verified `SignedBoost` OBS alerts.
     pub fn subscribe_boost_alerts(&self) -> broadcast::Receiver<SignedBoost> {
         self.boost_tx.subscribe()
+    }
+
+    /// Live stream of P2P discovery events (remote creations and online peers).
+    pub fn subscribe_discovery_events(&self) -> broadcast::Receiver<DiscoveryNotification> {
+        self.discovery.subscribe_events()
+    }
+
+    /// Returns whether public P2P discovery broadcasting is currently enabled for this channel.
+    pub fn is_public_discovery_enabled(&self) -> bool {
+        self.discovery.is_public_broadcast_enabled()
+    }
+
+    /// Enable or disable broadcasting this channel's signed metadata to the global P2P mesh.
+    pub async fn set_public_discovery(&self, enabled: bool) -> Result<(), NodeError> {
+        self.discovery.set_public_broadcast(enabled);
+        if enabled {
+            let _ = self.broadcast_local_catalog().await?;
+        }
+        Ok(())
+    }
+
+    /// List all remote peers discovered over LAN mDNS, `iroh-gossip`, DHT, or bootstrap links.
+    pub fn discovered_peers(&self) -> Vec<DiscoveredPeer> {
+        self.discovery.list_peers()
+    }
+
+    /// List all Ed25519-verified remote creation manifests discovered across the P2P network.
+    pub fn discovered_creations(&self) -> Vec<SignedEnvelope<CreationManifest>> {
+        self.discovery.list_creations()
+    }
+
+    /// Underlying `iroh-gossip` handle for topic subscriptions.
+    pub fn gossip(&self) -> &Gossip {
+        &self.gossip
+    }
+
+    /// Sign, store, and (if public discovery is enabled) broadcast this node's `ChannelProfile`.
+    pub async fn publish_channel_profile(
+        &self,
+        display_name: String,
+        preferred_slug: String,
+        bio_md: String,
+    ) -> Result<SignedEnvelope<ChannelProfile>, NodeError> {
+        let now = unix_now();
+        let slug = normalize_slug(&preferred_slug)?;
+        let profile = ChannelProfile {
+            display_name,
+            slug,
+            vanity_domain: None,
+            bio: bio_md,
+            avatar_blob: None,
+            avatar_phash: None,
+            banner_blob: None,
+            topics: vec![],
+            blossom_mirrors: vec![],
+            payment_links: vec![],
+            seq: now,
+        };
+        let env = SignedEnvelope::sign(&self.identity, now, profile)?;
+        self.store.put_channel_profile(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Profile(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
+    /// Broadcast this node's signed profile and local creation catalog to the global gossip mesh.
+    pub async fn broadcast_local_catalog(&self) -> Result<usize, NodeError> {
+        let Some(tx) = self.discovery.gossip_sender().await else {
+            return Ok(0);
+        };
+        broadcast_catalog_from_store(&self.store, &self.identity.channel_id(), &tx).await
+    }
+
+    /// Resolve a remote peer by bare 64-hex `ChannelId` (via Mainline DHT / `iroh` relay) OR
+    /// full `EndpointAddr` JSON Peer Ticket, join them into the global `iroh-gossip` mesh,
+    /// and pull their signed profile + creation metadata without downloading video blobs yet.
+    pub async fn connect_and_discover_peer(
+        &self,
+        target: &str,
+    ) -> Result<DiscoveredPeerSummary, NodeError> {
+        let (peer_ch, peer_addr) = parse_peer_target(target)?;
+        if peer_ch == self.identity.channel_id() {
+            return Err(NodeError::Transport(
+                "cannot discover self as remote peer".to_string(),
+            ));
+        }
+
+        let source = if target.trim().starts_with('{') {
+            "bootstrap"
+        } else {
+            "dht"
+        };
+        // Register any known direct/relay addresses into `MemoryLookup` so `iroh-gossip`
+        // `join_peers(EndpointId)` can dial immediately even in offline/air-gapped LANs.
+        self.memory_lookup.add_endpoint_info(peer_addr.clone());
+        self.discovery
+            .upsert_peer(peer_ch, source, true, Some(peer_addr.clone()));
+
+        if let Some(tx) = self.discovery.gossip_sender().await {
+            let _ = tx.join_peers(vec![peer_addr.id]).await;
+            if self.discovery.is_public_broadcast_enabled() {
+                let _ = broadcast_catalog_from_store(&self.store, &self.identity.channel_id(), &tx)
+                    .await;
+            }
+        }
+
+        let (handle, count) = pull_peer_metadata_into_discovery(
+            &self.endpoint,
+            &self.discovery,
+            peer_ch,
+            peer_addr,
+            source,
+        )
+        .await?;
+
+        Ok(DiscoveredPeerSummary {
+            channel_id: peer_ch,
+            handle,
+            creations_discovered: count,
+        })
+    }
+
+    /// Ensure `blob` exists in the local `iroh-blobs` vault; if missing, stream it on demand from
+    /// `creator` (via cached direct address or global Mainline DHT + relay) and verify its BLAKE3 hash.
+    ///
+    /// Returns `Ok(true)` if the blob was fetched from the network, `Ok(false)` if already local.
+    pub async fn ensure_blob_available(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+    ) -> Result<bool, NodeError> {
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let already_have = self
+            .blobs
+            .blobs()
+            .has(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("check blob presence: {e}")))?;
+        if already_have {
+            return Ok(false);
+        }
+
+        let peer_addr = match self.discovery.known_peer_addr(&creator) {
+            Some(addr) => addr,
+            None => {
+                let ep_id = EndpointId::from_bytes(creator.as_bytes())
+                    .map_err(|e| NodeError::Transport(format!("invalid creator EndpointId: {e}")))?;
+                EndpointAddr::from(ep_id)
+            }
+        };
+
+        let blob_conn = self
+            .endpoint
+            .connect(peer_addr, iroh_blobs::ALPN)
+            .await
+            .map_err(|e| NodeError::Transport(format!("dial creator for on-demand blob: {e}")))?;
+
+        self.blobs
+            .remote()
+            .execute_get(blob_conn.clone(), GetRequest::blob(iroh_hash))
+            .complete()
+            .await
+            .map_err(|e| NodeError::Transport(format!("fetch on-demand blob {blob}: {e}")))?;
+
+        let tag_name = format!("autopin-{}", blob.to_hex());
+        self.blobs
+            .tags()
+            .set(tag_name, HashAndFormat::raw(iroh_hash))
+            .await
+            .map_err(|e| NodeError::Storage(format!("pin fetched blob tag: {e}")))?;
+
+        let actual_size = match self.blobs.blobs().status(iroh_hash).await {
+            Ok(iroh_blobs::api::blobs::BlobStatus::Complete { size }) => size,
+            _ => 0,
+        };
+        let evicted = self.store.record_auto_pin_and_compute_evictions(
+            &blob,
+            &creator,
+            actual_size,
+            unix_now(),
+            self.config.auto_pin_budget_bytes,
+        )?;
+        for ev in evicted {
+            let _ = self
+                .blobs
+                .tags()
+                .delete(format!("autopin-{}", ev.to_hex()))
+                .await;
+        }
+        blob_conn.close(0u32.into(), b"ondemand-blob-done");
+        Ok(true)
+    }
+
+    async fn gossip_broadcast_message(
+        &self,
+        msg: &DiscoveryGossipMessage,
+    ) -> Result<(), NodeError> {
+        let Some(tx) = self.discovery.gossip_sender().await else {
+            return Ok(());
+        };
+        let encoded = canonical_cbor_bytes(msg)?;
+        tx.broadcast(Bytes::from(encoded))
+            .await
+            .map_err(|e| NodeError::Transport(format!("gossip broadcast: {e}")))
     }
 
     /// Import a local file into `iroh-blobs`, sign a `CreationManifest`, and persist it locally.
@@ -250,6 +645,11 @@ impl LocalPeerNode {
 
         let env = SignedEnvelope::sign(&self.identity, now, manifest)?;
         self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+        }
         Ok(env)
     }
 
@@ -470,8 +870,11 @@ impl LocalPeerNode {
         Ok(ack)
     }
 
-    /// Gracefully shut down the HTTP gateway, iroh router, and persistent `FsStore`.
+    /// Gracefully shut down background discovery tasks, HTTP gateway, iroh router, and `FsStore`.
     pub async fn shutdown(mut self) -> Result<(), NodeError> {
+        for task in self.bg_tasks.drain(..) {
+            task.abort();
+        }
         self.gateway.shutdown();
         self.router
             .shutdown()
@@ -479,6 +882,79 @@ impl LocalPeerNode {
             .map_err(|e| NodeError::Transport(format!("router shutdown: {e}")))?;
         Ok(())
     }
+}
+
+/// Parse either a full `EndpointAddr` JSON Peer Ticket OR a bare 64-hex `ChannelId` (resolved via DHT).
+pub fn parse_peer_target(raw: &str) -> Result<(ChannelId, EndpointAddr), NodeError> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        let addr: EndpointAddr = serde_json::from_str(trimmed)
+            .map_err(|e| NodeError::Transport(format!("invalid peer ticket JSON: {e}")))?;
+        let ch = ChannelId::from_bytes(*addr.id.as_bytes());
+        return Ok((ch, addr));
+    }
+
+    let channel = ChannelId::from_hex(trimmed)?;
+    let ep_id = EndpointId::from_bytes(channel.as_bytes())
+        .map_err(|e| NodeError::Transport(format!("invalid ChannelId EndpointId: {e}")))?;
+    Ok((channel, EndpointAddr::from(ep_id)))
+}
+
+async fn broadcast_catalog_from_store(
+    store: &SqliteReplicaStore,
+    local_channel: &ChannelId,
+    tx: &GossipSender,
+) -> Result<usize, NodeError> {
+    let mut sent = 0usize;
+    if let Ok(Some(profile)) = store.get_channel_profile(local_channel).await {
+        let raw = canonical_cbor_bytes(&DiscoveryGossipMessage::Profile(profile))?;
+        let _ = tx.broadcast(Bytes::from(raw)).await;
+        sent += 1;
+    }
+    if let Ok(creations) = store.list_creations(local_channel).await {
+        for env in creations.into_iter().take(50) {
+            let raw = canonical_cbor_bytes(&DiscoveryGossipMessage::Creation(env))?;
+            let _ = tx.broadcast(Bytes::from(raw)).await;
+            sent += 1;
+        }
+    }
+    Ok(sent)
+}
+
+async fn pull_peer_metadata_into_discovery(
+    endpoint: &Endpoint,
+    discovery: &NetworkDiscoveryState,
+    peer_ch: ChannelId,
+    peer_addr: EndpointAddr,
+    source: &str,
+) -> Result<(Option<String>, usize), NodeError> {
+    let conn = endpoint
+        .connect(peer_addr, LOCALPEER_SYNC_ALPN)
+        .await
+        .map_err(|e| NodeError::Transport(format!("dial discovery peer {peer_ch}: {e}")))?;
+    let (records, _) = fetch_records_since(&conn, peer_ch, 0, 200).await?;
+    conn.close(0u32.into(), b"discovery-done");
+
+    let mut handle = None;
+    let mut creations_seen = 0usize;
+    for rec in records {
+        match rec {
+            SyncRecord::ChannelProfile(env) => {
+                if env.verify().is_ok() {
+                    handle = format_handle(&env.payload.slug, &env.author).ok();
+                    discovery.ingest_profile(env, source);
+                }
+            }
+            SyncRecord::CreationManifest(env) => {
+                if env.verify().is_ok() {
+                    discovery.ingest_creation(env, source);
+                    creations_seen += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((handle, creations_seen))
 }
 
 fn unix_now() -> u64 {

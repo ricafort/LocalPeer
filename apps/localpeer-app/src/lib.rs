@@ -1,13 +1,15 @@
 //! Clean-room UI shell and local Studio/Discovery API bridge for `LocalPeer`.
 //!
-//! Wires `LocalDaemon`, `TantivySearchIndex` (`localpeer-ai`), `FfmpegMediaPipeline`
-//! (`localpeer-media`), and `UniversalSubscriptionImporter` (`localpeer-bridge`) into a
-//! loopback-only (`127.0.0.1`) web/Tauri shell with:
-//! - Discover & Search (BM25 full-text `tantivy` search + topic swarm filtering)
-//! - Subscriptions & Import (direct `iroh` Peer Ticket subscribe/auto-pin + CSV/NewPipe/FreeTube/OPML)
-//! - Cinema Player (`J/K/L` hotkeys, HTTP `206` streaming, transparent Likes/Dislikes, SponsorSlot)
+//! Wires `LocalDaemon`, live `iroh-gossip` + Mainline DHT / LAN mDNS P2P discovery,
+//! `TantivySearchIndex` (`localpeer-ai`), `FfmpegMediaPipeline` (`localpeer-media`), and
+//! `UniversalSubscriptionImporter` (`localpeer-bridge`) into a loopback-only (`127.0.0.1`)
+//! web/Tauri shell with:
+//! - Discover & Search (live P2P network + local `tantivy` BM25 search, topic pills, direct DHT lookup)
+//! - Subscriptions & Import (direct `iroh` Peer Ticket / ChannelId subscribe + CSV/NewPipe/FreeTube/OPML)
+//! - Cinema Player (`J/K/L` hotkeys, on-demand P2P blob fetch, HTTP `206` streaming, SponsorSlot)
 //! - 6-Tab `LocalPeer Studio`
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,14 +20,16 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{get, post};
-use iroh::EndpointAddr;
 use localpeer_ai::{SearchIndex, TantivySearchIndex};
 use localpeer_bridge::{
     ImportedSubscription, SubscriptionImporter, UniversalSubscriptionImporter,
 };
 use localpeer_media::{FfmpegMediaPipeline, MediaPipeline};
-use localpeer_node::{NodeError, ReplicaStore};
-use localpeer_proto::{ChannelId, MediaKind, SponsorSlotManifest, SponsorTarget};
+use localpeer_node::{DiscoveryNotification, NodeError, ReplicaStore, node::parse_peer_target};
+use localpeer_proto::{
+    BlobHash, ChannelId, CreationManifest, MediaKind, SignedEnvelope, SponsorSlotManifest,
+    SponsorTarget,
+};
 use localpeerd::{DaemonRpc, LocalDaemon};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -80,7 +84,7 @@ impl Default for AppShellConfig {
 
 struct UiState {
     daemon: LocalDaemon,
-    search: TantivySearchIndex,
+    search: Arc<TantivySearchIndex>,
     top_encoder: Option<String>,
     imported_subs: RwLock<Vec<ImportedSubscription>>,
 }
@@ -93,9 +97,10 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .ok()
         .and_then(|v| v.first().map(|e| e.ffmpeg_name().to_string()));
 
-    let search = TantivySearchIndex::open_in_memory().expect("open in-memory tantivy");
+    let search = Arc::new(TantivySearchIndex::open_in_memory().expect("open in-memory tantivy"));
 
-    // Seed the local `tantivy` search index with all creations already stored in SQLite.
+    // Seed the local `tantivy` search index with all creations already stored in SQLite
+    // plus any remote creations already discovered via LAN mDNS or P2P gossip.
     let mut channels = vec![daemon.node().channel_id()];
     if let Ok(subs) = daemon.node().store().list_subscriptions().await {
         channels.extend(subs);
@@ -107,6 +112,27 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
             }
         }
     }
+    for env in daemon.node().discovered_creations() {
+        let _ = search.index_creation(env.author, &env.payload, None).await;
+    }
+
+    // Background indexer: automatically index newly discovered P2P network creations in real time.
+    let mut disc_rx = daemon.node().subscribe_discovery_events();
+    let search_bg = search.clone();
+    tokio::spawn(async move {
+        loop {
+            match disc_rx.recv().await {
+                Ok(DiscoveryNotification::CreationDiscovered(env)) => {
+                    let _ = search_bg
+                        .index_creation(env.author, &env.payload, None)
+                        .await;
+                }
+                Ok(DiscoveryNotification::PeerUpdated(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 
     let state = Arc::new(UiState {
         daemon,
@@ -119,6 +145,9 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .route("/", get(|| async { Html(STUDIO_INDEX_HTML) }))
         .route("/api/status", get(api_status))
         .route("/api/discover", get(api_discover))
+        .route("/api/discover-peer", post(api_discover_peer))
+        .route("/api/discovery-settings", post(api_discovery_settings))
+        .route("/api/watch", post(api_watch))
         .route("/api/publish", post(api_publish))
         .route("/api/subscribe", post(api_subscribe))
         .route("/api/import-subscriptions", post(api_import_subscriptions))
@@ -150,6 +179,8 @@ pub async fn serve_local_shell(
 #[derive(Serialize)]
 struct CreationDto {
     creator: String,
+    creator_handle: String,
+    origin: String,
     slug: String,
     title: String,
     description_md: String,
@@ -169,7 +200,53 @@ struct SponsorDto {
     promo_code: Option<String>,
 }
 
-async fn collect_channel_creations(state: &UiState, channel: &ChannelId) -> Vec<CreationDto> {
+fn manifest_to_dto(
+    state: &UiState,
+    env: SignedEnvelope<CreationManifest>,
+    origin: &str,
+    handle_map: &HashMap<ChannelId, String>,
+) -> Option<CreationDto> {
+    let first = env.payload.renditions.first()?;
+    let blob_hex = first.blob.to_hex();
+    let creator_hex = env.author.to_hex();
+    let creator_handle = handle_map
+        .get(&env.author)
+        .cloned()
+        .unwrap_or_else(|| format!("{}…", &creator_hex[..12]));
+    Some(CreationDto {
+        creator: creator_hex,
+        creator_handle,
+        origin: origin.to_string(),
+        slug: env.payload.slug,
+        title: env.payload.title,
+        description_md: env.payload.description_md,
+        tags: env.payload.tags,
+        stream_url: state.daemon.node().http_blob_url(&first.blob),
+        share_url: format!("{SHARE_LINK_BASE}{blob_hex}"),
+        blob: blob_hex,
+        published_at: env.payload.published_at,
+    })
+}
+
+async fn build_handle_map(state: &UiState) -> HashMap<ChannelId, String> {
+    let mut map = HashMap::new();
+    if let Ok(st) = state.daemon.status().await {
+        map.insert(st.channel_id, st.handle);
+    }
+    for peer in state.daemon.node().discovered_peers() {
+        if let Some(handle) = peer.handle {
+            map.insert(peer.channel_id, handle);
+        }
+    }
+    map
+}
+
+async fn collect_channel_creations(
+    state: &UiState,
+    channel: &ChannelId,
+    origin: &str,
+    handle_map: &HashMap<ChannelId, String>,
+) -> Vec<CreationDto> {
     state
         .daemon
         .node()
@@ -178,21 +255,7 @@ async fn collect_channel_creations(state: &UiState, channel: &ChannelId) -> Vec<
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|env| {
-            let first = env.payload.renditions.first()?;
-            let blob_hex = first.blob.to_hex();
-            Some(CreationDto {
-                creator: env.author.to_hex(),
-                slug: env.payload.slug,
-                title: env.payload.title,
-                description_md: env.payload.description_md,
-                tags: env.payload.tags,
-                stream_url: state.daemon.node().http_blob_url(&first.blob),
-                share_url: format!("{SHARE_LINK_BASE}{blob_hex}"),
-                blob: blob_hex,
-                published_at: env.payload.published_at,
-            })
-        })
+        .filter_map(|env| manifest_to_dto(state, env, origin, handle_map))
         .collect()
 }
 
@@ -200,7 +263,8 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let Ok(status) = state.daemon.status().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let creations = collect_channel_creations(&state, &status.channel_id).await;
+    let handle_map = build_handle_map(&state).await;
+    let creations = collect_channel_creations(&state, &status.channel_id, "local", &handle_map).await;
     let p2p_subscriptions: Vec<String> = state
         .daemon
         .node()
@@ -231,8 +295,9 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         })
         .collect();
 
-    // JSON-serialized `EndpointAddr` acts as a zero-server copy/paste peer ticket for LAN/Tailscale/global dialing.
     let peer_ticket = serde_json::to_string(&state.daemon.node().endpoint_addr()).unwrap_or_default();
+    let discovered_peers = state.daemon.node().discovered_peers();
+    let online_peer_count = discovered_peers.iter().filter(|p| p.online).count();
 
     Json(serde_json::json!({
         "channel_id": status.channel_id.to_hex(),
@@ -242,6 +307,9 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         "http_gateway_url": status.http_gateway_url,
         "auto_pin_budget_bytes": status.auto_pin_budget_bytes,
         "top_encoder": state.top_encoder,
+        "public_discovery": state.daemon.node().is_public_discovery_enabled(),
+        "online_peer_count": online_peer_count,
+        "discovered_peers": discovered_peers,
         "creations": creations,
         "active_sponsors": sponsors,
         "p2p_subscriptions": p2p_subscriptions,
@@ -256,32 +324,94 @@ struct DiscoverQuery {
     q: String,
     #[serde(default)]
     topic: String,
+    #[serde(default)]
+    scope: String,
 }
 
-/// Powers the Viewer `Discover & Search` screen using local `tantivy` BM25 search + topic filters.
+/// Powers the Viewer `Discover & Search` screen across live P2P network peers, subscriptions,
+/// and the local vault using `tantivy` BM25 search + handle/ChannelId matching + topic filters.
 async fn api_discover(
     State(state): State<Arc<UiState>>,
     Query(query): Query<DiscoverQuery>,
 ) -> impl IntoResponse {
-    let mut channels = vec![state.daemon.node().channel_id()];
-    if let Ok(subs) = state.daemon.node().store().list_subscriptions().await {
-        for sub in subs {
-            if !channels.contains(&sub) {
-                channels.push(sub);
+    let q_trimmed = query.q.trim();
+
+    // Convenience: if the user pastes a bare 64-hex `ChannelId` directly into the Search box,
+    // resolve & discover that creator over the global Mainline DHT / iroh relay on the fly.
+    if q_trimmed.len() == 64
+        && q_trimmed.chars().all(|c| c.is_ascii_hexdigit())
+        && let Ok(summary) = state.daemon.node().connect_and_discover_peer(q_trimmed).await
+    {
+        for env in state.daemon.node().discovered_creations() {
+            if env.author == summary.channel_id {
+                let _ = state
+                    .search
+                    .index_creation(env.author, &env.payload, None)
+                    .await;
             }
         }
     }
 
-    let mut all_items = Vec::new();
-    for ch in &channels {
-        all_items.extend(collect_channel_creations(&state, ch).await);
+    let handle_map = build_handle_map(&state).await;
+    let self_ch = state.daemon.node().channel_id();
+    let subs = state
+        .daemon
+        .node()
+        .store()
+        .list_subscriptions()
+        .await
+        .unwrap_or_default();
+
+    let mut all_items: Vec<CreationDto> = Vec::new();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+
+    let mut push_dedup = |item: CreationDto| {
+        let key = (item.creator.clone(), item.slug.clone());
+        if let Some(&idx) = seen.get(&key) {
+            all_items[idx] = item;
+        } else {
+            seen.insert(key, all_items.len());
+            all_items.push(item);
+        }
+    };
+
+    // 1. Network-discovered remote creations (LAN mDNS, iroh-gossip, Mainline DHT, bootstrap).
+    for env in state.daemon.node().discovered_creations() {
+        let origin = if subs.contains(&env.author) {
+            "subscription"
+        } else {
+            "network"
+        };
+        if let Some(dto) = manifest_to_dto(&state, env, origin, &handle_map) {
+            push_dedup(dto);
+        }
     }
 
-    let q_trimmed = query.q.trim();
+    // 2. Directly subscribed channels stored in SQLite.
+    for sub in &subs {
+        if *sub == self_ch {
+            continue;
+        }
+        for dto in collect_channel_creations(&state, sub, "subscription", &handle_map).await {
+            push_dedup(dto);
+        }
+    }
+
+    // 3. Creator's own local vault creations.
+    for dto in collect_channel_creations(&state, &self_ch, "local", &handle_map).await {
+        push_dedup(dto);
+    }
+
+    let scope = query.scope.trim().to_ascii_lowercase();
+    if !scope.is_empty() && scope != "all" {
+        all_items.retain(|item| item.origin == scope);
+    }
+
     let topic_trimmed = query.topic.trim().trim_start_matches('#').to_ascii_lowercase();
 
     let mut results: Vec<CreationDto> = if !q_trimmed.is_empty() {
-        let hits = state.search.search(q_trimmed, 50).await.unwrap_or_default();
+        let q_lower = q_trimmed.to_ascii_lowercase();
+        let hits = state.search.search(q_trimmed, 80).await.unwrap_or_default();
         let mut matched = Vec::new();
         for hit in hits {
             let creator_hex = hit.creator.to_hex();
@@ -290,6 +420,21 @@ async fn api_discover(
                 .position(|item| item.creator == creator_hex && item.slug == hit.slug)
             {
                 matched.push(all_items.remove(pos));
+            }
+        }
+        // Also match creator @handle, ChannelId prefix, or partial title/tag substring so
+        // typing "@alice" or a 64-hex ChannelId surfaces the creator's catalog immediately.
+        for item in all_items {
+            if item.creator.to_ascii_lowercase().contains(&q_lower)
+                || item.creator_handle.to_ascii_lowercase().contains(&q_lower)
+                || item.title.to_ascii_lowercase().contains(&q_lower)
+                || item.description_md.to_ascii_lowercase().contains(&q_lower)
+                || item
+                    .tags
+                    .iter()
+                    .any(|t| t.to_ascii_lowercase().contains(&q_lower))
+            {
+                matched.push(item);
             }
         }
         matched
@@ -306,7 +451,102 @@ async fn api_discover(
         });
     }
 
-    Json(serde_json::json!({ "items": results }))
+    let peers = state.daemon.node().discovered_peers();
+    let online_peer_count = peers.iter().filter(|p| p.online).count();
+
+    Json(serde_json::json!({
+        "items": results,
+        "peers": peers,
+        "online_peer_count": online_peer_count,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DiscoverPeerBody {
+    /// Bare 64-hex `ChannelId` (resolved via global Mainline DHT) OR full `EndpointAddr` JSON ticket.
+    target: String,
+}
+
+/// Resolves an online creator over Mainline DHT / `iroh` relay, joins them into the global
+/// `iroh-gossip` mesh, and indexes their signed catalog into `tantivy` without downloading videos yet.
+async fn api_discover_peer(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<DiscoverPeerBody>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .connect_and_discover_peer(&body.target)
+        .await
+    {
+        Ok(summary) => {
+            for env in state.daemon.node().discovered_creations() {
+                if env.author == summary.channel_id {
+                    let _ = state
+                        .search
+                        .index_creation(env.author, &env.payload, None)
+                        .await;
+                }
+            }
+            (StatusCode::OK, Json(summary)).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DiscoverySettingsBody {
+    public_discovery: bool,
+}
+
+async fn api_discovery_settings(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<DiscoverySettingsBody>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .set_public_discovery(body.public_discovery)
+        .await
+    {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "public_discovery": body.public_discovery })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct WatchBody {
+    creator: String,
+    blob: String,
+}
+
+/// Ensures a discovered remote video blob is fetched on demand over `iroh-blobs` before playback.
+async fn api_watch(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<WatchBody>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(body.creator.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(body.blob.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid blob hex").into_response();
+    };
+
+    match state.daemon.node().ensure_blob_available(creator, blob).await {
+        Ok(fetched_from_network) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "stream_url": state.daemon.node().http_blob_url(&blob),
+                "fetched_from_network": fetched_from_network,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -364,7 +604,7 @@ async fn api_publish(
 
 #[derive(Deserialize)]
 struct SubscribeBody {
-    /// JSON `EndpointAddr` copied from another creator's LocalPeer node.
+    /// Bare 64-hex `ChannelId` (resolved via Mainline DHT) OR JSON `EndpointAddr` Peer Ticket.
     peer_ticket: String,
     #[serde(default = "default_true")]
     auto_pin: bool,
@@ -374,17 +614,16 @@ fn default_true() -> bool {
     true
 }
 
-/// Subscribes to a remote creator by Peer Ticket, syncs manifests over QUIC, auto-pins blobs,
-/// and indexes all synced creations into the local `tantivy` Discover index immediately.
+/// Subscribes to a remote creator by bare `ChannelId` or Peer Ticket, syncs manifests over QUIC,
+/// auto-pins blobs, and indexes all synced creations into the local `tantivy` Discover index.
 async fn api_subscribe(
     State(state): State<Arc<UiState>>,
     Json(body): Json<SubscribeBody>,
 ) -> impl IntoResponse {
-    let addr: EndpointAddr = match serde_json::from_str(body.peer_ticket.trim()) {
-        Ok(a) => a,
-        Err(e) => return (StatusCode::BAD_REQUEST, format!("invalid peer ticket JSON: {e}")).into_response(),
+    let (channel, addr) = match parse_peer_target(&body.peer_ticket) {
+        Ok(parsed) => parsed,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    let channel = ChannelId::from_bytes(*addr.id.as_bytes());
     match state
         .daemon
         .node()

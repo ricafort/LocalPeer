@@ -6,6 +6,7 @@
 //! loopback HTTP `206 Partial Content` streaming, and the pluggable `LiveTransport`
 //! abstraction so `localpeerd` and `localpeer-app` share one tested P2P engine.
 
+pub mod discovery;
 pub mod gateway;
 pub mod live;
 pub mod membership;
@@ -25,6 +26,10 @@ use localpeer_proto::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use discovery::{
+    DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
+    global_directory_topic_id, tag_topic_id,
+};
 pub use gateway::HttpRangeGateway;
 pub use live::{ChunkedBlobLive, verify_release_artifact};
 pub use membership::{
@@ -112,6 +117,10 @@ pub struct NodeConfig {
     pub enable_mdns: bool,
     /// Enable serverless BitTorrent Mainline DHT lookup (`iroh-mainline-address-lookup`).
     pub enable_mainline_dht: bool,
+    /// Broadcast this channel's signed profile & creation metadata on the public P2P gossip mesh.
+    pub public_discovery: bool,
+    /// Optional initial peer targets (64-hex `ChannelId`s or `EndpointAddr` JSON tickets) to join on startup.
+    pub bootstrap_peers: Vec<String>,
 }
 
 impl Default for NodeConfig {
@@ -127,6 +136,8 @@ impl Default for NodeConfig {
             relay: RelaySetting::Default,
             enable_mdns: true,
             enable_mainline_dht: true,
+            public_discovery: true,
+            bootstrap_peers: Vec::new(),
         }
     }
 }

@@ -1,0 +1,298 @@
+//! Zero-server live P2P discovery over `iroh-gossip 0.103`, LAN mDNS, and Mainline DHT.
+//!
+//! Why this module exists:
+//! Enables viewers to search and discover online LocalPeer creators across both LAN and
+//! the public internet without any central search server or ban switch. Every message
+//! exchanged on the global discovery mesh is a compact Ed25519 `SignedEnvelope` (~1-2 KB
+//! of metadata, never video blob bytes), verified before entering the in-memory discovery
+//! registry or the local `tantivy` search index.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use iroh::EndpointAddr;
+use iroh_gossip::{GossipSender, TopicId};
+use localpeer_proto::{
+    ChannelId, ChannelProfile, CreationManifest, SignedEnvelope, format_handle,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+
+/// Maximum wire size (256 KiB) accepted for a single discovery gossip broadcast message.
+pub const MAX_DISCOVERY_GOSSIP_BYTES: usize = 256 * 1024;
+
+/// Deterministic global `iroh-gossip` topic shared by all public LocalPeer discovery nodes.
+pub fn global_directory_topic_id() -> TopicId {
+    let hash = blake3::hash(b"localpeer/discovery/global/v1\0");
+    TopicId::from_bytes(*hash.as_bytes())
+}
+
+/// Deterministic `iroh-gossip` topic for a normalized hashtag (e.g., `"local-ai"` -> `#local-ai`).
+pub fn tag_topic_id(tag: &str) -> TopicId {
+    let normalized = tag.trim().trim_start_matches('#').to_ascii_lowercase();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"localpeer/discovery/topic/v1\0");
+    hasher.update(normalized.as_bytes());
+    TopicId::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// Signed metadata payload broadcast over the global LocalPeer discovery `iroh-gossip` mesh.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum DiscoveryGossipMessage {
+    /// Creator's signed channel profile (handle, display name, bio).
+    Profile(SignedEnvelope<ChannelProfile>),
+    /// Creator's signed creation manifest (title, tags, description, BLAKE3 blob hash).
+    Creation(SignedEnvelope<CreationManifest>),
+}
+
+/// Summary of an online or recently seen LocalPeer node discovered on LAN or the internet.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DiscoveredPeer {
+    /// Permanent Ed25519 identity of the discovered peer.
+    pub channel_id: ChannelId,
+    /// Formatted deterministic `@slug#tag` handle if a signed profile was received.
+    pub handle: Option<String>,
+    /// Creator display name if a signed profile was received.
+    pub display_name: Option<String>,
+    /// Discovery mechanism (`"lan-mdns"`, `"gossip"`, `"dht"`, `"bootstrap"`).
+    pub source: String,
+    /// Whether the peer is currently connected / active in the mesh.
+    pub online: bool,
+    /// Unix timestamp (seconds) when the peer was last seen.
+    pub last_seen_unix: u64,
+    /// Cached direct `EndpointAddr` when known (speeds up LAN/direct QUIC dialing).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addr: Option<EndpointAddr>,
+}
+
+/// Result returned when explicitly resolving and syncing metadata from a remote peer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DiscoveredPeerSummary {
+    /// Permanent Ed25519 identity of the resolved peer.
+    pub channel_id: ChannelId,
+    /// Formatted handle if the peer published a signed `ChannelProfile`.
+    pub handle: Option<String>,
+    /// Number of verified creation manifests discovered from the peer.
+    pub creations_discovered: usize,
+}
+
+/// Live push notification emitted whenever discovery learns about a new peer or creation.
+#[derive(Clone, Debug)]
+pub enum DiscoveryNotification {
+    /// A new or updated verified remote `CreationManifest` was discovered on the P2P network.
+    CreationDiscovered(Box<SignedEnvelope<CreationManifest>>),
+    /// A peer came online, updated its profile, or went offline.
+    PeerUpdated(DiscoveredPeer),
+}
+
+/// Thread-safe registry of P2P-discovered peers and remote creation metadata.
+pub(crate) struct NetworkDiscoveryState {
+    local_channel: ChannelId,
+    public_broadcast: AtomicBool,
+    peers: RwLock<HashMap<ChannelId, DiscoveredPeer>>,
+    remote_creations: RwLock<HashMap<(ChannelId, String), SignedEnvelope<CreationManifest>>>,
+    gossip_sender: tokio::sync::RwLock<Option<GossipSender>>,
+    events_tx: broadcast::Sender<DiscoveryNotification>,
+}
+
+impl NetworkDiscoveryState {
+    pub(crate) fn new(local_channel: ChannelId, public_discovery: bool) -> Arc<Self> {
+        let (events_tx, _) = broadcast::channel(256);
+        Arc::new(Self {
+            local_channel,
+            public_broadcast: AtomicBool::new(public_discovery),
+            peers: RwLock::new(HashMap::new()),
+            remote_creations: RwLock::new(HashMap::new()),
+            gossip_sender: tokio::sync::RwLock::new(None),
+            events_tx,
+        })
+    }
+
+    pub(crate) fn is_public_broadcast_enabled(&self) -> bool {
+        self.public_broadcast.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_public_broadcast(&self, enabled: bool) {
+        self.public_broadcast.store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) async fn set_gossip_sender(&self, sender: GossipSender) {
+        *self.gossip_sender.write().await = Some(sender);
+    }
+
+    pub(crate) async fn gossip_sender(&self) -> Option<GossipSender> {
+        self.gossip_sender.read().await.clone()
+    }
+
+    pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<DiscoveryNotification> {
+        self.events_tx.subscribe()
+    }
+
+    /// Record or update a discovered peer (ignores self).
+    pub(crate) fn upsert_peer(
+        &self,
+        channel_id: ChannelId,
+        source: &str,
+        online: bool,
+        addr: Option<EndpointAddr>,
+    ) {
+        if channel_id == self.local_channel {
+            return;
+        }
+        let now = unix_now();
+        let updated = {
+            let mut guard = self.peers.write().expect("peers rwlock poisoned");
+            let entry = guard.entry(channel_id).or_insert_with(|| DiscoveredPeer {
+                channel_id,
+                handle: None,
+                display_name: None,
+                source: source.to_string(),
+                online,
+                last_seen_unix: now,
+                addr: addr.clone(),
+            });
+            entry.online = online;
+            entry.last_seen_unix = now;
+            if entry.source != "lan-mdns" || source == "lan-mdns" {
+                entry.source = source.to_string();
+            }
+            if addr.is_some() {
+                entry.addr = addr;
+            }
+            entry.clone()
+        };
+        let _ = self
+            .events_tx
+            .send(DiscoveryNotification::PeerUpdated(updated));
+    }
+
+    /// Mark a previously seen peer offline (e.g., on `NeighborDown` or mDNS expiry).
+    pub(crate) fn mark_peer_offline(&self, channel_id: &ChannelId) {
+        let maybe_updated = {
+            let mut guard = self.peers.write().expect("peers rwlock poisoned");
+            guard.get_mut(channel_id).map(|p| {
+                p.online = false;
+                p.clone()
+            })
+        };
+        if let Some(updated) = maybe_updated {
+            let _ = self
+                .events_tx
+                .send(DiscoveryNotification::PeerUpdated(updated));
+        }
+    }
+
+    /// Verify and ingest a remote `ChannelProfile`, enriching the peer directory entry.
+    pub(crate) fn ingest_profile(
+        &self,
+        env: SignedEnvelope<ChannelProfile>,
+        source: &str,
+    ) -> bool {
+        if env.author == self.local_channel || env.verify().is_err() {
+            return false;
+        }
+        let handle = format_handle(&env.payload.slug, &env.author).ok();
+        let display_name = Some(env.payload.display_name.clone());
+        let now = unix_now();
+        let updated = {
+            let mut guard = self.peers.write().expect("peers rwlock poisoned");
+            let entry = guard.entry(env.author).or_insert_with(|| DiscoveredPeer {
+                channel_id: env.author,
+                handle: handle.clone(),
+                display_name: display_name.clone(),
+                source: source.to_string(),
+                online: true,
+                last_seen_unix: now,
+                addr: None,
+            });
+            entry.handle = handle;
+            entry.display_name = display_name;
+            entry.online = true;
+            entry.last_seen_unix = now;
+            entry.clone()
+        };
+        let _ = self
+            .events_tx
+            .send(DiscoveryNotification::PeerUpdated(updated));
+        true
+    }
+
+    /// Verify and ingest a remote `CreationManifest` without downloading its media blobs yet.
+    ///
+    /// Returns `true` if the manifest was newly added or updated to a newer revision.
+    pub(crate) fn ingest_creation(
+        &self,
+        env: SignedEnvelope<CreationManifest>,
+        source: &str,
+    ) -> bool {
+        if env.author == self.local_channel || env.verify().is_err() {
+            return false;
+        }
+        self.upsert_peer(env.author, source, true, None);
+        let key = (env.author, env.payload.slug.clone());
+        let changed = {
+            let mut guard = self
+                .remote_creations
+                .write()
+                .expect("remote_creations rwlock poisoned");
+            match guard.get(&key) {
+                Some(existing) if existing.payload.updated_at >= env.payload.updated_at => false,
+                _ => {
+                    guard.insert(key, env.clone());
+                    true
+                }
+            }
+        };
+        if changed {
+            let _ = self
+                .events_tx
+                .send(DiscoveryNotification::CreationDiscovered(Box::new(env)));
+        }
+        changed
+    }
+
+    pub(crate) fn list_peers(&self) -> Vec<DiscoveredPeer> {
+        let mut list: Vec<DiscoveredPeer> = self
+            .peers
+            .read()
+            .expect("peers rwlock poisoned")
+            .values()
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            b.online
+                .cmp(&a.online)
+                .then_with(|| b.last_seen_unix.cmp(&a.last_seen_unix))
+        });
+        list
+    }
+
+    pub(crate) fn list_creations(&self) -> Vec<SignedEnvelope<CreationManifest>> {
+        let mut list: Vec<SignedEnvelope<CreationManifest>> = self
+            .remote_creations
+            .read()
+            .expect("remote_creations rwlock poisoned")
+            .values()
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.payload.published_at.cmp(&a.payload.published_at));
+        list
+    }
+
+    pub(crate) fn known_peer_addr(&self, channel: &ChannelId) -> Option<EndpointAddr> {
+        self.peers
+            .read()
+            .expect("peers rwlock poisoned")
+            .get(channel)
+            .and_then(|p| p.addr.clone())
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
