@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "LocalPeer Companion",
+  "version": "0.1.0",
+  "description": "Switch active YouTube links to native LocalPeer P2P swarms or automatically recover terminated channels via your local localpeerd node.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://www.youtube.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "LocalPeer Companion"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+name: Cross-OS Release & GitHub Pages Deploy
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-binaries:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries (localpeerd + localpeer-app)
+        run: cargo build --release -p localpeerd -p localpeer-app
+      - name: Stage release artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/release/localpeerd${{ matrix.ext }}" "dist/localpeerd-${{ matrix.target }}${{ matrix.ext }}"
+          cp "target/release/localpeer-app${{ matrix.ext }}" "dist/localpeer-app-${{ matrix.target }}${{ matrix.ext }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: localpeer-${{ matrix.target }}
+          path: dist/*
+
+  deploy-pages:
+    name: Deploy docs/index.html to GitHub Pages
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+      - id: deployment
+        uses: actions/deploy-pages@v4

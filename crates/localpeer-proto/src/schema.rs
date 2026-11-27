@@ -597,3 +597,35 @@ impl LifeboatVerificationTier {
         )
     }
 }
+
+/// Single platform binary entry inside a signed `ReleaseManifest` for dual-rail updates.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseArtifact {
+    /// Target triple (e.g., `"x86_64-pc-windows-msvc"`, `"aarch64-apple-darwin"`, `"x86_64-unknown-linux-gnu"`, `"aarch64-linux-android"`).
+    pub target_triple: String,
+    /// Filename (Obtainium-compatible for Android `.apk`, Tauri updater compatible for desktop).
+    pub filename: String,
+    /// Exact BLAKE3 hash shared by both GitHub Releases HTTP download and P2P `iroh-blobs` seeding.
+    pub blob_hash: BlobHash,
+    /// Exact artifact byte length.
+    pub byte_len: u64,
+    /// Optional GitHub Releases HTTPS mirror URL (peer `iroh-blobs` remains valid if GitHub is offline).
+    pub https_mirror_url: Option<String>,
+}
+
+/// Offline Ed25519-signed release manifest powering LocalPeer's dual-rail updater (`VISION_AND_PRD.md` §4.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManifest {
+    /// Semantic version string (e.g., `"0.1.0"`).
+    pub version: String,
+    /// Release notes in Markdown.
+    pub notes_md: String,
+    /// Unix publish timestamp (seconds).
+    pub published_at: u64,
+    /// Platform-specific binary artifacts verified by `blob_hash`.
+    pub artifacts: Vec<ReleaseArtifact>,
+}
+
+impl SignablePayload for ReleaseManifest {
+    const TYPE_TAG: &'static str = "release_manifest";
+}

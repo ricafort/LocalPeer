@@ -7,6 +7,7 @@
 //! abstraction so `localpeerd` and `localpeer-app` share one tested P2P engine.
 
 pub mod gateway;
+pub mod live;
 pub mod membership;
 pub mod node;
 pub mod pkarr_dht;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use gateway::HttpRangeGateway;
+pub use live::{ChunkedBlobLive, verify_release_artifact};
 pub use membership::{
     decrypt_member_blob, encrypt_member_blob, issue_membership_pass, unseal_membership_pass,
 };

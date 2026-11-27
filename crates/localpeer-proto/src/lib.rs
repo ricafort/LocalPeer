@@ -80,6 +80,6 @@ pub use schema::{
     AdvisoryLabel, CaptionTrack, ChannelProfile, ChannelRoutingMode, ChapterSegment, CommentEntry,
     CreationManifest, CreationRef, DisputeNotice, LicenseKind, LifeboatClaim,
     LifeboatVerificationTier, LiveSegmentAnnouncement, MediaKind, MediaRendition, MembershipPass,
-    PaymentMethod, ReactionEntry, SignedBoost, SponsorSlotManifest, SponsorTarget,
-    ThreadModerationList,
+    PaymentMethod, ReactionEntry, ReleaseArtifact, ReleaseManifest, SignedBoost,
+    SponsorSlotManifest, SponsorTarget, ThreadModerationList,
 };

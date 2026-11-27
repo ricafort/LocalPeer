@@ -403,4 +403,69 @@ impl AdvisoryLabeler for HeuristicAdvisoryLabeler {
     }
 }
 
-// TODO(M4): Add local `whisper.cpp` CaptionGenerator and optional on-device ONNX sub-4B labeler.
+// TODO(M4+): Add optional on-device ONNX Runtime sub-4B advisory labeler weights loader.
+
+/// 100% offline local `whisper-cli` (`whisper.cpp`) WebVTT caption generator.
+///
+/// Why a local CLI wrapper:
+/// Invokes the user's locally installed `whisper-cli` binary + GGML model file with zero
+/// outbound network traffic, keeping `localpeer-ai` strictly on-device (`SPEC.md` §8.4).
+#[derive(Clone, Debug)]
+pub struct WhisperCliCaptionGenerator {
+    whisper_bin: String,
+    model_path: std::path::PathBuf,
+}
+
+impl WhisperCliCaptionGenerator {
+    /// Configure a local `whisper-cli` runner pointing at a local GGML model file.
+    pub fn new(whisper_bin: impl Into<String>, model_path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            whisper_bin: whisper_bin.into(),
+            model_path: model_path.into(),
+        }
+    }
+}
+
+impl CaptionGenerator for WhisperCliCaptionGenerator {
+    async fn generate_vtt(
+        &self,
+        media_path: &Path,
+        language_hint: Option<&str>,
+    ) -> Result<String, AiError> {
+        if !self.model_path.exists() {
+            return Err(AiError::Inference(format!(
+                "local Whisper model not found at {}",
+                self.model_path.display()
+            )));
+        }
+
+        let mut cmd = tokio::process::Command::new(&self.whisper_bin);
+        cmd.arg("-m")
+            .arg(&self.model_path)
+            .arg("-f")
+            .arg(media_path)
+            .arg("--output-vtt")
+            .arg("--no-prints");
+        if let Some(lang) = language_hint {
+            cmd.arg("-l").arg(lang);
+        }
+
+        let output = cmd.output().await.map_err(|e| {
+            AiError::Inference(format!("failed to invoke local whisper-cli: {e}"))
+        })?;
+        if !output.status.success() {
+            return Err(AiError::Inference(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+
+        let expected_vtt = media_path.with_extension("vtt");
+        if expected_vtt.exists() {
+            tokio::fs::read_to_string(&expected_vtt)
+                .await
+                .map_err(|e| AiError::Inference(format!("read generated .vtt: {e}")))
+        } else {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+    }
+}

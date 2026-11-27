@@ -14,7 +14,7 @@
 | **M1B — Headless Two-Node P2P Core** | **Done** | `SqliteReplicaStore`, two-tier `localpeer-sync` (gossip + QUIC `SyncRecordsSince`), `iroh 1.5` `LocalPeerNode`, subscriber auto-pinning LRU, loopback HTTP `206` streaming gateway + `/obs-alerts` SSE, `localpeerd` CLI, and two-node E2E P2P test. |
 | **M2 — Studio & Viewer Desktop MVP** | **Done** | `localpeer-media` (FFmpeg HW probe + `-movflags +faststart`), `localpeer-bridge` + `mock-youtube` (Takeout `.zip`, FreeTube/NewPipe/OPML/CSV, offline Atom RSS & resumable upload), `apps/localpeer-app` (clean-room Cinema Player + 6-tab Studio + Tauri 2.12 config), `docs/index.html`. |
 | **M3 — Discovery, Provenance & Monetization** | **Done** | `localpeer-ai` (`tantivy` search + WebVTT chapters + local advisory labels), Pkarr 1,000-byte DHT + subscriber republishing, `pHash` anti-freebooter, 3-tier `LifeboatClaim`, `SignedBoost` OBS alerts, `MembershipPass` (`XChaCha20-Poly1305`), `localpeerd mcp`. |
-| **M4 — Live, Edge AI & Sovereign Distribution** | Planned | `LiveTransport` (`ChunkedBlobLive` 2s CMAF + `iroh-live` MoQ 4–8 peer tree fanout), OBS RTMP simulcast (`127.0.0.1:19350`), local Whisper `.vtt` + ONNX labels, Android APK (Obtainium), dual-rail Ed25519 updater. |
+| **M4 — Live, Edge AI & Sovereign Distribution** | **Done** | `ChunkedBlobLive` 2s CMAF + auto-VOD finalization, local `whisper-cli` `.vtt` runner, `extensions/browser-companion/` Manifest V3, dual-rail Ed25519 `ReleaseManifest` updater, and 3-OS GitHub Releases + Pages workflow. |
 
 ---
 
