@@ -326,6 +326,132 @@ impl MediaPipeline for FfmpegMediaPipeline {
     }
 }
 
+/// Configuration for local OBS Studio -> FFmpeg RTMP ingest & 2-second CMAF live segmentation.
+///
+/// Why local FFmpeg `-listen 1` RTMP ingest:
+/// Lets OBS Studio point at `rtmp://127.0.0.1:19350/live` with zero external servers or cloud
+/// transcoding, outputting 2-second fragmented CMAF/fMP4 segments ready for `ChunkedBlobLive`
+/// AND optionally forwarding the exact same bitstream to an external RTMP target (single-encode
+/// zero-overhead simulcast via FFmpeg's `tee` muxer).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LiveIngestConfig {
+    /// Loopback RTMP listen endpoint (e.g., `"rtmp://127.0.0.1:19350/live"`).
+    pub rtmp_base_url: String,
+    /// Per-session secret stream key entered in OBS Studio.
+    pub stream_key: String,
+    /// Local staging directory where `init.mp4` and `seg_%06d.m4s` CMAF chunks are written.
+    pub output_dir: PathBuf,
+    /// Target segment duration in seconds (default `2` per `SPEC.md`).
+    pub segment_secs: u8,
+    /// Optional creator-supplied external RTMP simulcast destination (e.g., local `mock-youtube`
+    /// RTMP sink or another RTMP server). Must start with `rtmp://` or `rtmps://`.
+    pub simulcast_rtmp_url: Option<String>,
+}
+
+/// Pure FFmpeg CLI argument builder for single-encode RTMP-to-CMAF live ingest (unit-testable offline).
+pub fn build_rtmp_ingest_args(cfg: &LiveIngestConfig) -> Vec<String> {
+    let base = cfg.rtmp_base_url.trim_end_matches('/');
+    let listen_url = format!("{base}/{}", cfg.stream_key.trim());
+    let seg_secs = cfg.segment_secs.clamp(1, 10).to_string();
+    let seg_pattern = cfg
+        .output_dir
+        .join("seg_%06d.m4s")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let playlist_path = cfg
+        .output_dir
+        .join("playlist.m3u8")
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "warning".to_string(),
+        "-listen".to_string(),
+        "1".to_string(),
+        "-i".to_string(),
+        listen_url,
+        "-c".to_string(),
+        "copy".to_string(),
+    ];
+
+    if let Some(ref ext) = cfg.simulcast_rtmp_url {
+        let trimmed = ext.trim();
+        if trimmed.starts_with("rtmp://") || trimmed.starts_with("rtmps://") {
+            // Single-encode `tee` muxer: splits OBS bitstream to local CMAF + external RTMP at 0% extra GPU cost.
+            let tee_spec = format!(
+                "[f=hls:hls_time={seg_secs}:hls_segment_type=fmp4:hls_fmp4_init_filename=init.mp4:hls_segment_filename={seg_pattern}]{playlist_path}|[f=flv:onfail=ignore]{trimmed}"
+            );
+            args.extend([
+                "-map".to_string(),
+                "0".to_string(),
+                "-f".to_string(),
+                "tee".to_string(),
+                tee_spec,
+            ]);
+            return args;
+        }
+    }
+
+    args.extend([
+        "-f".to_string(),
+        "hls".to_string(),
+        "-hls_time".to_string(),
+        seg_secs,
+        "-hls_list_size".to_string(),
+        "0".to_string(),
+        "-hls_segment_type".to_string(),
+        "fmp4".to_string(),
+        "-hls_fmp4_init_filename".to_string(),
+        "init.mp4".to_string(),
+        "-hls_segment_filename".to_string(),
+        seg_pattern,
+        playlist_path,
+    ]);
+    args
+}
+
+/// Running local FFmpeg RTMP listener child process handle.
+pub struct FfmpegLiveIngest {
+    child: tokio::process::Child,
+    output_dir: PathBuf,
+}
+
+impl FfmpegLiveIngest {
+    /// Spawn a local FFmpeg RTMP listener (`-listen 1`) writing 2s CMAF chunks into `cfg.output_dir`.
+    pub async fn spawn(ffmpeg_bin: &str, cfg: &LiveIngestConfig) -> Result<Self, MediaError> {
+        tokio::fs::create_dir_all(&cfg.output_dir).await?;
+        let args = build_rtmp_ingest_args(cfg);
+        let child = Command::new(ffmpeg_bin)
+            .args(&args)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    MediaError::FfmpegNotFound
+                } else {
+                    MediaError::Io(e)
+                }
+            })?;
+        Ok(Self {
+            child,
+            output_dir: cfg.output_dir.clone(),
+        })
+    }
+
+    /// Directory receiving `init.mp4` and `seg_000000.m4s`, `seg_000001.m4s`, ...
+    pub fn output_dir(&self) -> &Path {
+        &self.output_dir
+    }
+
+    /// Gracefully terminate the RTMP ingest listener process.
+    pub async fn stop(&mut self) {
+        let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
+    }
+}
+
 /// Pure-Rust 128-bit structural difference perceptual hasher (dHash over 129 sample windows).
 ///
 /// Why this algorithm for v0.1:

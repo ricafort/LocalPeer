@@ -7,7 +7,7 @@
 //! of metadata, never video blob bytes), verified before entering the in-memory discovery
 //! registry or the local `tantivy` search index.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,7 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iroh::EndpointAddr;
 use iroh_gossip::{GossipSender, TopicId};
 use localpeer_proto::{
-    BlobHash, ChannelId, ChannelProfile, CreationManifest, SignedEnvelope, format_handle,
+    BlobHash, ChannelId, ChannelProfile, CreationManifest, LiveSegmentAnnouncement, SignedEnvelope,
+    format_handle,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -45,6 +46,27 @@ pub enum DiscoveryGossipMessage {
     Profile(SignedEnvelope<ChannelProfile>),
     /// Creator's signed creation manifest (title, tags, description, BLAKE3 blob hash).
     Creation(SignedEnvelope<CreationManifest>),
+    /// Creator's signed 2-second live segment announcement for real-time P2P live viewers.
+    LiveSegment(SignedEnvelope<LiveSegmentAnnouncement>),
+}
+
+/// Live stream state tracked across local and P2P-discovered broadcasts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LiveStreamSnapshot {
+    /// Creator broadcasting this live stream.
+    pub creator: ChannelId,
+    /// Stable stream slug (also used for Live Chat comments & finalized VOD).
+    pub stream_slug: String,
+    /// Highest verified segment sequence number received so far.
+    pub latest_seq: u64,
+    /// Latest verified CMAF segment BLAKE3 hash.
+    pub latest_blob: BlobHash,
+    /// Number of verified segments received for this live stream.
+    pub segment_count: usize,
+    /// Whether the creator signaled `is_final: true`.
+    pub ended: bool,
+    /// Unix timestamp (seconds) of the most recent segment announcement.
+    pub updated_at: u64,
 }
 
 /// Summary of an online or recently seen LocalPeer node discovered on LAN or the internet.
@@ -88,6 +110,16 @@ pub enum DiscoveryNotification {
     CreationDiscovered(Box<SignedEnvelope<CreationManifest>>),
     /// A peer came online, updated its profile, or went offline.
     PeerUpdated(Box<DiscoveredPeer>),
+    /// A verified live stream segment announcement arrived over `iroh-gossip`.
+    LiveSegmentReceived(Box<SignedEnvelope<LiveSegmentAnnouncement>>),
+}
+
+struct TrackedLiveStream {
+    creator: ChannelId,
+    stream_slug: String,
+    segments: BTreeMap<u64, BlobHash>,
+    ended: bool,
+    updated_at: u64,
 }
 
 /// Thread-safe registry of P2P-discovered peers and remote creation metadata.
@@ -96,6 +128,7 @@ pub(crate) struct NetworkDiscoveryState {
     public_broadcast: AtomicBool,
     peers: RwLock<HashMap<ChannelId, DiscoveredPeer>>,
     remote_creations: RwLock<HashMap<(ChannelId, String), SignedEnvelope<CreationManifest>>>,
+    live_streams: RwLock<HashMap<(ChannelId, String), TrackedLiveStream>>,
     gossip_sender: tokio::sync::RwLock<Option<GossipSender>>,
     events_tx: broadcast::Sender<DiscoveryNotification>,
 }
@@ -108,6 +141,7 @@ impl NetworkDiscoveryState {
             public_broadcast: AtomicBool::new(public_discovery),
             peers: RwLock::new(HashMap::new()),
             remote_creations: RwLock::new(HashMap::new()),
+            live_streams: RwLock::new(HashMap::new()),
             gossip_sender: tokio::sync::RwLock::new(None),
             events_tx,
         })
@@ -288,6 +322,90 @@ impl NetworkDiscoveryState {
             .collect();
         list.sort_by(|a, b| b.payload.published_at.cmp(&a.payload.published_at));
         list
+    }
+
+    /// Verify and record a signed `LiveSegmentAnnouncement` (from local broadcast OR remote gossip).
+    pub(crate) fn ingest_live_segment(
+        &self,
+        env: SignedEnvelope<LiveSegmentAnnouncement>,
+        source: &str,
+    ) -> bool {
+        if env.verify().is_err() {
+            return false;
+        }
+        if env.author != self.local_channel {
+            self.upsert_peer(env.author, source, true, None);
+        }
+        let key = (env.author, env.payload.stream_slug.clone());
+        let now = unix_now();
+        {
+            let mut guard = self
+                .live_streams
+                .write()
+                .expect("live_streams rwlock poisoned");
+            let entry = guard.entry(key).or_insert_with(|| TrackedLiveStream {
+                creator: env.author,
+                stream_slug: env.payload.stream_slug.clone(),
+                segments: BTreeMap::new(),
+                ended: false,
+                updated_at: now,
+            });
+            entry
+                .segments
+                .insert(env.payload.segment_seq, env.payload.segment_blob);
+            if env.payload.is_final {
+                entry.ended = true;
+            }
+            entry.updated_at = now;
+        }
+        let _ = self
+            .events_tx
+            .send(DiscoveryNotification::LiveSegmentReceived(Box::new(env)));
+        true
+    }
+
+    /// List currently tracked live streams (active first, then recently ended).
+    pub(crate) fn list_live_streams(&self) -> Vec<LiveStreamSnapshot> {
+        let guard = self
+            .live_streams
+            .read()
+            .expect("live_streams rwlock poisoned");
+        let mut out: Vec<LiveStreamSnapshot> = guard
+            .values()
+            .filter_map(|s| {
+                let (&latest_seq, &latest_blob) = s.segments.iter().next_back()?;
+                Some(LiveStreamSnapshot {
+                    creator: s.creator,
+                    stream_slug: s.stream_slug.clone(),
+                    latest_seq,
+                    latest_blob,
+                    segment_count: s.segments.len(),
+                    ended: s.ended,
+                    updated_at: s.updated_at,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.ended
+                .cmp(&b.ended)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        out
+    }
+
+    /// Return the ordered `(segment_seq, BlobHash)` list and `ended` flag for a tracked live stream.
+    pub(crate) fn live_stream_segments(
+        &self,
+        creator: &ChannelId,
+        stream_slug: &str,
+    ) -> Option<(Vec<(u64, BlobHash)>, bool)> {
+        let guard = self
+            .live_streams
+            .read()
+            .expect("live_streams rwlock poisoned");
+        guard
+            .get(&(*creator, stream_slug.to_string()))
+            .map(|s| (s.segments.iter().map(|(&k, &v)| (k, v)).collect(), s.ended))
     }
 
     pub(crate) fn known_peer_addr(&self, channel: &ChannelId) -> Option<EndpointAddr> {

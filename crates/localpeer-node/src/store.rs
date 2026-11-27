@@ -688,6 +688,47 @@ impl SqliteReplicaStore {
         Ok(evicted)
     }
 
+    /// Return verified creator-countersigned `SignedBoost` SuperChats for a creation or live stream,
+    /// ordered newest-first.
+    pub fn list_boosts(
+        &self,
+        creation_author: &ChannelId,
+        creation_slug: &str,
+        limit: usize,
+    ) -> Result<Vec<SignedBoost>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT boost_cbor FROM signed_boosts
+                 WHERE creation_author = ?1 AND creation_slug = ?2
+                 ORDER BY verified_at DESC
+                 LIMIT ?3",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare list_boosts: {e}")))?;
+
+        let rows = stmt
+            .query_map(
+                params![
+                    creation_author.as_bytes().as_slice(),
+                    creation_slug,
+                    limit.clamp(1, 200) as i64
+                ],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .map_err(|e| NodeError::Storage(format!("query list_boosts: {e}")))?;
+
+        let mut out = Vec::new();
+        for raw in rows {
+            let bytes = raw.map_err(|e| NodeError::Storage(format!("read boost row: {e}")))?;
+            if let Ok(boost) = ciborium::from_reader::<SignedBoost, _>(bytes.as_slice())
+                && boost.verify_countersig().is_ok()
+            {
+                out.push(boost);
+            }
+        }
+        Ok(out)
+    }
+
     /// Validate and ingest any `SyncRecord` (shared by gossip, `LOCALPEER_SYNC_ALPN`, and local ops).
     pub async fn ingest_sync_record(
         &self,

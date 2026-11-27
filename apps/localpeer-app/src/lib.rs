@@ -30,7 +30,9 @@ use localpeer_bridge::{
     ImportedSubscription, SubscriptionImporter, TakeoutImporter, UniversalSubscriptionImporter,
     ZipTakeoutImporter,
 };
-use localpeer_media::{EncodeProfile, FfmpegMediaPipeline, MediaPipeline};
+use localpeer_media::{
+    EncodeProfile, FfmpegLiveIngest, FfmpegMediaPipeline, LiveIngestConfig, MediaPipeline,
+};
 use localpeer_node::{DiscoveryNotification, NodeError, ReplicaStore, node::parse_peer_target};
 use localpeer_proto::{
     BlobHash, ChannelId, ChapterSegment, CreationManifest, MediaKind, PaymentMethod,
@@ -103,11 +105,17 @@ impl Default for AppShellConfig {
     }
 }
 
+struct RunningRtmpIngest {
+    ingest: FfmpegLiveIngest,
+    watcher: tokio::task::JoinHandle<()>,
+}
+
 struct UiState {
     daemon: LocalDaemon,
     search: Arc<TantivySearchIndex>,
     top_encoder: Option<String>,
     imported_subs: RwLock<Vec<ImportedSubscription>>,
+    rtmp_ingest: tokio::sync::Mutex<Option<RunningRtmpIngest>>,
 }
 
 /// Strict same-origin CSRF guard + security headers applied to every response.
@@ -247,7 +255,8 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
                         .index_creation(env.author, &env.payload, None)
                         .await;
                 }
-                Ok(DiscoveryNotification::PeerUpdated(_)) => {}
+                Ok(DiscoveryNotification::PeerUpdated(_))
+                | Ok(DiscoveryNotification::LiveSegmentReceived(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
@@ -259,12 +268,14 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         search,
         top_encoder,
         imported_subs: RwLock::new(Vec::new()),
+        rtmp_ingest: tokio::sync::Mutex::new(None),
     });
 
     let upload_routes = Router::new()
         .route("/api/upload-file", post(api_upload_file))
         .route("/api/upload-thumbnail", post(api_upload_thumbnail))
         .route("/api/upload-caption", post(api_upload_caption))
+        .route("/api/live/ingest-segment", post(api_live_ingest_segment))
         .layer(DefaultBodyLimit::disable());
 
     Router::new()
@@ -272,6 +283,12 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .route("/api/health", get(api_health))
         .route("/api/resolve-watch", get(api_resolve_watch))
         .route("/api/resolve-youtube", get(api_resolve_youtube))
+        .route("/api/live/streams", get(api_live_streams))
+        .route("/api/live/start", post(api_live_start))
+        .route("/api/live/end", post(api_live_end))
+        .route("/api/live/segments/{creator}/{slug}", get(api_live_segments))
+        .route("/api/live/segment/{creator}/{blob}", get(api_live_segment_bytes))
+        .route("/api/live/boost", post(api_live_boost))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -2717,6 +2734,459 @@ async fn api_sponsor(
     };
     match state.daemon.set_sponsor_slot(manifest).await {
         Ok(_) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Lists active local + P2P-discovered live streams along with OBS RTMP/Overlay URLs.
+async fn api_live_streams(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let active_session = state.daemon.node().active_live_session().await;
+    let rtmp_running = state.rtmp_ingest.lock().await.is_some();
+    let gw_base = state.daemon.node().http_gateway_base_url();
+    let self_ch = state.daemon.node().channel_id();
+    let meta_map = build_visual_meta_map(&state).await;
+
+    let mut streams: Vec<_> = state
+        .daemon
+        .node()
+        .live_streams()
+        .into_iter()
+        .map(|s| {
+            let creator_hex = s.creator.to_hex();
+            let handle = meta_map
+                .get(&s.creator)
+                .map(|m| m.handle.clone())
+                .unwrap_or_else(|| format!("{}…", &creator_hex[..12]));
+            let title = if active_session
+                .as_ref()
+                .is_some_and(|a| a.slug == s.stream_slug && s.creator == self_ch)
+            {
+                active_session
+                    .as_ref()
+                    .map(|a| a.title.clone())
+                    .unwrap_or_else(|| s.stream_slug.clone())
+            } else {
+                s.stream_slug.replace('-', " ")
+            };
+            serde_json::json!({
+                "creator": creator_hex,
+                "creator_handle": handle,
+                "stream_slug": s.stream_slug,
+                "title": title,
+                "latest_seq": s.latest_seq,
+                "latest_blob": s.latest_blob.to_hex(),
+                "segment_count": s.segment_count,
+                "ended": s.ended,
+                "updated_at": s.updated_at,
+                "is_local": s.creator == self_ch,
+            })
+        })
+        .collect();
+
+    // Include a freshly started local session even before segment 0 arrives so Studio & Viewer see it.
+    if let Some(ref sess) = active_session
+        && !streams
+            .iter()
+            .any(|v| v["stream_slug"].as_str() == Some(sess.slug.as_str()))
+    {
+        let self_hex = self_ch.to_hex();
+        let handle = meta_map
+            .get(&self_ch)
+            .map(|m| m.handle.clone())
+            .unwrap_or_else(|| "@creator".to_string());
+        streams.insert(
+            0,
+            serde_json::json!({
+                "creator": self_hex,
+                "creator_handle": handle,
+                "stream_slug": sess.slug,
+                "title": sess.title,
+                "latest_seq": 0,
+                "latest_blob": "",
+                "segment_count": sess.segment_count,
+                "ended": false,
+                "updated_at": sess.started_at,
+                "is_local": true,
+            }),
+        );
+    }
+
+    Json(serde_json::json!({
+        "active_session": active_session,
+        "rtmp_running": rtmp_running,
+        "obs_overlay_url": format!("{gw_base}/obs-overlay"),
+        "obs_alerts_url": format!("{gw_base}/obs-alerts"),
+        "streams": streams,
+    }))
+}
+
+#[derive(Deserialize)]
+struct LiveStartBody {
+    title: String,
+    #[serde(default)]
+    description_md: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    simulcast_rtmp_url: Option<String>,
+    #[serde(default)]
+    start_rtmp_listener: bool,
+}
+
+async fn stop_running_rtmp(state: &UiState) {
+    let mut guard = state.rtmp_ingest.lock().await;
+    if let Some(mut running) = guard.take() {
+        running.watcher.abort();
+        running.ingest.stop().await;
+    }
+}
+
+/// Start a new P2P live stream session and optionally spawn local FFmpeg RTMP ingest (`127.0.0.1:19350`).
+async fn api_live_start(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<LiveStartBody>,
+) -> impl IntoResponse {
+    let title = body.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
+        return (StatusCode::BAD_REQUEST, "stream title must be 1..200 characters").into_response();
+    }
+    let clean_tags = sanitize_tags(body.tags);
+    let simulcast = body
+        .simulcast_rtmp_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| u.starts_with("rtmp://") || u.starts_with("rtmps://"))
+        .map(str::to_string);
+
+    stop_running_rtmp(&state).await;
+
+    let session = match state
+        .daemon
+        .node()
+        .start_live_stream(title, body.description_md, clean_tags, simulcast.clone())
+        .await
+    {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+
+    let mut rtmp_started = false;
+    let mut rtmp_note = "Ready for OBS RTMP or Browser Go-Live.".to_string();
+
+    if body.start_rtmp_listener {
+        let seg_dir = state
+            .daemon
+            .node()
+            .data_dir()
+            .join("live-ingest")
+            .join(&session.slug);
+        let cfg = LiveIngestConfig {
+            rtmp_base_url: session.rtmp_server_url.clone(),
+            stream_key: session.stream_key.clone(),
+            output_dir: seg_dir.clone(),
+            segment_secs: 2,
+            simulcast_rtmp_url: simulcast,
+        };
+        match FfmpegLiveIngest::spawn("ffmpeg", &cfg).await {
+            Ok(ingest) => {
+                // Background watcher reads newly completed 2s CMAF segments from `seg_dir` and
+                // publishes each one to `ChunkedBlobLive` + `iroh-gossip` automatically.
+                let st_watch = state.clone();
+                let slug_watch = session.slug.clone();
+                let watcher = tokio::spawn(async move {
+                    let mut published_files: HashSet<String> = HashSet::new();
+                    let mut next_seq: u64 = 0;
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        let Ok(mut rd) = tokio::fs::read_dir(&seg_dir).await else {
+                            continue;
+                        };
+                        let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+                        while let Ok(Some(entry)) = rd.next_entry().await {
+                            let p = entry.path();
+                            if let Some(name) = p.file_name().and_then(|n| n.to_str())
+                                && (name == "init.mp4" || name.ends_with(".m4s"))
+                                && !published_files.contains(name)
+                            {
+                                candidates.push((name.to_string(), p));
+                            }
+                        }
+                        // Ensure `init.mp4` publishes before `seg_000000.m4s`, etc.
+                        candidates.sort_by(|a, b| {
+                            let a_init = a.0 == "init.mp4";
+                            let b_init = b.0 == "init.mp4";
+                            b_init.cmp(&a_init).then_with(|| a.0.cmp(&b.0))
+                        });
+                        for (name, path) in candidates {
+                            if let Ok(bytes) = tokio::fs::read(&path).await
+                                && !bytes.is_empty()
+                            {
+                                let _ = st_watch
+                                    .daemon
+                                    .node()
+                                    .publish_live_segment(&slug_watch, next_seq, bytes, 2000, false)
+                                    .await;
+                                next_seq += 1;
+                                published_files.insert(name);
+                            }
+                        }
+                    }
+                });
+                *state.rtmp_ingest.lock().await = Some(RunningRtmpIngest { ingest, watcher });
+                rtmp_started = true;
+                rtmp_note = format!(
+                    "OBS RTMP listener active on {}/{}",
+                    session.rtmp_server_url, session.stream_key
+                );
+            }
+            Err(e) => {
+                rtmp_note = format!(
+                    "FFmpeg RTMP listener unavailable ({e}); Browser Go-Live is still ready!"
+                );
+            }
+        }
+    }
+
+    let gw_base = state.daemon.node().http_gateway_base_url();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "session": session,
+            "rtmp_started": rtmp_started,
+            "rtmp_note": rtmp_note,
+            "obs_overlay_url": format!("{gw_base}/obs-overlay"),
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct LiveIngestQuery {
+    slug: String,
+    #[serde(default)]
+    seq: u64,
+    #[serde(default = "default_seg_ms")]
+    duration_ms: u32,
+}
+
+fn default_seg_ms() -> u32 {
+    2000
+}
+
+/// Ingest a live media segment directly (used by Browser `MediaRecorder` Go-Live and offline tests).
+async fn api_live_ingest_segment(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<LiveIngestQuery>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    if body.is_empty() || body.len() > 16 * 1024 * 1024 {
+        return (StatusCode::BAD_REQUEST, "segment must be 1 byte .. 16 MiB").into_response();
+    }
+    match state
+        .daemon
+        .node()
+        .publish_live_segment(q.slug.trim(), q.seq, body.to_vec(), q.duration_ms, false)
+        .await
+    {
+        Ok(env) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "stream_slug": env.payload.stream_slug,
+                "segment_seq": env.payload.segment_seq,
+                "segment_blob": env.payload.segment_blob.to_hex(),
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LiveEndBody {
+    #[serde(default)]
+    slug: String,
+}
+
+/// Stop active RTMP ingest and finalize the live stream into a permanent BLAKE3 VOD replay.
+async fn api_live_end(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<LiveEndBody>,
+) -> impl IntoResponse {
+    stop_running_rtmp(&state).await;
+    match state.daemon.node().end_live_stream(body.slug.trim()).await {
+        Ok(Some(env)) => {
+            let _ = state
+                .search
+                .index_creation(env.author, &env.payload, None)
+                .await;
+            let blob = env
+                .payload
+                .renditions
+                .first()
+                .map(|r| r.blob.to_hex())
+                .unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ended": true,
+                    "vod_slug": env.payload.slug,
+                    "vod_blob": blob,
+                    "vod_title": env.payload.title,
+                })),
+            )
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ended": true,
+                "vod_slug": null,
+                "vod_blob": null,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Returns ordered live segments and verified creator-countersigned SuperChat boosts for a stream.
+async fn api_live_segments(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, slug)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(creator_hex.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    let (segments, ended) = state
+        .daemon
+        .node()
+        .live_stream_segments(&creator, &slug)
+        .unwrap_or_else(|| (vec![], false));
+
+    let seg_dtos: Vec<_> = segments
+        .into_iter()
+        .map(|(seq, blob)| {
+            let hex = blob.to_hex();
+            serde_json::json!({
+                "seq": seq,
+                "blob": hex,
+                "url": format!("/api/live/segment/{creator_hex}/{hex}"),
+            })
+        })
+        .collect();
+
+    let boosts: Vec<_> = state
+        .daemon
+        .node()
+        .store()
+        .list_boosts(&creator, &slug, 50)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| {
+            serde_json::json!({
+                "sender": b.sender.to_hex(),
+                "message": b.message,
+                "display_amount": b.display_amount,
+                "payment_rail": b.payment_rail,
+                "verified_at": b.verified_at,
+            })
+        })
+        .collect();
+
+    Json(serde_json::json!({
+        "creator": creator_hex,
+        "slug": slug,
+        "ended": ended,
+        "segments": seg_dtos,
+        "boosts": boosts,
+    }))
+    .into_response()
+}
+
+/// Serves a single verified 2-second live segment (fetching it on demand over QUIC if remote).
+async fn api_live_segment_bytes(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, blob_hex)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(creator_hex.trim()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(blob_hex.trim()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match state
+        .daemon
+        .node()
+        .read_blob_bytes(creator, blob, 16 * 1024 * 1024)
+        .await
+    {
+        Ok(bytes) => {
+            let content_type = if bytes.starts_with(b"\x1A\x45\xDF\xA3") {
+                "video/webm"
+            } else {
+                "video/mp4"
+            };
+            let mut resp = Response::new(Body::from(bytes));
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(content_type),
+            );
+            resp
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LiveBoostBody {
+    slug: String,
+    message: String,
+    display_amount: String,
+    #[serde(default = "default_payment_rail")]
+    payment_rail: String,
+}
+
+fn default_payment_rail() -> String {
+    "bolt12".to_string()
+}
+
+/// Creator-verified SuperChat boost endpoint — countersigns `SignedBoost` with the creator's key,
+/// stores it in SQLite, and fires the live `/obs-alerts` SSE + `/obs-overlay` OBS Browser Source.
+async fn api_live_boost(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<LiveBoostBody>,
+) -> impl IntoResponse {
+    let slug = body.slug.trim();
+    let msg = body.message.trim();
+    let amount = body.display_amount.trim();
+    if slug.is_empty() || msg.is_empty() || msg.len() > 500 || amount.is_empty() || amount.len() > 40
+    {
+        return (StatusCode::BAD_REQUEST, "invalid SuperChat slug, amount, or message")
+            .into_response();
+    }
+    let sender = state.daemon.node().channel_id();
+    match state
+        .daemon
+        .node()
+        .issue_superchat_boost(
+            slug.to_string(),
+            sender,
+            msg.to_string(),
+            amount.to_string(),
+            body.payment_rail.trim().chars().take(24).collect(),
+        )
+        .await
+    {
+        Ok(boost) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "receipt_hash": boost.receipt_hash.to_hex(),
+                "display_amount": boost.display_amount,
+                "payment_rail": boost.payment_rail,
+                "verified_at": boost.verified_at,
+            })),
+        )
+            .into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }

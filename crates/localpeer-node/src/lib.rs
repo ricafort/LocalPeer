@@ -33,14 +33,14 @@ pub use dht_directory::{
 };
 pub use discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
-    global_directory_topic_id, tag_topic_id,
+    LiveStreamSnapshot, global_directory_topic_id, tag_topic_id,
 };
 pub use gateway::HttpRangeGateway;
 pub use live::{ChunkedBlobLive, verify_release_artifact};
 pub use membership::{
     decrypt_member_blob, encrypt_member_blob, issue_membership_pass, unseal_membership_pass,
 };
-pub use node::{LocalPeerNode, SubscribeSyncSummary};
+pub use node::{ActiveLiveSession, LocalPeerNode, SubscribeSyncSummary};
 pub use pkarr_dht::{
     MAX_PKARR_BEP44_BYTES, PkarrChannelPointer, build_signed_pkarr_packet,
     validate_for_subscriber_republish, verify_and_parse_pkarr_packet,

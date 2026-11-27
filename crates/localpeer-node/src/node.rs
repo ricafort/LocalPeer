@@ -22,22 +22,42 @@ use iroh_mainline_address_lookup::DhtAddressLookup;
 use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddressLookup};
 use localpeer_proto::{
     BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment, CommentEntry,
-    CreationManifest, LicenseKind, MediaKind, MediaRendition, PaymentMethod, ReactionEntry,
-    SignedBoost, SignedEnvelope, SigningIdentity, SponsorSlotManifest, ThreadModerationList,
-    canonical_cbor_bytes, compute_pow, format_handle, normalize_slug,
+    CreationManifest, LicenseKind, LiveSegmentAnnouncement, MediaKind, MediaRendition,
+    PaymentMethod, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity,
+    SponsorSlotManifest, ThreadModerationList, canonical_cbor_bytes, compute_pow, format_handle,
+    normalize_slug,
 };
-use tokio::sync::broadcast;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, info, warn};
 
 use crate::dht_directory::{DhtDirectory, extract_search_keywords};
 use crate::discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
-    MAX_DISCOVERY_GOSSIP_BYTES, NetworkDiscoveryState, global_directory_topic_id,
+    LiveStreamSnapshot, MAX_DISCOVERY_GOSSIP_BYTES, NetworkDiscoveryState,
+    global_directory_topic_id,
 };
 use crate::gateway::{HttpRangeGateway, RemoteBlobHint};
+use crate::live::ChunkedBlobLive;
 use crate::store::SqliteReplicaStore;
 use crate::sync::{LocalPeerSyncHandler, SyncRecord, fetch_records_since, push_records};
-use crate::{LOCALPEER_SYNC_ALPN, NodeConfig, NodeError, RelaySetting, ReplicaStore};
+use crate::{
+    LOCALPEER_SYNC_ALPN, LiveTransport, NodeConfig, NodeError, RelaySetting, ReplicaStore,
+};
+
+/// Active local broadcast session metadata exposed to Studio & OBS RTMP ingest.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActiveLiveSession {
+    pub slug: String,
+    pub title: String,
+    pub description_md: String,
+    pub tags: Vec<String>,
+    pub rtmp_server_url: String,
+    pub stream_key: String,
+    pub simulcast_rtmp_url: Option<String>,
+    pub started_at: u64,
+    pub segment_count: u64,
+}
 
 /// Result returned when subscribing to a creator and catching up over QUIC.
 #[derive(Clone, Debug)]
@@ -58,6 +78,8 @@ pub struct LocalPeerNode {
     endpoint: Endpoint,
     router: Router,
     blobs: FsStore,
+    live: ChunkedBlobLive,
+    active_live: Arc<RwLock<Option<ActiveLiveSession>>>,
     gossip: Gossip,
     store: SqliteReplicaStore,
     gateway: HttpRangeGateway,
@@ -224,6 +246,9 @@ impl LocalPeerNode {
                                     }
                                     DiscoveryGossipMessage::Creation(env) => {
                                         disc.ingest_creation(env, "gossip");
+                                    }
+                                    DiscoveryGossipMessage::LiveSegment(env) => {
+                                        disc.ingest_live_segment(env, "gossip");
                                     }
                                 }
                             }
@@ -393,12 +418,17 @@ impl LocalPeerNode {
             "LocalPeerNode started"
         );
 
+        let live = ChunkedBlobLive::new(blobs.clone());
+        let active_live = Arc::new(RwLock::new(None));
+
         Ok(Self {
             identity,
             config,
             endpoint,
             router,
             blobs,
+            live,
+            active_live,
             gossip,
             store,
             gateway,
@@ -484,6 +514,229 @@ impl LocalPeerNode {
     /// List all Ed25519-verified remote creation manifests discovered across the P2P network.
     pub fn discovered_creations(&self) -> Vec<SignedEnvelope<CreationManifest>> {
         self.discovery.list_creations()
+    }
+
+    /// List currently tracked local and P2P-discovered live streams.
+    pub fn live_streams(&self) -> Vec<LiveStreamSnapshot> {
+        self.discovery.list_live_streams()
+    }
+
+    /// Return ordered `(segment_seq, BlobHash)` pairs and `ended` flag for a tracked live stream.
+    pub fn live_stream_segments(
+        &self,
+        creator: &ChannelId,
+        stream_slug: &str,
+    ) -> Option<(Vec<(u64, BlobHash)>, bool)> {
+        self.discovery.live_stream_segments(creator, stream_slug)
+    }
+
+    /// Return this node's currently active local broadcast session, if any.
+    pub async fn active_live_session(&self) -> Option<ActiveLiveSession> {
+        self.active_live.read().await.clone()
+    }
+
+    /// Start a new local live stream session, returning OBS RTMP server + fresh secret stream key.
+    pub async fn start_live_stream(
+        &self,
+        title: String,
+        description_md: String,
+        tags: Vec<String>,
+        simulcast_rtmp_url: Option<String>,
+    ) -> Result<ActiveLiveSession, NodeError> {
+        let now = unix_now();
+        let rand_bytes = crate::iroh_secret_key_random();
+        let mut key_hex = String::with_capacity(16);
+        for b in &rand_bytes[..8] {
+            use std::fmt::Write;
+            let _ = write!(&mut key_hex, "{b:02x}");
+        }
+        let slug = derive_slug_from_title(&format!("live-{title}"), &BlobHash::from_bytes(rand_bytes));
+        let session = ActiveLiveSession {
+            slug,
+            title,
+            description_md,
+            tags,
+            rtmp_server_url: "rtmp://127.0.0.1:19350/live".to_string(),
+            stream_key: format!("lp_live_{key_hex}"),
+            simulcast_rtmp_url,
+            started_at: now,
+            segment_count: 0,
+        };
+        *self.active_live.write().await = Some(session.clone());
+        Ok(session)
+    }
+
+    /// Sign and publish a 2-second CMAF/WebM live segment into `iroh-blobs` and broadcast its
+    /// `LiveSegmentAnnouncement` over `iroh-gossip` so connected viewers stream live immediately.
+    pub async fn publish_live_segment(
+        &self,
+        stream_slug: &str,
+        segment_seq: u64,
+        segment_bytes: Vec<u8>,
+        duration_ms: u32,
+        is_final: bool,
+    ) -> Result<SignedEnvelope<LiveSegmentAnnouncement>, NodeError> {
+        let blob_hash = BlobHash::of_bytes(&segment_bytes);
+        let ann = LiveSegmentAnnouncement {
+            stream_slug: stream_slug.to_string(),
+            segment_seq,
+            segment_blob: blob_hash,
+            duration_ms,
+            is_final,
+        };
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), ann)?;
+        self.live.publish_segment(env.clone(), segment_bytes).await?;
+        self.discovery.ingest_live_segment(env.clone(), "local");
+
+        if let Some(ref mut sess) = *self.active_live.write().await
+            && sess.slug == stream_slug
+        {
+            sess.segment_count = sess.segment_count.saturating_add(1);
+        }
+
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::LiveSegment(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
+    /// End the active live stream, concatenate all segments into a permanent BLAKE3 VOD replay
+    /// blob via `ChunkedBlobLive::end_stream`, and publish it as a signed `CreationManifest`.
+    pub async fn end_live_stream(
+        &self,
+        stream_slug: &str,
+    ) -> Result<Option<SignedEnvelope<CreationManifest>>, NodeError> {
+        let session = {
+            let mut guard = self.active_live.write().await;
+            let matched = guard
+                .as_ref()
+                .is_some_and(|s| s.slug == stream_slug || stream_slug.is_empty());
+            if matched { guard.take() } else { None }
+        };
+        let effective_slug = session
+            .as_ref()
+            .map(|s| s.slug.clone())
+            .unwrap_or_else(|| stream_slug.to_string());
+
+        let vod_blob = match self.live.end_stream(&effective_slug).await {
+            Ok(hash) => hash,
+            Err(NodeError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*vod_blob.as_bytes());
+        let byte_len = match self.blobs.blobs().status(iroh_hash).await {
+            Ok(iroh_blobs::api::blobs::BlobStatus::Complete { size }) => size,
+            _ => 0,
+        };
+
+        // Notify live viewers that this stream has ended and transitioned to permanent VOD.
+        let final_seq = session.as_ref().map(|s| s.segment_count).unwrap_or(0);
+        let final_ann = SignedEnvelope::sign(
+            &self.identity,
+            unix_now(),
+            LiveSegmentAnnouncement {
+                stream_slug: effective_slug.clone(),
+                segment_seq: final_seq.saturating_add(1),
+                segment_blob: vod_blob,
+                duration_ms: 0,
+                is_final: true,
+            },
+        )?;
+        self.discovery
+            .ingest_live_segment(final_ann.clone(), "local");
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::LiveSegment(final_ann))
+                .await;
+        }
+
+        let now = unix_now();
+        let (title, description_md, tags) = match session {
+            Some(s) => (
+                format!("{} (Live Replay)", s.title),
+                s.description_md,
+                s.tags,
+            ),
+            None => (
+                format!("Live Replay: {effective_slug}"),
+                "Auto-archived live broadcast replay.".to_string(),
+                vec!["live-replay".to_string()],
+            ),
+        };
+
+        let manifest = CreationManifest {
+            slug: effective_slug,
+            kind: MediaKind::Video,
+            title,
+            description_md,
+            published_at: now,
+            updated_at: now,
+            duration_ms: None,
+            renditions: vec![MediaRendition {
+                label: "live-replay".to_string(),
+                mime_type: "video/mp4".to_string(),
+                blob: vod_blob,
+                byte_len,
+                width: None,
+                height: None,
+                bitrate_bps: None,
+                sha256_mirror: None,
+            }],
+            thumbnail_blob: None,
+            captions: vec![],
+            chapters: vec![],
+            tags,
+            license: LicenseKind::AllRightsReserved,
+            provenance_phash: None,
+            remixed_from: vec![],
+            member_tier_key_id: None,
+            youtube_mirror_video_id: None,
+        };
+
+        let env = SignedEnvelope::sign(&self.identity, now, manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+        }
+        Ok(Some(env))
+    }
+
+    /// Issue a creator-countersigned `SignedBoost` SuperChat receipt, persist it in SQLite,
+    /// and broadcast it live to `/obs-alerts` SSE and `/obs-overlay` OBS Browser Sources.
+    pub async fn issue_superchat_boost(
+        &self,
+        creation_slug: String,
+        sender: ChannelId,
+        message: String,
+        display_amount: String,
+        payment_rail: String,
+    ) -> Result<SignedBoost, NodeError> {
+        let now = unix_now();
+        let rand_nonce = crate::iroh_secret_key_random();
+        let mut receipt_input = Vec::new();
+        receipt_input.extend_from_slice(&rand_nonce);
+        receipt_input.extend_from_slice(creation_slug.as_bytes());
+        receipt_input.extend_from_slice(display_amount.as_bytes());
+        let receipt_hash = BlobHash::of_bytes(&receipt_input);
+
+        let boost = SignedBoost::issue(
+            &self.identity,
+            creation_slug,
+            sender,
+            message,
+            display_amount,
+            payment_rail,
+            receipt_hash,
+            now,
+        )?;
+        self.store.put_signed_boost(boost.clone()).await?;
+        let _ = self.boost_tx.send(boost.clone());
+        Ok(boost)
     }
 
     /// Underlying `iroh-gossip` handle for topic subscriptions.

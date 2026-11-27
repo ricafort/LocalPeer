@@ -233,5 +233,100 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     assert_eq!(resolved["slug"].as_str(), Some(slug));
     assert_eq!(resolved["blob"].as_str(), Some(blob));
 
+    // 8. End-to-end Live Streaming Studio API (start -> ingest 2s segments -> SuperChat boost ->
+    //    OBS transparent overlay -> end stream & auto-publish permanent BLAKE3 VOD replay).
+    let live_start: serde_json::Value = client
+        .post(format!("{base}/api/live/start"))
+        .json(&serde_json::json!({
+            "title": "Zero-Server Live Test",
+            "description_md": "Testing live P2P streaming",
+            "tags": ["live", "local-ai"],
+            "start_rtmp_listener": false
+        }))
+        .send()
+        .await
+        .expect("live start")
+        .json()
+        .await
+        .expect("live start json");
+    let live_slug = live_start["session"]["slug"].as_str().expect("live slug");
+    let overlay_url = live_start["obs_overlay_url"]
+        .as_str()
+        .expect("obs_overlay_url");
+    assert!(overlay_url.ends_with("/obs-overlay"));
+
+    // Verify transparent OBS Browser Source overlay serves cleanly from the local HTTP gateway.
+    let overlay_html = client
+        .get(overlay_url)
+        .send()
+        .await
+        .expect("fetch obs overlay")
+        .text()
+        .await
+        .expect("overlay text");
+    assert!(overlay_html.contains("EventSource('/obs-alerts')"));
+
+    // Ingest two 2-second segments directly into ChunkedBlobLive.
+    let seg0 = b"LOCALPEER-LIVE-INIT-SEG0|";
+    let seg1 = b"LOCALPEER-LIVE-MEDIA-SEG1";
+    for (seq, bytes) in [(0u64, seg0.as_slice()), (1u64, seg1.as_slice())] {
+        let r = client
+            .post(format!(
+                "{base}/api/live/ingest-segment?slug={live_slug}&seq={seq}&duration_ms=2000"
+            ))
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .expect("ingest seg");
+        assert_eq!(r.status(), reqwest::StatusCode::OK);
+    }
+
+    // Issue a creator-countersigned SuperChat boost & verify it appears in `/api/live/segments`.
+    let boost_res = client
+        .post(format!("{base}/api/live/boost"))
+        .json(&serde_json::json!({
+            "slug": live_slug,
+            "display_amount": "5,000 sats",
+            "payment_rail": "bolt12",
+            "message": "First P2P SuperChat!"
+        }))
+        .send()
+        .await
+        .expect("send boost");
+    assert_eq!(boost_res.status(), reqwest::StatusCode::OK);
+
+    let live_segs: serde_json::Value = client
+        .get(format!("{base}/api/live/segments/{creator}/{live_slug}"))
+        .send()
+        .await
+        .expect("get live segs")
+        .json()
+        .await
+        .expect("segs json");
+    assert_eq!(live_segs["segments"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(live_segs["boosts"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(
+        live_segs["boosts"][0]["message"].as_str(),
+        Some("First P2P SuperChat!")
+    );
+
+    // End the live stream and verify it auto-archives into a permanent BLAKE3 VOD replay!
+    let live_end: serde_json::Value = client
+        .post(format!("{base}/api/live/end"))
+        .json(&serde_json::json!({ "slug": live_slug }))
+        .send()
+        .await
+        .expect("live end")
+        .json()
+        .await
+        .expect("live end json");
+    assert_eq!(live_end["ended"].as_bool(), Some(true));
+    assert_eq!(live_end["vod_slug"].as_str(), Some(live_slug));
+    let expected_vod_hash = localpeer_proto::BlobHash::of_bytes(
+        b"LOCALPEER-LIVE-INIT-SEG0|LOCALPEER-LIVE-MEDIA-SEG1",
+    )
+    .to_hex();
+    assert_eq!(live_end["vod_blob"].as_str(), Some(expected_vod_hash.as_str()));
+
     handle.abort();
 }

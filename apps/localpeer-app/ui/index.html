@@ -351,6 +351,20 @@
     .badge.pin { background: rgba(34, 211, 238, 0.16); color: var(--cyan); }
     .badge.heart { background: rgba(244, 63, 94, 0.16); color: var(--rose); }
     .badge.hide { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
+    .badge.live { background: rgba(16, 185, 129, 0.2); color: var(--emerald); border: 1px solid rgba(16, 185, 129, 0.5); }
+    .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); display: inline-block; box-shadow: 0 0 10px var(--emerald); animation: pulseLive 1.4s infinite; }
+    @keyframes pulseLive { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .live-strip { display: none; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+    .live-card {
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(6, 78, 59, 0.35));
+      border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 12px; padding: 12px 16px;
+      display: flex; align-items: center; gap: 14px; cursor: pointer; min-width: 280px;
+    }
+    .live-card:hover { border-color: var(--cyan); }
+    .boost-card {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(34, 211, 238, 0.12));
+      border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
+    }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -394,6 +408,7 @@
       </div>
       <button class="nav-btn" data-tab="dashboard">1. Dashboard</button>
       <button class="nav-btn" data-tab="content">2. Content</button>
+      <button class="nav-btn" data-tab="live-studio">● Go Live (OBS / Web)</button>
       <button class="nav-btn" data-tab="analytics">3. Swarm Analytics</button>
       <button class="nav-btn" data-tab="community">4. Community</button>
       <button class="nav-btn" data-tab="earn">5. Earn &amp; Sponsors</button>
@@ -410,6 +425,7 @@
         <button class="btn" id="btn-global-search">Search</button>
       </div>
       <div class="top-actions">
+        <button class="btn secondary" id="btn-go-live"><span class="live-dot"></span> Go Live</button>
         <button class="btn" id="btn-open-upload">+ Create</button>
         <button class="btn secondary" id="btn-mode-toggle">Studio</button>
         <span class="pill online" id="peers-pill">Online · 0</span>
@@ -452,6 +468,7 @@
         </div>
 
         <div id="search-banner" class="muted" style="margin-bottom:12px;display:none"></div>
+        <div id="live-now-strip" class="live-strip"></div>
         <div id="online-peers-strip" class="peer-strip"></div>
         <div id="discover-grid" class="video-grid"></div>
 
@@ -867,6 +884,110 @@
           <div class="mono muted" id="settings-obs"></div>
         </details>
       </section>
+
+      <!-- Studio Live Control Room (OBS RTMP + Instant Browser Go-Live + OBS SuperChat Overlay) -->
+      <section id="tab-live-studio" class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px">
+          <div>
+            <h2>Live Control Room — Zero-Server P2P Streaming</h2>
+            <p class="muted" style="margin-top:4px">Stream from OBS Studio (local RTMP) or directly from your browser. Auto-archives into a permanent BLAKE3 VOD replay the instant you end.</p>
+          </div>
+          <span class="pill" id="live-studio-badge">Offline</span>
+        </div>
+
+        <div class="dash-grid" style="grid-template-columns:1.25fr 1fr">
+          <div class="card">
+            <h3>1. Stream Setup &amp; Broadcast</h3>
+            <div class="field" style="margin-top:10px"><label>Stream Title</label><input id="live-title" placeholder="e.g. Building Local AI Agents Live (Zero Cloud)" /></div>
+            <div class="field"><label>Description</label><textarea id="live-desc" rows="2" placeholder="What are we streaming today?"></textarea></div>
+            <div class="field"><label>Topic Tags (comma-separated)</label><input id="live-tags" placeholder="local-ai, live, opensource" /></div>
+            <div class="field">
+              <label>Optional Single-Encode Simulcast RTMP URL (0% extra GPU cost)</label>
+              <input id="live-simulcast-url" class="mono" placeholder="Optional: rtmp://127.0.0.1:1935/live/key or rtmp://..." />
+            </div>
+            <div class="row">
+              <button class="btn" id="btn-live-start-rtmp">Start Live Session &amp; OBS RTMP Listener</button>
+              <button class="btn danger" id="btn-live-end" style="display:none">End Stream &amp; Save VOD Replay</button>
+            </div>
+            <div class="muted" id="live-start-status" style="margin-top:8px"></div>
+
+            <div id="live-obs-box" style="display:none;margin-top:14px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+              <strong style="font-size:13.5px">OBS Studio → Settings → Stream (Custom)</strong>
+              <div class="row" style="margin-top:8px">
+                <input id="live-rtmp-server" class="mono" readonly style="flex:1" />
+                <button class="btn secondary sm" id="btn-copy-rtmp-server">Copy Server</button>
+              </div>
+              <div class="row" style="margin-top:8px">
+                <input id="live-rtmp-key" class="mono" readonly style="flex:1" />
+                <button class="btn secondary sm" id="btn-copy-rtmp-key">Copy Stream Key</button>
+              </div>
+              <div class="row" style="margin-top:12px;border-top:1px solid var(--border);padding-top:12px">
+                <strong style="font-size:13px;width:100%">Or Go Live Directly From Browser (Zero OBS Needed):</strong>
+                <button class="btn secondary sm" id="btn-live-screen">Broadcast Screen</button>
+                <button class="btn secondary sm" id="btn-live-cam">Broadcast Webcam</button>
+                <button class="btn secondary sm" id="btn-live-stop-browser" style="display:none">Stop Capture</button>
+                <span class="pill" id="live-seg-counter">Segments: 0</span>
+              </div>
+              <video id="live-preview" class="preview-video" autoplay muted playsinline style="margin-top:10px;display:none"></video>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>2. OBS SuperChat Alert Overlay (Ed25519 Verified)</h3>
+            <p class="muted" style="margin-top:6px">
+              Add this transparent URL as a <strong>Browser Source</strong> in OBS Studio. Only creator-countersigned <code>SignedBoost</code> receipts trigger alerts—immune to spoofing.
+            </p>
+            <div class="row">
+              <input id="live-obs-overlay-url" class="mono" readonly style="flex:1" />
+              <button class="btn secondary sm" id="btn-copy-overlay">Copy</button>
+              <a id="link-open-overlay" class="btn secondary sm" target="_blank" rel="noopener noreferrer">Preview</a>
+            </div>
+
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+              <strong style="font-size:13.5px">Issue Verified SuperChat / Test OBS Alert</strong>
+              <div class="row">
+                <input id="boost-amount" value="5,000 sats" placeholder="Amount (e.g. $5.00 or 5000 sats)" style="flex:1" />
+                <select id="boost-rail" style="width:auto">
+                  <option value="bolt12">Lightning (BOLT 12)</option>
+                  <option value="stripe">Stripe</option>
+                  <option value="kofi">Ko-fi</option>
+                </select>
+              </div>
+              <div class="row">
+                <input id="boost-msg" placeholder="Highlighted SuperChat message..." style="flex:1" />
+                <button class="btn sm" id="btn-send-boost">Fire OBS Alert</button>
+              </div>
+              <div class="muted" id="boost-status" style="margin-top:6px"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Viewer: Live Stream Player + Live Chat + Highlighted SuperChats -->
+      <section id="tab-live-watch" class="panel">
+        <div class="watch-layout">
+          <div class="watch-primary">
+            <video id="live-player" controls autoplay playsinline style="width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;border:1px solid var(--border)"></video>
+            <div class="player-controls-bar">
+              <div><span class="live-dot"></span> <strong id="live-watch-status" style="margin-left:6px">Connecting to P2P live stream...</strong></div>
+              <span class="pill" id="live-watch-seg-pill">Seg #0</span>
+            </div>
+            <div class="watch-title" id="live-watch-title">Live Stream</div>
+            <div class="muted" id="live-watch-creator">@creator</div>
+          </div>
+          <div class="watch-sidebar">
+            <div class="card" style="padding:14px">
+              <h4 style="margin-bottom:10px">Live Chat &amp; SuperChats</h4>
+              <div id="live-boosts-box"></div>
+              <div id="live-chat-list" style="max-height:360px;overflow-y:auto;margin-bottom:10px"></div>
+              <div class="row" style="margin-top:0">
+                <input id="live-chat-input" placeholder="Send P2P live chat message..." style="flex:1" />
+                <button class="btn sm" id="btn-live-chat-send">Send</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -1042,6 +1163,7 @@
       if (tab === "dashboard") loadDashboard();
       if (tab === "analytics") loadAnalytics();
       if (tab === "community") loadInbox();
+      if (tab === "live-studio") refreshLiveStreams();
       if (["history", "watchlater", "liked"].includes(tab)) loadLibrary();
     }
 
@@ -1057,6 +1179,10 @@
     document.getElementById("btn-enter-studio").addEventListener("click", () => setMode(true));
     document.getElementById("btn-exit-studio").addEventListener("click", () => setMode(false));
     document.getElementById("btn-mode-toggle").addEventListener("click", () => setMode(!isStudioMode));
+    document.getElementById("btn-go-live").addEventListener("click", () => {
+      if (!isStudioMode) setMode(true);
+      switchTab("live-studio");
+    });
     document.getElementById("btn-my-channel").addEventListener("click", () => {
       if (statusData?.channel_id) openChannelPage(statusData.channel_id);
     });
@@ -2411,6 +2537,267 @@
       }
     });
 
+    // === Live Streaming Studio (OBS RTMP + Browser MediaRecorder + Live Viewer & SuperChats) ===
+    let activeLiveSession = null;
+    let browserCaptureStream = null;
+    let browserRecorder = null;
+    let browserSegSeq = 0;
+    let watchingLive = null;
+    let livePollTimer = null;
+    let playedLiveSeqs = new Set();
+
+    async function refreshLiveStreams() {
+      const res = await fetch("/api/live/streams");
+      if (!res.ok) return;
+      const data = await res.json();
+      activeLiveSession = data.active_session || null;
+
+      // Update OBS overlay URLs in Live Control Room.
+      if (data.obs_overlay_url) {
+        document.getElementById("live-obs-overlay-url").value = data.obs_overlay_url;
+        document.getElementById("link-open-overlay").href = data.obs_overlay_url;
+      }
+
+      const badge = document.getElementById("live-studio-badge");
+      const obsBox = document.getElementById("live-obs-box");
+      const endBtn = document.getElementById("btn-live-end");
+      if (activeLiveSession) {
+        badge.textContent = `● LIVE (${activeLiveSession.segment_count} segs)`;
+        badge.classList.add("online");
+        obsBox.style.display = "block";
+        endBtn.style.display = "inline-block";
+        document.getElementById("live-rtmp-server").value = activeLiveSession.rtmp_server_url;
+        document.getElementById("live-rtmp-key").value = activeLiveSession.stream_key;
+        document.getElementById("live-seg-counter").textContent = `Segments: ${activeLiveSession.segment_count}`;
+      } else {
+        badge.textContent = "Offline";
+        badge.classList.remove("online");
+        obsBox.style.display = "none";
+        endBtn.style.display = "none";
+      }
+
+      // Render pulsing "LIVE NOW" cards in Home & Discover for active local & P2P broadcasts.
+      const strip = document.getElementById("live-now-strip");
+      const active = (data.streams || []).filter((s) => !s.ended);
+      strip.innerHTML = "";
+      if (!active.length) {
+        strip.style.display = "none";
+        return;
+      }
+      strip.style.display = "flex";
+      for (const s of active) {
+        const card = document.createElement("div");
+        card.className = "live-card";
+        card.innerHTML = `
+          <span class="live-dot"></span>
+          <div style="flex:1;min-width:0">
+            <div><strong>${escapeHtml(s.title)}</strong> <span class="badge live">LIVE</span></div>
+            <div class="muted">${escapeHtml(s.creator_handle)} · ${s.segment_count} P2P chunk(s)</div>
+          </div>
+          <button class="btn sm">Watch Live</button>
+        `;
+        card.addEventListener("click", () => openLiveWatch(s));
+        strip.appendChild(card);
+      }
+    }
+
+    document.getElementById("btn-live-start-rtmp").addEventListener("click", async () => {
+      const title = document.getElementById("live-title").value.trim() || "LocalPeer Live Broadcast";
+      const description_md = document.getElementById("live-desc").value.trim();
+      const tags = document.getElementById("live-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      const simulcast_rtmp_url = document.getElementById("live-simulcast-url").value.trim() || null;
+      const out = document.getElementById("live-start-status");
+      out.textContent = "Starting P2P live session & local RTMP listener...";
+      const res = await fetch("/api/live/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, description_md, tags, simulcast_rtmp_url, start_rtmp_listener: true }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        browserSegSeq = 0;
+        out.textContent = info.rtmp_note;
+        await refreshLiveStreams();
+      } else {
+        out.textContent = "Error: " + (await res.text());
+      }
+    });
+
+    async function startBrowserBroadcast(mode) {
+      if (!activeLiveSession) {
+        document.getElementById("live-start-status").textContent = "Click 'Start Live Session' first.";
+        return;
+      }
+      try {
+        stopBrowserBroadcast();
+        browserCaptureStream = mode === "screen"
+          ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+          : await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        const preview = document.getElementById("live-preview");
+        preview.srcObject = browserCaptureStream;
+        preview.style.display = "block";
+        document.getElementById("btn-live-stop-browser").style.display = "inline-block";
+
+        const slug = activeLiveSession.slug;
+        browserRecorder = new MediaRecorder(browserCaptureStream);
+        browserRecorder.ondataavailable = async (ev) => {
+          if (!ev.data || ev.data.size === 0) return;
+          const seq = browserSegSeq++;
+          const buf = await ev.data.arrayBuffer();
+          const r = await fetch(`/api/live/ingest-segment?slug=${encodeURIComponent(slug)}&seq=${seq}&duration_ms=2000`, {
+            method: "POST",
+            body: buf,
+          });
+          if (r.ok) {
+            document.getElementById("live-seg-counter").textContent = `Segments: ${seq + 1}`;
+          }
+        };
+        browserRecorder.start(2000);
+        document.getElementById("live-start-status").textContent = "Broadcasting live 2s P2P segments from browser!";
+      } catch (err) {
+        document.getElementById("live-start-status").textContent = "Capture canceled or blocked: " + err.message;
+      }
+    }
+
+    function stopBrowserBroadcast() {
+      if (browserRecorder && browserRecorder.state !== "inactive") browserRecorder.stop();
+      browserRecorder = null;
+      if (browserCaptureStream) browserCaptureStream.getTracks().forEach((t) => t.stop());
+      browserCaptureStream = null;
+      document.getElementById("live-preview").style.display = "none";
+      document.getElementById("btn-live-stop-browser").style.display = "none";
+    }
+
+    document.getElementById("btn-live-screen").addEventListener("click", () => startBrowserBroadcast("screen"));
+    document.getElementById("btn-live-cam").addEventListener("click", () => startBrowserBroadcast("cam"));
+    document.getElementById("btn-live-stop-browser").addEventListener("click", stopBrowserBroadcast);
+
+    document.getElementById("btn-live-end").addEventListener("click", async () => {
+      stopBrowserBroadcast();
+      const slug = activeLiveSession?.slug || "";
+      const out = document.getElementById("live-start-status");
+      out.textContent = "Ending stream & archiving permanent BLAKE3 VOD replay...";
+      const res = await fetch("/api/live/end", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = info.vod_slug
+          ? `Stream ended & published as permanent VOD replay (${info.vod_title})!`
+          : "Live session ended.";
+        await refresh();
+        await refreshLiveStreams();
+      } else {
+        out.textContent = "End stream error: " + (await res.text());
+      }
+    });
+
+    document.getElementById("btn-copy-rtmp-server").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("live-rtmp-server").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Server"), 1400);
+    });
+    document.getElementById("btn-copy-rtmp-key").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("live-rtmp-key").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Stream Key"), 1400);
+    });
+    document.getElementById("btn-copy-overlay").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("live-obs-overlay-url").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy"), 1400);
+    });
+
+    document.getElementById("btn-send-boost").addEventListener("click", async () => {
+      const slug = activeLiveSession?.slug || statusData?.creations?.[0]?.slug || "live-channel";
+      const display_amount = document.getElementById("boost-amount").value.trim() || "5,000 sats";
+      const payment_rail = document.getElementById("boost-rail").value;
+      const message = document.getElementById("boost-msg").value.trim() || "Awesome zero-server P2P livestream!";
+      const out = document.getElementById("boost-status");
+      const res = await fetch("/api/live/boost", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug, display_amount, payment_rail, message }),
+      });
+      out.textContent = res.ok
+        ? "Countersigned SuperChat sent to OBS Overlay & Live Chat!"
+        : "Error: " + (await res.text());
+      if (res.ok) document.getElementById("boost-msg").value = "";
+    });
+
+    async function pollLiveWatch() {
+      if (!watchingLive) return;
+      const [segRes, socRes] = await Promise.all([
+        fetch(`/api/live/segments/${encodeURIComponent(watchingLive.creator)}/${encodeURIComponent(watchingLive.stream_slug)}`),
+        fetch(`/api/social/${encodeURIComponent(watchingLive.creator)}/${encodeURIComponent(watchingLive.stream_slug)}`),
+      ]);
+      if (segRes.ok) {
+        const data = await segRes.json();
+        const segs = data.segments || [];
+        const latest = segs[segs.length - 1];
+        const statusEl = document.getElementById("live-watch-status");
+        const segPill = document.getElementById("live-watch-seg-pill");
+        const lp = document.getElementById("live-player");
+        if (latest) {
+          segPill.textContent = `Seg #${latest.seq}`;
+          if (!playedLiveSeqs.has(latest.seq)) {
+            playedLiveSeqs.add(latest.seq);
+            lp.src = latest.url;
+            lp.play().catch(() => {});
+          }
+          statusEl.textContent = data.ended ? "Stream Ended — Saved as Permanent VOD Replay" : "Streaming Live over Verified P2P Chunks";
+        } else {
+          statusEl.textContent = "Waiting for broadcaster's first 2s segment...";
+        }
+
+        const boostsBox = document.getElementById("live-boosts-box");
+        boostsBox.innerHTML = (data.boosts || []).slice(0, 5).map((b) => `
+          <div class="boost-card">
+            <div><strong style="color:var(--emerald)">★ ${escapeHtml(b.display_amount)}</strong> <span class="pill">${escapeHtml(b.payment_rail)} · Verified</span></div>
+            <div style="margin-top:4px;font-size:13px">${escapeHtml(b.message)}</div>
+          </div>
+        `).join("");
+      }
+      if (socRes.ok) {
+        const soc = await socRes.json();
+        const list = document.getElementById("live-chat-list");
+        const comments = soc.comments || [];
+        list.innerHTML = comments.length
+          ? comments.map((c) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:13px"><strong>${escapeHtml(c.author_handle)}</strong>: ${escapeHtml(c.body_md)}</div>`).join("")
+          : `<div class="muted">Live chat is quiet — say hello!</div>`;
+      }
+    }
+
+    function openLiveWatch(stream) {
+      if (isStudioMode) setMode(false);
+      watchingLive = stream;
+      playedLiveSeqs = new Set();
+      document.getElementById("live-watch-title").textContent = stream.title;
+      document.getElementById("live-watch-creator").textContent = stream.creator_handle;
+      switchTab("live-watch");
+      if (livePollTimer) clearInterval(livePollTimer);
+      pollLiveWatch();
+      livePollTimer = setInterval(() => {
+        if (document.getElementById("tab-live-watch").classList.contains("active")) pollLiveWatch();
+        else { clearInterval(livePollTimer); livePollTimer = null; }
+      }, 2200);
+    }
+
+    document.getElementById("btn-live-chat-send").addEventListener("click", async () => {
+      if (!watchingLive) return;
+      const inp = document.getElementById("live-chat-input");
+      const text = inp.value.trim();
+      if (!text) return;
+      const res = await fetch("/api/comment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ creator: watchingLive.creator, slug: watchingLive.stream_slug, body_md: text }),
+      });
+      if (res.ok) { inp.value = ""; pollLiveWatch(); }
+    });
+
     // Auto-handle deep links from GitHub Pages `#watch/<creator>/<blob>` or MV3 Companion (`?watch=...&t=...` / `?channel=...`).
     async function handleInitialDeepLink() {
       const qs = new URLSearchParams(window.location.search);
@@ -2437,11 +2824,15 @@
     }
 
     refresh().then(async () => {
+      await refreshLiveStreams();
       await handleInitialDeepLink();
       refreshDiscover(true);
     });
     setInterval(() => {
-      if (document.getElementById("tab-discover").classList.contains("active")) refreshDiscover(false);
+      if (document.getElementById("tab-discover").classList.contains("active")) {
+        refreshDiscover(false);
+        refreshLiveStreams();
+      }
     }, 5000);
   </script>
 </body>

@@ -1,8 +1,8 @@
 //! Unit tests for `localpeer-media` hardware encoder probing and perceptual fingerprinting.
 
 use localpeer_media::{
-    DefaultPerceptualHasher, FfmpegMediaPipeline, HardwareEncoder, MediaPipeline,
-    parse_ffmpeg_encoders,
+    DefaultPerceptualHasher, FfmpegMediaPipeline, HardwareEncoder, LiveIngestConfig, MediaPipeline,
+    build_rtmp_ingest_args, parse_ffmpeg_encoders,
 };
 
 #[test]
@@ -78,4 +78,30 @@ async fn live_ffmpeg_probe_runs_cleanly_when_installed() {
         }
         Err(other) => panic!("unexpected ffmpeg probe error: {other}"),
     }
+}
+
+#[test]
+fn rtmp_live_ingest_args_support_cmaf_and_single_encode_simulcast_tee() {
+    let base_cfg = LiveIngestConfig {
+        rtmp_base_url: "rtmp://127.0.0.1:19350/live".to_string(),
+        stream_key: "lp_live_testkey".to_string(),
+        output_dir: std::path::PathBuf::from("live_out"),
+        segment_secs: 2,
+        simulcast_rtmp_url: None,
+    };
+    let hls_args = build_rtmp_ingest_args(&base_cfg);
+    assert!(hls_args.contains(&"-listen".to_string()));
+    assert!(hls_args.contains(&"rtmp://127.0.0.1:19350/live/lp_live_testkey".to_string()));
+    assert!(hls_args.contains(&"fmp4".to_string()));
+    assert!(hls_args.contains(&"init.mp4".to_string()));
+
+    let mut sim_cfg = base_cfg.clone();
+    sim_cfg.simulcast_rtmp_url = Some("rtmp://127.0.0.1:1935/live/mock-yt".to_string());
+    let tee_args = build_rtmp_ingest_args(&sim_cfg);
+    assert!(tee_args.contains(&"tee".to_string()));
+    assert!(
+        tee_args
+            .iter()
+            .any(|a| a.contains("[f=flv:onfail=ignore]rtmp://127.0.0.1:1935/live/mock-yt"))
+    );
 }

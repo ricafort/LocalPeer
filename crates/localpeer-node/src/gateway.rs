@@ -102,6 +102,7 @@ impl HttpRangeGateway {
         let app = Router::new()
             .route("/blob/{hash}", get(serve_blob_range))
             .route("/obs-alerts", get(serve_obs_alerts))
+            .route("/obs-overlay", get(serve_obs_overlay))
             .with_state(state);
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -408,6 +409,65 @@ async fn serve_obs_alerts(
     });
 
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// Serves `GET /obs-overlay` — a zero-dependency transparent HTML Browser Source overlay for
+/// OBS Studio that listens to `/obs-alerts` SSE and renders verified SuperChat banners cleanly.
+async fn serve_obs_overlay() -> axum::response::Html<&'static str> {
+    axum::response::Html(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>LocalPeer OBS SuperChat Overlay</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif; }
+  #stack { position: fixed; top: 24px; left: 50%; transform: translateX(-50%); width: min(560px, 92vw); display: flex; flex-direction: column; gap: 12px; }
+  .alert {
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(6, 78, 59, 0.95));
+    border: 2px solid #22d3ee; border-radius: 16px; padding: 16px 20px; color: #f8fafc;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); animation: popIn 0.35s ease-out;
+  }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .amt { font-size: 20px; font-weight: 800; color: #10b981; }
+  .rail { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; padding: 3px 9px; border-radius: 999px; background: rgba(34, 211, 238, 0.16); color: #22d3ee; }
+  .msg { margin-top: 8px; font-size: 16px; line-height: 1.4; color: #e2e8f0; }
+  @keyframes popIn { from { opacity: 0; transform: translateY(-16px) scale(0.95); } to { opacity: 1; transform: translateY(0) scale(1); } }
+</style>
+</head>
+<body>
+  <div id="stack"></div>
+  <script>
+    const stack = document.getElementById('stack');
+    const es = new EventSource('/obs-alerts');
+    es.addEventListener('boost', (ev) => {
+      try {
+        const b = JSON.parse(ev.data);
+        const card = document.createElement('div');
+        card.className = 'alert';
+        const top = document.createElement('div');
+        top.className = 'top';
+        const amt = document.createElement('div');
+        amt.className = 'amt';
+        amt.textContent = '★ ' + (b.amount || 'SuperChat');
+        const rail = document.createElement('div');
+        rail.className = 'rail';
+        rail.textContent = (b.rail || 'verified') + ' · Ed25519 Verified';
+        top.appendChild(amt);
+        top.appendChild(rail);
+        const msg = document.createElement('div');
+        msg.className = 'msg';
+        msg.textContent = b.message || '';
+        card.appendChild(top);
+        card.appendChild(msg);
+        stack.prepend(card);
+        setTimeout(() => card.remove(), 9000);
+      } catch {}
+    });
+  </script>
+</body>
+</html>"#,
+    )
 }
 
 fn escape_json(s: &str) -> String {
