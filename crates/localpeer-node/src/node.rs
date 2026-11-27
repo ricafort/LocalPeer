@@ -760,7 +760,11 @@ impl LocalPeerNode {
         tags: Vec<String>,
         duration_ms: Option<u64>,
     ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
-        let meta = tokio::fs::metadata(file_path)
+        // `iroh-blobs::add_path` requires an absolute path; normalize relative paths (e.g. `.localpeer/uploads/...`)
+        // using `std::path::absolute` (avoids Windows `\\?\` verbatim prefix quirks from `canonicalize`).
+        let abs_media_path = std::path::absolute(file_path)
+            .map_err(|e| NodeError::Storage(format!("resolve media path: {e}")))?;
+        let meta = tokio::fs::metadata(&abs_media_path)
             .await
             .map_err(|e| NodeError::Storage(format!("stat publish file: {e}")))?;
         let byte_len = meta.len();
@@ -768,20 +772,24 @@ impl LocalPeerNode {
         let tag_info = self
             .blobs
             .blobs()
-            .add_path(file_path)
+            .add_path(&abs_media_path)
             .with_tag()
             .await
-            .map_err(|e| NodeError::Storage(format!("import file into iroh-blobs: {e}")))?;
+            .map_err(|e| NodeError::Storage(format!("import file into iroh-blobs: {e:#}")))?;
         let blob_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
 
         let thumbnail_blob = if let Some(tp) = thumbnail_path {
+            let abs_thumb_path = std::path::absolute(tp)
+                .map_err(|e| NodeError::Storage(format!("resolve thumbnail path: {e}")))?;
             let t_info = self
                 .blobs
                 .blobs()
-                .add_path(tp)
+                .add_path(&abs_thumb_path)
                 .with_tag()
                 .await
-                .map_err(|e| NodeError::Storage(format!("import thumbnail into iroh-blobs: {e}")))?;
+                .map_err(|e| {
+                    NodeError::Storage(format!("import thumbnail into iroh-blobs: {e:#}"))
+                })?;
             Some(BlobHash::from_bytes(*t_info.hash.as_bytes()))
         } else {
             None

@@ -62,19 +62,27 @@ async fn p2p_gossip_discovery_metadata_pull_and_ondemand_blob_fetch() {
     let media_1 = dir_a.path().join("ep1.mp4");
     let bytes_1 = b"LOCALPEER-DISCOVERY-EPISODE-1-PAYLOAD-BYTES-0123456789";
     std::fs::write(&media_1, bytes_1).expect("write ep1");
+    let thumb_1 = dir_a.path().join("thumb1.jpg");
+    std::fs::write(&thumb_1, b"\xFF\xD8\xFF\xE0FAKE-JPEG-THUMBNAIL-DATA").expect("write thumb");
 
     let env_1 = node_a
-        .publish_file_with_tags(
+        .publish_media_with_thumbnail(
             &media_1,
+            Some(&thumb_1),
             "Building Local AI on 16GB VRAM".to_string(),
             "Zero-cloud inference".to_string(),
             MediaKind::Video,
             Some("local-ai-ep1".to_string()),
             vec!["local-ai".to_string(), "hardware".to_string()],
+            Some(502_000),
         )
         .await
-        .expect("publish ep1");
+        .expect("publish ep1 with thumbnail");
     let blob_1 = env_1.payload.renditions[0].blob;
+    let thumb_blob_1 = env_1
+        .payload
+        .thumbnail_blob
+        .expect("thumbnail blob must be attached");
 
     // 2. Node B discovers Node A (metadata-only pull + joins global gossip mesh).
     let ticket_a = serde_json::to_string(&node_a.endpoint_addr()).expect("serialize ticket");
@@ -98,7 +106,13 @@ async fn p2p_gossip_discovery_metadata_pull_and_ondemand_blob_fetch() {
             .expect("check blob")
     );
 
-    // 3. Node B clicks "Watch" -> on-demand blob fetch retrieves & verifies ep1 bytes.
+    // 3. Node B clicks "Watch" -> on-demand blob fetch retrieves & verifies ep1 bytes + thumbnail.
+    let fetched_thumb = node_b
+        .read_blob_bytes(node_a.channel_id(), thumb_blob_1, 1024 * 1024)
+        .await
+        .expect("on-demand thumbnail fetch");
+    assert!(fetched_thumb.starts_with(b"\xFF\xD8\xFF\xE0"));
+
     let fetched = node_b
         .ensure_blob_available(node_a.channel_id(), blob_1)
         .await

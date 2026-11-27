@@ -456,11 +456,13 @@ async fn api_upload_file(
         }
     }
     let _ = file.flush().await;
+    drop(file);
+    let abs_dest = std::path::absolute(&dest).unwrap_or(dest);
 
     (
         StatusCode::OK,
         Json(serde_json::json!({
-            "path": dest.to_string_lossy(),
+            "path": abs_dest.to_string_lossy(),
             "size_bytes": total_bytes,
         })),
     )
@@ -501,11 +503,13 @@ async fn api_upload_thumbnail(
         }
     }
     let _ = file.flush().await;
+    drop(file);
+    let abs_dest = std::path::absolute(&dest).unwrap_or(dest);
 
     (
         StatusCode::OK,
         Json(serde_json::json!({
-            "path": dest.to_string_lossy(),
+            "path": abs_dest.to_string_lossy(),
         })),
     )
         .into_response()
