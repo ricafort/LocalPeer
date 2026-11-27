@@ -31,6 +31,25 @@ const RATE_LIMIT_MAX_RECORDS: usize = 60;
 /// Sliding window for per-author inbound anti-flood rate limiting.
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
+/// Aggregate verified vault and engagement statistics for a creator channel.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct ChannelAnalyticsSummary {
+    /// Total published creations owned by this channel.
+    pub total_creations: u64,
+    /// Sum of original rendition byte sizes across this channel's creations.
+    pub vault_bytes: u64,
+    /// Total verified unique Like (`+1`) signatures across this channel's creations.
+    pub total_likes: u64,
+    /// Total verified unique Dislike (`-1`) signatures across this channel's creations.
+    pub total_dislikes: u64,
+    /// Total verified comments across this channel's creations.
+    pub total_comments: u64,
+    /// Total bytes currently auto-pinned for subscribed channels.
+    pub auto_pinned_bytes: u64,
+    /// Number of blobs currently auto-pinned.
+    pub auto_pinned_blobs: u64,
+}
+
 /// Thread-safe, WAL-mode SQLite implementation of `ReplicaStore`.
 #[derive(Clone)]
 pub struct SqliteReplicaStore {
@@ -58,6 +77,9 @@ impl SqliteReplicaStore {
     }
 
     fn init_connection(conn: Connection) -> Result<Self, NodeError> {
+        // Reliability: wait up to 5s on concurrent P2P sync / HTTP reads instead of failing with SQLITE_BUSY.
+        conn.busy_timeout(Duration::from_millis(5000))
+            .map_err(|e| NodeError::Storage(format!("set busy_timeout: {e}")))?;
         // WAL mode prevents reader/writer stalls between P2P sync tasks and the HTTP gateway.
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| NodeError::Storage(format!("enable WAL: {e}")))?;
@@ -225,6 +247,165 @@ impl SqliteReplicaStore {
             )
             .map_err(|e| NodeError::Storage(format!("count dislikes: {e}")))?;
         Ok((likes as u64, dislikes as u64))
+    }
+
+    /// Fetch a single verified `CreationManifest` by `(author, slug)`.
+    pub fn get_creation(
+        &self,
+        author: &ChannelId,
+        slug: &str,
+    ) -> Result<Option<SignedEnvelope<CreationManifest>>, NodeError> {
+        let conn = self.lock_conn()?;
+        let raw: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT envelope_cbor FROM creations WHERE author_id = ?1 AND slug = ?2",
+                params![author.as_bytes().as_slice(), slug],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("get creation: {e}")))?;
+        match raw {
+            Some(bytes) => {
+                let env: SignedEnvelope<CreationManifest> = ciborium::from_reader(bytes.as_slice())
+                    .map_err(|e| NodeError::Storage(format!("decode creation: {e}")))?;
+                Ok(Some(env))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Remove a creation owned by `author` from the local SQLite catalog.
+    pub fn delete_creation(&self, author: &ChannelId, slug: &str) -> Result<bool, NodeError> {
+        let conn = self.lock_conn()?;
+        let affected = conn
+            .execute(
+                "DELETE FROM creations WHERE author_id = ?1 AND slug = ?2",
+                params![author.as_bytes().as_slice(), slug],
+            )
+            .map_err(|e| NodeError::Storage(format!("delete creation: {e}")))?;
+        Ok(affected > 0)
+    }
+
+    /// Fetch the author-signed `ThreadModerationList` for `(creation_author, creation_slug)`.
+    pub fn get_thread_moderation(
+        &self,
+        creation_author: &ChannelId,
+        creation_slug: &str,
+    ) -> Result<Option<SignedEnvelope<ThreadModerationList>>, NodeError> {
+        let conn = self.lock_conn()?;
+        let raw: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT envelope_cbor FROM thread_moderation
+                 WHERE creation_author = ?1 AND creation_slug = ?2",
+                params![creation_author.as_bytes().as_slice(), creation_slug],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("get thread_moderation: {e}")))?;
+        match raw {
+            Some(bytes) => {
+                let env: SignedEnvelope<ThreadModerationList> =
+                    ciborium::from_reader(bytes.as_slice())
+                        .map_err(|e| NodeError::Storage(format!("decode thread_mod: {e}")))?;
+                Ok(Some(env))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// List newest comments across ALL creations belonging to `creation_author` (powers Community Inbox).
+    pub fn list_all_comments_for_channel(
+        &self,
+        creation_author: &ChannelId,
+        limit: usize,
+    ) -> Result<Vec<SignedEnvelope<CommentEntry>>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT envelope_cbor FROM comments
+                 WHERE creation_author = ?1
+                 ORDER BY created_at DESC LIMIT ?2",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare inbox query: {e}")))?;
+        let rows = stmt
+            .query_map(
+                params![creation_author.as_bytes().as_slice(), limit.clamp(1, 500) as i64],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .map_err(|e| NodeError::Storage(format!("query inbox comments: {e}")))?;
+        let mut out = Vec::new();
+        for raw in rows {
+            let raw = raw.map_err(|e| NodeError::Storage(format!("read inbox row: {e}")))?;
+            let env: SignedEnvelope<CommentEntry> = ciborium::from_reader(raw.as_slice())
+                .map_err(|e| NodeError::Storage(format!("decode inbox comment: {e}")))?;
+            out.push(env);
+        }
+        Ok(out)
+    }
+
+    /// Compute verified vault and engagement aggregates for `channel` (powers Swarm Analytics).
+    pub fn channel_analytics_summary(
+        &self,
+        channel: &ChannelId,
+    ) -> Result<ChannelAnalyticsSummary, NodeError> {
+        let conn = self.lock_conn()?;
+        let ch_bytes = channel.as_bytes().as_slice();
+
+        let mut stmt = conn
+            .prepare("SELECT envelope_cbor FROM creations WHERE author_id = ?1")
+            .map_err(|e| NodeError::Storage(format!("prepare analytics creations: {e}")))?;
+        let rows = stmt
+            .query_map(params![ch_bytes], |r| r.get::<_, Vec<u8>>(0))
+            .map_err(|e| NodeError::Storage(format!("query analytics creations: {e}")))?;
+        let mut total_creations = 0u64;
+        let mut vault_bytes = 0u64;
+        for raw in rows {
+            let raw = raw.map_err(|e| NodeError::Storage(format!("read analytics creation: {e}")))?;
+            if let Ok(env) = ciborium::from_reader::<SignedEnvelope<CreationManifest>, _>(raw.as_slice()) {
+                total_creations += 1;
+                vault_bytes += env.payload.renditions.iter().map(|r| r.byte_len).sum::<u64>();
+            }
+        }
+        drop(stmt);
+
+        let total_likes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM reactions WHERE creation_author = ?1 AND vote = 1",
+                params![ch_bytes],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let total_dislikes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM reactions WHERE creation_author = ?1 AND vote = -1",
+                params![ch_bytes],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let total_comments: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM comments WHERE creation_author = ?1",
+                params![ch_bytes],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let (auto_pinned_blobs, auto_pinned_bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM auto_pin_ledger",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+
+        Ok(ChannelAnalyticsSummary {
+            total_creations,
+            vault_bytes,
+            total_likes: total_likes as u64,
+            total_dislikes: total_dislikes as u64,
+            total_comments: total_comments as u64,
+            auto_pinned_bytes: auto_pinned_bytes as u64,
+            auto_pinned_blobs: auto_pinned_blobs as u64,
+        })
     }
 
     /// Fetch historical `SyncRecord`s for `channel` strictly after `since_seq` for catch-up sync.

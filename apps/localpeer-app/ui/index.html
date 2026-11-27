@@ -15,6 +15,8 @@
       --muted: #94a3b8;
       --cyan: #22d3ee;
       --emerald: #10b981;
+      --rose: #f43f5e;
+      --amber: #f59e0b;
       --slate: #334155;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -64,6 +66,11 @@
       border-color: rgba(34, 211, 238, 0.35);
       color: var(--cyan);
     }
+    .sidebar-profile {
+      margin-top: auto; padding: 12px 10px 6px; border-top: 1px solid var(--border);
+      cursor: pointer; border-radius: 9px;
+    }
+    .sidebar-profile:hover { background: var(--surface-2); }
     .shell { display: flex; flex-direction: column; min-width: 0; }
     header.topbar {
       position: sticky; top: 0; z-index: 20;
@@ -146,12 +153,21 @@
       color: #041019; font-weight: 800; font-size: 14px;
       display: flex; align-items: center; justify-content: center; text-transform: uppercase;
     }
+    .avatar.lg { width: 68px; height: 68px; font-size: 26px; }
     .card-meta { min-width: 0; flex: 1; }
     .card-title {
       font-size: 14.5px; font-weight: 600; line-height: 1.35; color: var(--text);
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
     }
     .card-sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+    .link-handle { color: var(--muted); cursor: pointer; }
+    .link-handle:hover { color: var(--cyan); text-decoration: underline; }
+    .channel-banner {
+      border-radius: 16px; padding: 26px 24px; margin-bottom: 18px;
+      background: linear-gradient(135deg, #0b1c36, #0d2b36 60%, #091d2b);
+      border: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
+    }
     .peer-strip { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
     .peer-chip {
       display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
@@ -161,8 +177,8 @@
     .peer-chip:hover { border-color: var(--cyan); }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--emerald); }
     .dot.off { background: var(--slate); }
-    .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
-    .stat-num { font-size: 26px; font-weight: 700; color: var(--cyan); margin-top: 6px; }
+    .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 14px; margin-bottom: 16px; }
+    .stat-num { font-size: 24px; font-weight: 700; color: var(--cyan); margin-top: 6px; }
     video#player {
       width: 100%; aspect-ratio: 16 / 9; max-height: 560px; background: #000;
       border-radius: 12px; border: 1px solid var(--border);
@@ -208,7 +224,7 @@
     input:focus, textarea:focus, select:focus { outline: none; border-color: var(--cyan); }
     .btn {
       background: linear-gradient(135deg, var(--cyan), var(--emerald));
-      color: #041019; border: none; border-radius: 9px; padding: 9px 15px;
+      color: #041019; border: none; border-radius: 9px; padding: 8px 14px;
       font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap;
     }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -216,6 +232,10 @@
       background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
     }
     .btn.secondary:hover { border-color: var(--cyan); }
+    .btn.danger {
+      background: rgba(244, 63, 94, 0.14); color: var(--rose); border: 1px solid rgba(244, 63, 94, 0.35);
+    }
+    .btn.sm { padding: 5px 10px; font-size: 12px; }
     .tag-box {
       display: flex; flex-wrap: wrap; gap: 6px; padding: 6px;
       background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px;
@@ -252,6 +272,17 @@
       border-radius: 10px; padding: 12px 14px; margin-top: 12px;
       display: flex; justify-content: space-between; align-items: center; gap: 12px;
     }
+    .comment-row {
+      display: flex; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--border);
+      align-items: flex-start;
+    }
+    .badge {
+      display: inline-block; font-size: 10.5px; font-weight: 700; padding: 2px 7px;
+      border-radius: 999px; margin-left: 6px;
+    }
+    .badge.pin { background: rgba(34, 211, 238, 0.16); color: var(--cyan); }
+    .badge.heart { background: rgba(244, 63, 94, 0.16); color: var(--rose); }
+    .badge.hide { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -281,6 +312,7 @@
     <button class="nav-btn active" data-tab="discover">Home &amp; Discover</button>
     <button class="nav-btn" data-tab="subscriptions">Subscriptions</button>
     <button class="nav-btn" data-tab="viewer">Watch Player</button>
+    <button class="nav-btn" data-tab="channel">Channel Page</button>
     <div class="nav-group">LocalPeer Studio</div>
     <button class="nav-btn" data-tab="dashboard">1. Dashboard</button>
     <button class="nav-btn" data-tab="content">2. Upload &amp; Content</button>
@@ -288,7 +320,7 @@
     <button class="nav-btn" data-tab="community">4. Community &amp; Inbox</button>
     <button class="nav-btn" data-tab="earn">5. Earn &amp; Sponsors</button>
     <button class="nav-btn" data-tab="settings">6. Channel &amp; Vault</button>
-    <div style="margin-top:auto;padding:12px 8px 4px;border-top:1px solid var(--border)">
+    <div class="sidebar-profile" id="sidebar-profile-btn" title="Open your Channel Page">
       <div style="font-size:13px;font-weight:600" id="sidebar-name">Creator</div>
       <div class="muted mono" style="font-size:11px;margin-top:2px" id="sidebar-handle">@creator</div>
     </div>
@@ -361,7 +393,7 @@
         <details class="advanced">
           <summary>Advanced: Subscribe &amp; Auto-Pin by ChannelId or Peer Ticket</summary>
           <div class="row">
-            <textarea id="sub-ticket" rows="2" placeholder='Paste 64-hex ChannelId OR Peer Ticket JSON'></textarea>
+            <textarea id="sub-ticket" rows="2" placeholder="Paste 64-hex ChannelId OR Peer Ticket JSON"></textarea>
             <label class="pill" style="cursor:pointer">
               <input type="checkbox" id="sub-autopin" checked style="width:auto" /> Auto-Pin &amp; Co-Seed
             </label>
@@ -377,9 +409,9 @@
         <div class="watch-title" id="now-playing-title">Select a video to watch</div>
         <div class="watch-bar">
           <div style="display:flex;align-items:center;gap:12px">
-            <div class="avatar" id="watch-avatar">L</div>
+            <div class="avatar" id="watch-avatar" style="cursor:pointer">L</div>
             <div>
-              <strong id="watch-creator">@creator</strong>
+              <strong id="watch-creator" class="link-handle">@creator</strong>
               <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · M · F</div>
             </div>
             <button class="btn" id="btn-watch-subscribe" style="margin-left:8px;display:none">Subscribe &amp; Co-Seed</button>
@@ -393,6 +425,7 @@
             </label>
           </div>
         </div>
+        <div class="muted" id="social-sync-note" style="margin-top:6px"></div>
 
         <div id="sponsor-banner" class="sponsor-card" style="display:none">
           <div>
@@ -409,13 +442,38 @@
         </div>
 
         <div class="card" style="margin-top:16px">
-          <h3>Comments</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+            <h3>Comments</h3>
+            <button class="btn secondary sm" id="btn-toggle-hidden" style="display:none"></button>
+          </div>
           <div class="row">
-            <input id="comment-input" placeholder="Add a comment (links never trigger channel bans)..." style="flex:1" />
+            <input id="comment-input" placeholder="Add a comment (synced over P2P with anti-bot micro-PoW · zero account bans)..." style="flex:1" />
             <button class="btn" id="btn-comment">Comment</button>
           </div>
           <div id="comments-list" style="margin-top:14px"></div>
         </div>
+      </section>
+
+      <!-- Viewer 4: Creator Channel Page -->
+      <section id="tab-channel" class="panel">
+        <div class="channel-banner">
+          <div style="display:flex;align-items:center;gap:16px">
+            <div class="avatar lg" id="ch-avatar">L</div>
+            <div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <h2 id="ch-display-name">Channel</h2>
+                <span class="pill" id="ch-online-pill">Offline</span>
+              </div>
+              <div class="mono muted" id="ch-handle" style="margin-top:3px">@creator</div>
+              <div class="muted" id="ch-bio" style="margin-top:6px;max-width:620px"></div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:0">
+            <button class="btn" id="btn-ch-subscribe" style="display:none">Subscribe &amp; Co-Seed</button>
+            <button class="btn secondary" id="btn-ch-customize" style="display:none">Customize Channel</button>
+          </div>
+        </div>
+        <div id="ch-videos-grid" class="video-grid"></div>
       </section>
 
       <!-- Studio Tab 1: Dashboard -->
@@ -433,7 +491,6 @@
         <div class="card">
           <h3 style="margin-bottom:14px">Upload &amp; Publish Video</h3>
 
-          <!-- Step A: Drag & Drop File Picker -->
           <div id="upload-dropzone" class="dropzone">
             <div class="dropzone-icon">↑</div>
             <strong style="font-size:16px">Drag and drop video or audio files to publish</strong>
@@ -444,7 +501,6 @@
             <input type="file" id="file-picker" accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.flac,.mp3" style="display:none" />
           </div>
 
-          <!-- Step B: 2-Column Studio Details Editor -->
           <div id="studio-editor" style="display:none">
             <div class="studio-grid">
               <div>
@@ -519,6 +575,33 @@
           </details>
         </div>
 
+        <!-- Inline Edit Creation Card -->
+        <div class="card" id="edit-creation-card" style="display:none;border-color:rgba(34,211,238,0.45)">
+          <h3>Edit Video Details</h3>
+          <input type="hidden" id="edit-slug" />
+          <div class="field" style="margin-top:12px">
+            <label>Title</label>
+            <input id="edit-title" />
+          </div>
+          <div class="field">
+            <label>Description</label>
+            <textarea id="edit-desc" rows="3"></textarea>
+          </div>
+          <div class="field">
+            <label>Tags (comma-separated)</label>
+            <input id="edit-tags" placeholder="local-ai, hardware, opensource" />
+          </div>
+          <div class="field">
+            <label>Replace Thumbnail (optional)</label>
+            <input type="file" id="edit-thumb-file" accept="image/jpeg,image/png,image/webp" style="max-width:340px" />
+          </div>
+          <div class="row">
+            <button class="btn" id="btn-save-edit">Save Changes</button>
+            <button class="btn secondary" id="btn-cancel-edit">Cancel</button>
+            <span class="muted" id="edit-status"></span>
+          </div>
+        </div>
+
         <div class="card">
           <h3>Channel Content</h3>
           <table>
@@ -528,24 +611,41 @@
         </div>
       </section>
 
-      <!-- Studio Tab 3: Swarm Analytics -->
+      <!-- Studio Tab 3: Live Swarm Analytics -->
       <section id="tab-analytics" class="panel">
+        <div class="stat-grid">
+          <div class="card"><div class="muted">Vault Media Seeded</div><div class="stat-num" id="an-vault-bytes">0 MB</div></div>
+          <div class="card"><div class="muted">Verified Likes / Dislikes</div><div class="stat-num" id="an-reactions">0 / 0</div></div>
+          <div class="card"><div class="muted">Verified Comments</div><div class="stat-num" id="an-comments">0</div></div>
+          <div class="card"><div class="muted">Auto-Pinned Cache</div><div class="stat-num" id="an-autopin">0 MB</div></div>
+          <div class="card"><div class="muted">Peers Online / Seen</div><div class="stat-num" id="an-peers">0 / 0</div></div>
+          <div class="card"><div class="muted">Session P2P Fetched</div><div class="stat-num" id="an-fetched">0 MB</div></div>
+        </div>
         <div class="card">
-          <h3>Verifiable Swarm Telemetry</h3>
-          <p class="muted" style="margin-top:8px">
-            LocalPeer replaces fakeable passive view counters with cryptographic swarm metrics: live peers streaming,
-            subscriber auto-pinners hosting your BLAKE3 chunks, and verified unique Like/Dislike signatures.
-          </p>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <h3>Per-Video Verifiable Engagement</h3>
+            <button class="btn secondary sm" id="btn-refresh-analytics">Refresh</button>
+          </div>
+          <table>
+            <thead><tr><th>Title</th><th>Size</th><th>Likes</th><th>Dislikes</th><th>Comments</th><th>Published</th></tr></thead>
+            <tbody id="analytics-rows"></tbody>
+          </table>
         </div>
       </section>
 
-      <!-- Studio Tab 4: Community & Inbox -->
+      <!-- Studio Tab 4: Live Community & Inbox -->
       <section id="tab-community" class="panel">
         <div class="card">
-          <h3>Thread-Scoped Living-Room Moderation &amp; Signed Dispute Inbox</h3>
-          <p class="muted" style="margin-top:8px">
-            Pin, Heart, or thread-hide replies strictly inside your own creations—never banning anyone's channel.
-          </p>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <h3>Community &amp; Comment Inbox</h3>
+              <p class="muted" style="margin-top:4px">
+                Living-room moderation: Pin, Heart, or Hide comments strictly within your own threads — never banning anyone's channel.
+              </p>
+            </div>
+            <button class="btn secondary sm" id="btn-refresh-inbox">Refresh Inbox</button>
+          </div>
+          <div id="inbox-list" style="margin-top:14px"></div>
         </div>
       </section>
 
@@ -557,7 +657,7 @@
           <div class="row">
             <input id="sp-name" placeholder="Sponsor Name (e.g. OpenHardware Lab)" />
             <input id="sp-cta" placeholder="CTA Headline (e.g. 20% off RISC-V kits)" />
-            <input id="sp-url" placeholder="https://example.org/offer" />
+            <input id="sp-url" placeholder="https://example.org/offer (https:// or http://)" />
             <input id="sp-code" placeholder="Promo Code (optional)" />
             <button class="btn" id="btn-sponsor">Activate Across Catalog</button>
           </div>
@@ -632,6 +732,9 @@
 
   <script>
     let currentCreation = null;
+    let currentSocial = null;
+    let currentChannelId = null;
+    let showHiddenComments = false;
     let statusData = null;
     let activeTopic = "all";
     let activeScope = "all";
@@ -644,6 +747,11 @@
     function switchTab(tab) {
       document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
+      if (tab === "analytics") loadAnalytics();
+      if (tab === "community") loadInbox();
+      if (tab === "channel" && !currentChannelId && statusData?.channel_id) {
+        openChannelPage(statusData.channel_id);
+      }
     }
 
     document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -656,8 +764,10 @@
       refreshDiscover(true);
     });
     document.getElementById("btn-quick-create").addEventListener("click", () => switchTab("content"));
+    document.getElementById("sidebar-profile-btn").addEventListener("click", () => {
+      if (statusData?.channel_id) openChannelPage(statusData.channel_id);
+    });
 
-    // Formatting helpers.
     function fmtDuration(ms) {
       if (!ms || ms <= 0) return "";
       const sec = Math.floor(ms / 1000);
@@ -689,6 +799,10 @@
     function escapeHtml(s) {
       return (s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
+    function safeHref(url) {
+      const trimmed = (url || "").trim();
+      return /^https?:\/\//i.test(trimmed) ? trimmed : "#";
+    }
 
     // Cinema Player hotkeys (J/K/L, F, M, 0-9, ,/.).
     const video = document.getElementById("player");
@@ -705,6 +819,83 @@
       else if (k >= "0" && k <= "9" && video.duration) video.currentTime = (Number(k) / 10) * video.duration;
     });
 
+    function buildVideoCard(item) {
+      const card = document.createElement("div");
+      card.className = "video-card";
+      const dur = fmtDuration(item.duration_ms);
+      const originLabel = item.origin === "network" ? "P2P Live" : item.origin === "subscription" ? "Subscribed" : "Your Video";
+      const thumbHtml = item.thumbnail_url
+        ? `<img src="${item.thumbnail_url}" alt="${escapeHtml(item.title)}" loading="lazy" />`
+        : `<div class="thumb-fallback"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${escapeHtml(item.creator_handle)}</span></div>`;
+
+      card.innerHTML = `
+        <div class="thumb-wrap">
+          ${thumbHtml}
+          <span class="origin-badge ${item.origin === "local" ? "local" : ""}">${originLabel}</span>
+          ${dur ? `<span class="dur-badge">${dur}</span>` : ""}
+        </div>
+        <div class="card-body">
+          <div class="avatar" data-ch="1">${escapeHtml(avatarLetter(item.creator_handle))}</div>
+          <div class="card-meta">
+            <div class="card-title">${escapeHtml(item.title)}</div>
+            <div class="card-sub"><span class="link-handle" data-ch="1">${escapeHtml(item.creator_handle)}</span></div>
+            <div class="card-sub">${fmtAgo(item.published_at)} · ${fmtBytes(item.byte_len)}</div>
+          </div>
+        </div>
+      `;
+      card.querySelectorAll('[data-ch="1"]').forEach((el) => {
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openChannelPage(item.creator);
+        });
+      });
+      card.addEventListener("click", () => loadCreation(item));
+      return card;
+    }
+
+    async function openChannelPage(channelId) {
+      currentChannelId = channelId;
+      switchTab("channel");
+      const res = await fetch(`/api/channel/${encodeURIComponent(channelId)}`);
+      if (!res.ok) return;
+      const ch = await res.json();
+
+      document.getElementById("ch-avatar").textContent = avatarLetter(ch.handle);
+      document.getElementById("ch-display-name").textContent = ch.display_name || ch.handle;
+      document.getElementById("ch-handle").textContent = `${ch.handle} · ${ch.channel_id.slice(0, 16)}…`;
+      document.getElementById("ch-bio").textContent = ch.bio || "Independent creator on LocalPeer P2P.";
+      const onlinePill = document.getElementById("ch-online-pill");
+      onlinePill.textContent = ch.online ? "Online Now" : "Cached Offline";
+      onlinePill.className = "pill " + (ch.online ? "online" : "");
+
+      const subBtn = document.getElementById("btn-ch-subscribe");
+      const custBtn = document.getElementById("btn-ch-customize");
+      subBtn.style.display = ch.is_self ? "none" : "inline-block";
+      subBtn.textContent = ch.is_subscribed ? "Subscribed ✓" : "Subscribe & Co-Seed";
+      subBtn.onclick = async () => {
+        subBtn.textContent = "Subscribing...";
+        const r = await fetch("/api/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ peer_ticket: ch.channel_id, auto_pin: true }),
+        });
+        subBtn.textContent = r.ok ? "Subscribed ✓" : "Retry Subscribe";
+        await refresh();
+      };
+      custBtn.style.display = ch.is_self ? "inline-block" : "none";
+      custBtn.onclick = () => switchTab("settings");
+
+      const grid = document.getElementById("ch-videos-grid");
+      grid.innerHTML = "";
+      if (!ch.creations || ch.creations.length === 0) {
+        grid.innerHTML = `<div class="card" style="grid-column:1/-1"><span class="muted">No videos published on this channel yet.</span></div>`;
+        return;
+      }
+      for (const item of ch.creations) {
+        grid.appendChild(buildVideoCard(item));
+      }
+    }
+
     function renderPeersStrip(peers, onlineCount) {
       const pill = document.getElementById("peers-pill");
       pill.textContent = `Online · ${onlineCount} peer${onlineCount === 1 ? "" : "s"}`;
@@ -719,10 +910,7 @@
         chip.className = "peer-chip";
         const label = p.handle || (p.channel_id.slice(0, 12) + "…");
         chip.innerHTML = `<span class="dot ${p.online ? "" : "off"}"></span><span>${escapeHtml(label)}</span>`;
-        chip.addEventListener("click", () => {
-          document.getElementById("global-search").value = p.handle || p.channel_id;
-          refreshDiscover(false);
-        });
+        chip.addEventListener("click", () => openChannelPage(p.channel_id));
         strip.appendChild(chip);
       }
     }
@@ -743,9 +931,7 @@
       const res = await fetch(url);
       const data = await res.json();
       if (searchInternet) {
-        banner.textContent = q
-          ? `Found ${(data.items || []).length} result(s) for "${q}"`
-          : "";
+        banner.textContent = q ? `Found ${(data.items || []).length} result(s) for "${q}"` : "";
         if (!banner.textContent) banner.style.display = "none";
       }
 
@@ -757,37 +943,14 @@
         grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;padding:34px">
           <strong style="font-size:16px">No videos found yet</strong>
           <p class="muted" style="margin:8px 0 16px">Upload your first video with <strong>+ Create</strong>, or search any online creator by <code>@handle</code>, topic (<code>#local-ai</code>), or video title.</p>
-          <button class="btn" onclick="document.getElementById('btn-quick-create').click()">+ Upload First Video</button>
+          <button class="btn" id="btn-empty-create">+ Upload First Video</button>
         </div>`;
+        document.getElementById("btn-empty-create")?.addEventListener("click", () => switchTab("content"));
         return;
       }
 
       for (const item of data.items) {
-        const card = document.createElement("div");
-        card.className = "video-card";
-        const dur = fmtDuration(item.duration_ms);
-        const originLabel = item.origin === "network" ? "P2P Live" : item.origin === "subscription" ? "Subscribed" : "Your Video";
-        const thumbHtml = item.thumbnail_url
-          ? `<img src="${item.thumbnail_url}" alt="${escapeHtml(item.title)}" loading="lazy" />`
-          : `<div class="thumb-fallback"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${escapeHtml(item.creator_handle)}</span></div>`;
-
-        card.innerHTML = `
-          <div class="thumb-wrap">
-            ${thumbHtml}
-            <span class="origin-badge ${item.origin === "local" ? "local" : ""}">${originLabel}</span>
-            ${dur ? `<span class="dur-badge">${dur}</span>` : ""}
-          </div>
-          <div class="card-body">
-            <div class="avatar">${escapeHtml(avatarLetter(item.creator_handle))}</div>
-            <div class="card-meta">
-              <div class="card-title">${escapeHtml(item.title)}</div>
-              <div class="card-sub">${escapeHtml(item.creator_handle)}</div>
-              <div class="card-sub">${fmtAgo(item.published_at)} · ${fmtBytes(item.byte_len)}</div>
-            </div>
-          </div>
-        `;
-        card.addEventListener("click", () => loadCreation(item));
-        grid.appendChild(card);
+        grid.appendChild(buildVideoCard(item));
       }
     }
 
@@ -836,7 +999,7 @@
       }
     });
 
-    // === YouTube Studio-style Upload, Auto-Thumbnail & Interactive Tags ===
+    // === Studio Upload, Auto-Thumbnail, Edit & Delete ===
     const dropzone = document.getElementById("upload-dropzone");
     const filePicker = document.getElementById("file-picker");
     const previewVideo = document.getElementById("preview-video");
@@ -900,7 +1063,6 @@
       selectedThumbBlob = null;
       detectedDurationMs = null;
 
-      // Clean auto-title from filename ("RTX_5090_4TB_demo.mp4" -> "RTX 5090 4TB demo").
       const cleanTitle = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
       document.getElementById("pub-title").value = cleanTitle || "Untitled Video";
       document.getElementById("pub-desc").value = "";
@@ -1030,14 +1192,10 @@
         if (selectedThumbBlob) {
           fill.style.width = "82%";
           out.textContent = "Saving 16:9 thumbnail...";
-          const tRes = await uploadBinaryWithProgress(
-            `/api/upload-thumbnail?filename=thumb.jpg`,
-            selectedThumbBlob
-          );
+          const tRes = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=thumb.jpg`, selectedThumbBlob);
           serverThumbPath = tRes.path;
         }
 
-        // Update visibility toggle before publishing.
         await fetch("/api/discovery-settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1065,13 +1223,135 @@
         setTimeout(() => {
           document.getElementById("btn-cancel-upload").click();
           refresh();
-        }, 900);
+        }, 800);
       } catch (err) {
         out.textContent = "Publish error: " + err.message;
       } finally {
         btn.disabled = false;
       }
     });
+
+    // Inline Edit Creation handlers.
+    function openEditCreation(c) {
+      document.getElementById("edit-slug").value = c.slug;
+      document.getElementById("edit-title").value = c.title;
+      document.getElementById("edit-desc").value = c.description_md || "";
+      document.getElementById("edit-tags").value = (c.tags || []).join(", ");
+      document.getElementById("edit-thumb-file").value = "";
+      document.getElementById("edit-status").textContent = "";
+      document.getElementById("edit-creation-card").style.display = "block";
+      document.getElementById("edit-creation-card").scrollIntoView({ behavior: "smooth" });
+    }
+    document.getElementById("btn-cancel-edit").addEventListener("click", () => {
+      document.getElementById("edit-creation-card").style.display = "none";
+    });
+    document.getElementById("btn-save-edit").addEventListener("click", async () => {
+      const slug = document.getElementById("edit-slug").value;
+      const title = document.getElementById("edit-title").value.trim();
+      const description_md = document.getElementById("edit-desc").value.trim();
+      const tags = document.getElementById("edit-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      const thumbFile = document.getElementById("edit-thumb-file").files?.[0];
+      const out = document.getElementById("edit-status");
+      out.textContent = "Saving & re-signing...";
+      try {
+        let thumbnail_path = null;
+        if (thumbFile) {
+          const up = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(thumbFile.name)}`, thumbFile);
+          thumbnail_path = up.path;
+        }
+        const res = await fetch("/api/creations/update", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ slug, title, description_md, tags, thumbnail_path }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        out.textContent = "Saved & broadcast!";
+        setTimeout(() => {
+          document.getElementById("edit-creation-card").style.display = "none";
+          refresh();
+        }, 600);
+      } catch (err) {
+        out.textContent = "Error: " + err.message;
+      }
+    });
+
+    async function loadAnalytics() {
+      const res = await fetch("/api/analytics");
+      if (!res.ok) return;
+      const data = await res.json();
+      const s = data.summary || {};
+      document.getElementById("an-vault-bytes").textContent = fmtBytes(s.vault_bytes || 0);
+      document.getElementById("an-reactions").textContent = `${s.total_likes || 0} / ${s.total_dislikes || 0}`;
+      document.getElementById("an-comments").textContent = s.total_comments || 0;
+      document.getElementById("an-autopin").textContent = `${fmtBytes(s.auto_pinned_bytes || 0)} (${s.auto_pinned_blobs || 0})`;
+      document.getElementById("an-peers").textContent = `${data.online_peer_count || 0} / ${data.total_peers_seen || 0}`;
+      document.getElementById("an-fetched").textContent = fmtBytes(data.session_bytes_fetched || 0);
+
+      const tbody = document.getElementById("analytics-rows");
+      tbody.innerHTML = "";
+      if (!data.per_video || data.per_video.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="muted">Publish a video to see verified engagement metrics.</td></tr>`;
+        return;
+      }
+      for (const v of data.per_video) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td><strong>${escapeHtml(v.title)}</strong></td><td>${fmtBytes(v.byte_len)}</td><td>${v.likes}</td><td>${v.dislikes}</td><td>${v.comments}</td><td class="muted">${fmtAgo(v.published_at)}</td>`;
+        tbody.appendChild(tr);
+      }
+    }
+    document.getElementById("btn-refresh-analytics").addEventListener("click", loadAnalytics);
+
+    async function moderateComment(slug, commentId, action, reloadTarget) {
+      await fetch("/api/moderate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ creation_slug: slug, comment_id: commentId, action }),
+      });
+      if (reloadTarget === "inbox") await loadInbox();
+      else await loadSocial();
+    }
+
+    async function loadInbox() {
+      const res = await fetch("/api/inbox");
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = document.getElementById("inbox-list");
+      list.innerHTML = "";
+      if (!data.comments || data.comments.length === 0) {
+        list.innerHTML = `<div class="muted">No comments received on your videos yet. When viewers comment on your videos over P2P, they appear here in real time.</div>`;
+        return;
+      }
+      for (const c of data.comments) {
+        const row = document.createElement("div");
+        row.className = "comment-row";
+        const badges = [
+          c.pinned ? '<span class="badge pin">Pinned</span>' : "",
+          c.hearted ? '<span class="badge heart">♥ Hearted</span>' : "",
+          c.hidden ? '<span class="badge hide">Hidden in thread</span>' : "",
+        ].join("");
+        row.innerHTML = `
+          <div class="avatar" style="width:32px;height:32px;font-size:12px">${escapeHtml(avatarLetter(c.author_handle))}</div>
+          <div style="flex:1;min-width:0">
+            <div>
+              <strong>${escapeHtml(c.author_handle)}</strong>
+              <span class="muted">on <em>${escapeHtml(c.creation_title)}</em> · ${fmtAgo(c.created_at)}</span>
+              ${badges}
+            </div>
+            <div style="margin-top:4px">${escapeHtml(c.body_md)}</div>
+            <div class="row" style="margin-top:8px">
+              <button class="btn secondary sm" data-mod="pin">${c.pinned ? "Unpin" : "Pin"}</button>
+              <button class="btn secondary sm" data-mod="heart">${c.hearted ? "Unheart" : "♥ Heart"}</button>
+              <button class="btn secondary sm" data-mod="hide">${c.hidden ? "Unhide" : "Hide in thread"}</button>
+            </div>
+          </div>
+        `;
+        row.querySelector('[data-mod="pin"]').addEventListener("click", () => moderateComment(c.creation_slug, c.comment_id, "pin", "inbox"));
+        row.querySelector('[data-mod="heart"]').addEventListener("click", () => moderateComment(c.creation_slug, c.comment_id, "heart", "inbox"));
+        row.querySelector('[data-mod="hide"]').addEventListener("click", () => moderateComment(c.creation_slug, c.comment_id, "hide", "inbox"));
+        list.appendChild(row);
+      }
+    }
+    document.getElementById("btn-refresh-inbox").addEventListener("click", loadInbox);
 
     async function refresh() {
       const res = await fetch("/api/status");
@@ -1104,13 +1384,28 @@
           <td><strong>${escapeHtml(c.title)}</strong><div style="margin-top:4px">${tagsHtml}</div></td>
           <td>${fmtDuration(c.duration_ms) || "—"}</td>
           <td>${fmtBytes(c.byte_len)}</td>
-          <td><button class="btn secondary" data-act="watch">Watch</button> <button class="btn secondary" data-act="share">Copy Link</button></td>
+          <td>
+            <button class="btn secondary sm" data-act="watch">Watch</button>
+            <button class="btn secondary sm" data-act="edit">Edit</button>
+            <button class="btn secondary sm" data-act="share">Link</button>
+            <button class="btn danger sm" data-act="del">Delete</button>
+          </td>
         `;
         tr.querySelector('[data-act="watch"]').addEventListener("click", () => loadCreation(c));
+        tr.querySelector('[data-act="edit"]').addEventListener("click", () => openEditCreation(c));
         tr.querySelector('[data-act="share"]').addEventListener("click", (e) => {
           navigator.clipboard?.writeText(c.share_url);
           e.target.textContent = "Copied!";
-          setTimeout(() => (e.target.textContent = "Copy Link"), 1400);
+          setTimeout(() => (e.target.textContent = "Link"), 1400);
+        });
+        tr.querySelector('[data-act="del"]').addEventListener("click", async () => {
+          if (!confirm(`Delete "${c.title}" from your channel catalog?`)) return;
+          await fetch("/api/creations/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ slug: c.slug }),
+          });
+          await refresh();
         });
         tbody.appendChild(tr);
       }
@@ -1124,31 +1419,35 @@
         subsBody.appendChild(tr);
       }
 
-      renderSponsor();
       await refreshDiscover(false);
     }
 
-    function renderSponsor() {
+    function renderSponsor(sponsors) {
       const box = document.getElementById("sponsor-banner");
       const enabled = document.getElementById("support-mode").checked;
-      const sp = statusData?.active_sponsors?.[0];
+      const sp = (sponsors || statusData?.active_sponsors || [])[0];
       if (enabled && sp) {
         box.style.display = "flex";
         document.getElementById("sponsor-name").textContent = sp.sponsor_name;
         document.getElementById("sponsor-cta").textContent = sp.cta_title;
         document.getElementById("sponsor-code").textContent = sp.promo_code ? "Promo code: " + sp.promo_code : "";
-        document.getElementById("sponsor-link").href = sp.cta_url;
+        document.getElementById("sponsor-link").href = safeHref(sp.cta_url);
       } else {
         box.style.display = "none";
       }
     }
-    document.getElementById("support-mode").addEventListener("change", renderSponsor);
+    document.getElementById("support-mode").addEventListener("change", () => renderSponsor(currentSocial?.active_sponsors));
 
     async function loadCreation(c) {
       currentCreation = c;
+      showHiddenComments = false;
+      document.getElementById("social-sync-note").textContent = "";
       document.getElementById("now-playing-title").textContent = c.title;
       document.getElementById("watch-creator").textContent = c.creator_handle;
       document.getElementById("watch-avatar").textContent = avatarLetter(c.creator_handle);
+      document.getElementById("watch-creator").onclick = () => openChannelPage(c.creator);
+      document.getElementById("watch-avatar").onclick = () => openChannelPage(c.creator);
+
       const subBtn = document.getElementById("btn-watch-subscribe");
       subBtn.style.display = c.origin === "local" ? "none" : "inline-block";
       subBtn.textContent = c.origin === "subscription" ? "Subscribed ✓" : "Subscribe & Co-Seed";
@@ -1239,16 +1538,71 @@
       setTimeout(() => (e.target.textContent = "Copy"), 1400);
     });
 
+    function renderCommentsList() {
+      const list = document.getElementById("comments-list");
+      const toggleBtn = document.getElementById("btn-toggle-hidden");
+      list.innerHTML = "";
+      const all = currentSocial?.comments || [];
+      const hiddenCount = all.filter((c) => c.hidden).length;
+      if (hiddenCount > 0) {
+        toggleBtn.style.display = "inline-block";
+        toggleBtn.textContent = showHiddenComments
+          ? `Hide thread-hidden (${hiddenCount})`
+          : `Show hidden comments (${hiddenCount})`;
+      } else {
+        toggleBtn.style.display = "none";
+      }
+
+      const visible = showHiddenComments ? all : all.filter((c) => !c.hidden);
+      if (visible.length === 0) {
+        list.innerHTML = '<div class="muted">No comments yet. Be the first to comment!</div>';
+        return;
+      }
+      for (const c of visible) {
+        const row = document.createElement("div");
+        row.className = "comment-row";
+        const badges = [
+          c.pinned ? '<span class="badge pin">Pinned</span>' : "",
+          c.hearted ? '<span class="badge heart">♥ Creator</span>' : "",
+          c.hidden ? '<span class="badge hide">Hidden by creator</span>' : "",
+        ].join("");
+        const ownerControls = currentSocial?.is_owner
+          ? `<div class="row" style="margin-top:6px">
+              <button class="btn secondary sm" data-mod="pin">${c.pinned ? "Unpin" : "Pin"}</button>
+              <button class="btn secondary sm" data-mod="heart">${c.hearted ? "Unheart" : "♥ Heart"}</button>
+              <button class="btn secondary sm" data-mod="hide">${c.hidden ? "Unhide" : "Hide in thread"}</button>
+            </div>`
+          : "";
+        row.innerHTML = `
+          <div class="avatar" style="width:30px;height:30px;font-size:12px;cursor:pointer" data-ch="1">${escapeHtml(avatarLetter(c.author_handle))}</div>
+          <div style="flex:1">
+            <div><strong class="link-handle" data-ch="1">${escapeHtml(c.author_handle)}</strong> <span class="muted">${fmtAgo(c.created_at)}</span>${badges}</div>
+            <div style="margin-top:3px">${escapeHtml(c.body_md)}</div>
+            ${ownerControls}
+          </div>
+        `;
+        row.querySelectorAll('[data-ch="1"]').forEach((el) => el.addEventListener("click", () => openChannelPage(c.author)));
+        if (currentSocial?.is_owner) {
+          row.querySelector('[data-mod="pin"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "pin", "watch"));
+          row.querySelector('[data-mod="heart"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "heart", "watch"));
+          row.querySelector('[data-mod="hide"]').addEventListener("click", () => moderateComment(currentCreation.slug, c.comment_id, "hide", "watch"));
+        }
+        list.appendChild(row);
+      }
+    }
+    document.getElementById("btn-toggle-hidden").addEventListener("click", () => {
+      showHiddenComments = !showHiddenComments;
+      renderCommentsList();
+    });
+
     async function loadSocial() {
       if (!currentCreation) return;
       const res = await fetch(`/api/social/${encodeURIComponent(currentCreation.creator)}/${encodeURIComponent(currentCreation.slug)}`);
-      const data = await res.json();
-      document.getElementById("like-count").textContent = data.likes;
-      document.getElementById("dislike-count").textContent = data.dislikes;
-      const list = document.getElementById("comments-list");
-      list.innerHTML = data.comments
-        .map((c) => `<div style="display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--border)"><div class="avatar" style="width:30px;height:30px;font-size:12px">${c.author.slice(0,1).toUpperCase()}</div><div><div class="mono muted">${c.author.slice(0, 14)}…</div><div style="margin-top:2px">${escapeHtml(c.body_md)}</div></div></div>`)
-        .join("") || '<div class="muted">No comments yet. Be the first to comment!</div>';
+      currentSocial = await res.json();
+      document.getElementById("like-count").textContent = currentSocial.likes;
+      document.getElementById("dislike-count").textContent = currentSocial.dislikes;
+      renderSponsor(currentSocial.active_sponsors);
+      renderCommentsList();
     }
 
     document.getElementById("btn-subscribe").addEventListener("click", async () => {
@@ -1283,23 +1637,43 @@
       if (!currentCreation) return;
       const body_md = document.getElementById("comment-input").value.trim();
       if (!body_md) return;
-      await fetch("/api/comment", {
+      const note = document.getElementById("social-sync-note");
+      note.textContent = "Signing (with anti-bot micro-PoW) & delivering to creator over P2P...";
+      const res = await fetch("/api/comment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, body_md }),
       });
-      document.getElementById("comment-input").value = "";
-      await loadSocial();
+      if (res.ok) {
+        const info = await res.json();
+        document.getElementById("comment-input").value = "";
+        note.textContent = info.synced_to_creator
+          ? "Comment delivered to creator over P2P!"
+          : "Comment saved locally (creator node unreachable right now).";
+        await loadSocial();
+      } else {
+        note.textContent = "Error: " + (await res.text());
+      }
     });
 
     async function react(vote) {
       if (!currentCreation) return;
-      await fetch("/api/react", {
+      const note = document.getElementById("social-sync-note");
+      note.textContent = "Signing & syncing reaction over P2P...";
+      const res = await fetch("/api/react", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, vote }),
       });
-      await loadSocial();
+      if (res.ok) {
+        const info = await res.json();
+        note.textContent = info.synced_to_creator
+          ? "Reaction synced to creator!"
+          : "Reaction saved locally.";
+        await loadSocial();
+      } else {
+        note.textContent = "Error: " + (await res.text());
+      }
     }
     document.getElementById("btn-like").addEventListener("click", () => react(1));
     document.getElementById("btn-dislike").addEventListener("click", () => react(-1));
@@ -1319,7 +1693,6 @@
       await refresh();
     });
 
-    // Initial load + automatic internet Home feed refresh.
     refresh().then(() => refreshDiscover(true));
     setInterval(() => {
       if (document.getElementById("tab-discover").classList.contains("active")) {

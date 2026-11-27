@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -22,7 +23,8 @@ use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddress
 use localpeer_proto::{
     BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, LicenseKind, MediaKind,
     MediaRendition, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity,
-    SponsorSlotManifest, canonical_cbor_bytes, compute_pow, format_handle, normalize_slug,
+    SponsorSlotManifest, ThreadModerationList, canonical_cbor_bytes, compute_pow, format_handle,
+    normalize_slug,
 };
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
@@ -63,6 +65,8 @@ pub struct LocalPeerNode {
     discovery: Arc<NetworkDiscoveryState>,
     memory_lookup: MemoryLookup,
     dht_dir: Option<Arc<DhtDirectory>>,
+    bytes_fetched: Arc<AtomicU64>,
+    blobs_fetched: Arc<AtomicU64>,
     bg_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -393,6 +397,8 @@ impl LocalPeerNode {
             discovery,
             memory_lookup,
             dht_dir,
+            bytes_fetched: Arc::new(AtomicU64::new(0)),
+            blobs_fetched: Arc::new(AtomicU64::new(0)),
             bg_tasks,
         })
     }
@@ -679,6 +685,8 @@ impl LocalPeerNode {
             Ok(iroh_blobs::api::blobs::BlobStatus::Complete { size }) => size,
             _ => 0,
         };
+        self.bytes_fetched.fetch_add(actual_size, Ordering::Relaxed);
+        self.blobs_fetched.fetch_add(1, Ordering::Relaxed);
         let evicted = self.store.record_auto_pin_and_compute_evictions(
             &blob,
             &creator,
@@ -1056,6 +1064,296 @@ impl LocalPeerNode {
                 .await?;
         }
         Ok(env)
+    }
+
+    /// Returns `(blobs_fetched, bytes_fetched)` retrieved over P2P during this session.
+    pub fn session_transfer_stats(&self) -> (u64, u64) {
+        (
+            self.blobs_fetched.load(Ordering::Relaxed),
+            self.bytes_fetched.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Resolve a peer's `EndpointAddr` from local discovery cache or bare `EndpointId` (DHT + relay).
+    pub fn resolve_peer_addr(&self, peer: ChannelId) -> Result<EndpointAddr, NodeError> {
+        if let Some(addr) = self.discovery.known_peer_addr(&peer) {
+            return Ok(addr);
+        }
+        let ep_id = EndpointId::from_bytes(peer.as_bytes())
+            .map_err(|e| NodeError::Transport(format!("invalid peer EndpointId: {e}")))?;
+        Ok(EndpointAddr::from(ep_id))
+    }
+
+    /// Update an owned creation's title, description, tags, and optional thumbnail, re-sign,
+    /// and re-broadcast over `iroh-gossip` and Mainline DHT.
+    pub async fn update_creation_metadata(
+        &self,
+        slug: &str,
+        title: String,
+        description_md: String,
+        tags: Vec<String>,
+        thumbnail_path: Option<&Path>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let local_ch = self.identity.channel_id();
+        let existing = self
+            .store
+            .get_creation(&local_ch, slug)?
+            .ok_or_else(|| NodeError::NotFound(format!("creation '{slug}' not found")))?;
+
+        let mut manifest = existing.payload;
+        manifest.title = title;
+        manifest.description_md = description_md;
+        manifest.tags = tags;
+        manifest.updated_at = unix_now().max(manifest.updated_at.saturating_add(1));
+
+        if let Some(tp) = thumbnail_path {
+            let abs_tp = std::path::absolute(tp)
+                .map_err(|e| NodeError::Storage(format!("resolve thumbnail path: {e}")))?;
+            let t_info = self
+                .blobs
+                .blobs()
+                .add_path(&abs_tp)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import updated thumbnail: {e:#}")))?;
+            manifest.thumbnail_blob = Some(BlobHash::from_bytes(*t_info.hash.as_bytes()));
+        }
+
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+            if let Some(ref dir) = self.dht_dir {
+                let dir_c = dir.clone();
+                let mut slots = vec!["global".to_string()];
+                for tag in &env.payload.tags {
+                    slots.push(format!("topic:{tag}"));
+                }
+                for kw in extract_search_keywords(&env.payload.title) {
+                    slots.push(format!("word:{kw}"));
+                }
+                tokio::spawn(async move {
+                    dir_c.announce_slots(slots, local_ch).await;
+                });
+            }
+        }
+        Ok(env)
+    }
+
+    /// Delete an owned creation from this node's local catalog.
+    pub fn delete_creation(&self, slug: &str) -> Result<bool, NodeError> {
+        self.store.delete_creation(&self.identity.channel_id(), slug)
+    }
+
+    /// Sign and store a thread-scoped moderation toggle (`"pin"`, `"heart"`, `"hide"`) owned by
+    /// this channel. Strictly affects ONLY this creation's thread—never bans any `ChannelId`.
+    pub async fn moderate_comment(
+        &self,
+        creation_slug: String,
+        comment_id: BlobHash,
+        action: &str,
+    ) -> Result<SignedEnvelope<ThreadModerationList>, NodeError> {
+        let local_ch = self.identity.channel_id();
+        let existing = self.store.get_thread_moderation(&local_ch, &creation_slug)?;
+        let mut list = existing
+            .map(|e| e.payload)
+            .unwrap_or_else(|| ThreadModerationList {
+                creation_slug: creation_slug.clone(),
+                pinned_comment: None,
+                hearted_comments: Vec::new(),
+                hidden_comments: Vec::new(),
+                seq: 0,
+            });
+
+        match action {
+            "pin" => {
+                if list.pinned_comment == Some(comment_id) {
+                    list.pinned_comment = None;
+                } else {
+                    list.pinned_comment = Some(comment_id);
+                }
+            }
+            "heart" => {
+                if let Some(pos) = list.hearted_comments.iter().position(|h| h == &comment_id) {
+                    list.hearted_comments.remove(pos);
+                } else {
+                    list.hearted_comments.push(comment_id);
+                }
+            }
+            "hide" => {
+                if let Some(pos) = list.hidden_comments.iter().position(|h| h == &comment_id) {
+                    list.hidden_comments.remove(pos);
+                } else {
+                    list.hidden_comments.push(comment_id);
+                }
+            }
+            other => {
+                return Err(NodeError::Storage(format!(
+                    "unsupported thread moderation action '{other}'"
+                )));
+            }
+        }
+
+        list.seq = list.seq.saturating_add(1).max(unix_now());
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), list)?;
+        self.store.put_thread_moderation(env.clone()).await?;
+        Ok(env)
+    }
+
+    /// Post a signed comment (mining micro-PoW off the async executor when commenting on a remote
+    /// creator's video) and push it live over `LOCALPEER_SYNC_ALPN` to the creator's node.
+    ///
+    /// Returns `(signed_comment, delivered_to_creator)`.
+    pub async fn post_comment_and_sync(
+        &self,
+        creation_author: ChannelId,
+        creation_slug: String,
+        body_md: String,
+    ) -> Result<(SignedEnvelope<CommentEntry>, bool), NodeError> {
+        let is_local = creation_author == self.identity.channel_id();
+        let pow_bits = if is_local {
+            0
+        } else {
+            self.config.unknown_key_pow_bits
+        };
+        let now = unix_now();
+        let comment_id_input = format!(
+            "{}:{}:{}:{}",
+            self.channel_id().to_hex(),
+            creation_slug,
+            now,
+            body_md
+        );
+        let mut entry = CommentEntry {
+            creation_author,
+            creation_slug,
+            comment_id: BlobHash::of_bytes(comment_id_input.as_bytes()),
+            parent_id: None,
+            body_md,
+            timestamp_ref_ms: None,
+            deleted: false,
+            seq: 1,
+            pow: None,
+        };
+        if pow_bits > 0 {
+            let binding = entry.pow_binding_bytes()?;
+            // Offload BLAKE3 micro-PoW mining so Tokio networking tasks never stall.
+            let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
+                .await
+                .map_err(|e| NodeError::Storage(format!("pow task join: {e}")))??;
+            entry.pow = Some(stamp);
+        }
+
+        let env = SignedEnvelope::sign(&self.identity, now, entry)?;
+        self.store.put_comment(env.clone(), 0).await?;
+
+        if is_local {
+            return Ok((env, true));
+        }
+
+        let synced = match self.resolve_peer_addr(creation_author) {
+            Ok(addr) => matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    self.push_records_to_peer(addr, vec![SyncRecord::Comment(env.clone())]),
+                )
+                .await,
+                Ok(Ok((accepted, _))) if accepted > 0
+            ),
+            Err(_) => false,
+        };
+        Ok((env, synced))
+    }
+
+    /// Post a signed Like (`+1`) or Dislike (`-1`) reaction (with offloaded micro-PoW for remote
+    /// creators) and push it live over `LOCALPEER_SYNC_ALPN` to the creator's node.
+    pub async fn post_reaction_and_sync(
+        &self,
+        creation_author: ChannelId,
+        creation_slug: String,
+        vote: i8,
+    ) -> Result<(SignedEnvelope<ReactionEntry>, bool), NodeError> {
+        let is_local = creation_author == self.identity.channel_id();
+        let pow_bits = if is_local {
+            0
+        } else {
+            self.config.unknown_key_pow_bits
+        };
+        let now = unix_now();
+        let mut entry = ReactionEntry {
+            creation_author,
+            creation_slug,
+            vote,
+            seq: now,
+            pow: None,
+        };
+        entry.validate_vote()?;
+        if pow_bits > 0 {
+            let binding = entry.pow_binding_bytes()?;
+            let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
+                .await
+                .map_err(|e| NodeError::Storage(format!("pow task join: {e}")))??;
+            entry.pow = Some(stamp);
+        }
+
+        let env = SignedEnvelope::sign(&self.identity, now, entry)?;
+        self.store.put_reaction(env.clone(), 0).await?;
+
+        if is_local {
+            return Ok((env, true));
+        }
+
+        let synced = match self.resolve_peer_addr(creation_author) {
+            Ok(addr) => matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    self.push_records_to_peer(addr, vec![SyncRecord::Reaction(env.clone())]),
+                )
+                .await,
+                Ok(Ok((accepted, _))) if accepted > 0
+            ),
+            Err(_) => false,
+        };
+        Ok((env, synced))
+    }
+
+    /// Pull latest verified social records (comments, likes/dislikes, thread moderation, sponsors,
+    /// and profile) from a remote creator over `LOCALPEER_SYNC_ALPN` with a short bounded timeout.
+    pub async fn sync_channel_social(&self, creator: ChannelId) -> Result<usize, NodeError> {
+        if creator == self.identity.channel_id() {
+            return Ok(0);
+        }
+        let addr = self.resolve_peer_addr(creator)?;
+        let conn = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.endpoint.connect(addr, LOCALPEER_SYNC_ALPN),
+        )
+        .await
+        .map_err(|_| NodeError::Transport("timeout dialing creator for social sync".to_string()))?
+        .map_err(|e| NodeError::Transport(format!("dial creator social sync: {e}")))?;
+
+        let (records, _) = fetch_records_since(&conn, creator, 0, 500).await?;
+        conn.close(0u32.into(), b"social-sync-done");
+
+        let mut ingested = 0usize;
+        for rec in records {
+            match &rec {
+                SyncRecord::ChannelProfile(env) => {
+                    self.discovery.ingest_profile(env.clone(), "dht");
+                }
+                SyncRecord::CreationManifest(env) => {
+                    self.discovery.ingest_creation(env.clone(), "dht");
+                }
+                _ => {}
+            }
+            // Ingest verified comments, reactions, moderation lists, sponsors, and profiles into SQLite.
+            if self.store.ingest_sync_record(rec, 0).await.is_ok() {
+                ingested += 1;
+            }
+        }
+        Ok(ingested)
     }
 
     /// Push arbitrary signed records to a peer over `LOCALPEER_SYNC_ALPN` and return `(accepted, rejected)`.

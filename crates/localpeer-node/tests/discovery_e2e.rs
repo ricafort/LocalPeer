@@ -204,3 +204,156 @@ fn dht_directory_slots_encode_under_1000_bytes_and_map_human_queries() {
     assert!(kws.contains(&"5090".to_string()));
     assert!(!kws.contains(&"how".to_string()));
 }
+
+#[tokio::test]
+async fn cross_peer_social_sync_thread_moderation_analytics_and_edit_delete() {
+    let dir_a = TempDir::new().expect("tempdir a");
+    let dir_b = TempDir::new().expect("tempdir b");
+
+    let creator = SigningIdentity::from_seed([0x51; 32]);
+    let viewer = SigningIdentity::from_seed([0x52; 32]);
+
+    let node_a = LocalPeerNode::start(
+        creator,
+        NodeConfig {
+            data_dir: dir_a.path().to_path_buf(),
+            unknown_key_pow_bits: 10,
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start creator");
+
+    let node_b = LocalPeerNode::start(
+        viewer,
+        NodeConfig {
+            data_dir: dir_b.path().to_path_buf(),
+            unknown_key_pow_bits: 10,
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start viewer");
+
+    let media = dir_a.path().join("demo.mp4");
+    std::fs::write(&media, b"LOCALPEER-DEMO-VIDEO-BYTES-FOR-SOCIAL-SYNC").expect("write media");
+    let published = node_a
+        .publish_file_with_tags(
+            &media,
+            "Original Title".to_string(),
+            "Original Desc".to_string(),
+            MediaKind::Video,
+            Some("demo-video".to_string()),
+            vec!["opensource".to_string()],
+        )
+        .await
+        .expect("publish");
+
+    // Viewer discovers creator over P2P, then posts a PoW-backed comment and Like over QUIC.
+    let ticket_a = serde_json::to_string(&node_a.endpoint_addr()).expect("ticket a");
+    node_b
+        .connect_and_discover_peer(&ticket_a)
+        .await
+        .expect("discover a");
+
+    let (comment_env, synced_c) = node_b
+        .post_comment_and_sync(
+            node_a.channel_id(),
+            published.payload.slug.clone(),
+            "Awesome zero-server video!".to_string(),
+        )
+        .await
+        .expect("post comment");
+    assert!(synced_c, "comment must sync live to creator over QUIC");
+
+    let (_, synced_r) = node_b
+        .post_reaction_and_sync(node_a.channel_id(), published.payload.slug.clone(), 1)
+        .await
+        .expect("post like");
+    assert!(synced_r, "like reaction must sync live to creator over QUIC");
+
+    // Creator's Community Inbox and Swarm Analytics immediately reflect Viewer's comment & Like.
+    let inbox = node_a
+        .store()
+        .list_all_comments_for_channel(&node_a.channel_id(), 50)
+        .expect("inbox");
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].payload.body_md, "Awesome zero-server video!");
+
+    let analytics = node_a
+        .store()
+        .channel_analytics_summary(&node_a.channel_id())
+        .expect("analytics");
+    assert_eq!(analytics.total_creations, 1);
+    assert_eq!(analytics.total_likes, 1);
+    assert_eq!(analytics.total_comments, 1);
+
+    // Creator pins & hearts Viewer's comment (thread-scoped, zero channel ban).
+    node_a
+        .moderate_comment(
+            published.payload.slug.clone(),
+            comment_env.payload.comment_id,
+            "pin",
+        )
+        .await
+        .expect("pin");
+    node_a
+        .moderate_comment(
+            published.payload.slug.clone(),
+            comment_env.payload.comment_id,
+            "heart",
+        )
+        .await
+        .expect("heart");
+
+    // Viewer pulls creator's social state and verifies the signed ThreadModerationList landed.
+    node_b
+        .sync_channel_social(node_a.channel_id())
+        .await
+        .expect("sync social");
+    let mod_list = node_b
+        .store()
+        .get_thread_moderation(&node_a.channel_id(), &published.payload.slug)
+        .expect("get mod")
+        .expect("mod list present");
+    assert_eq!(
+        mod_list.payload.pinned_comment,
+        Some(comment_env.payload.comment_id)
+    );
+    assert!(
+        mod_list
+            .payload
+            .hearted_comments
+            .contains(&comment_env.payload.comment_id)
+    );
+
+    // Creator edits title & tags, then deletes creation cleanly.
+    let updated = node_a
+        .update_creation_metadata(
+            &published.payload.slug,
+            "Updated Title".to_string(),
+            "Updated Desc".to_string(),
+            vec!["local-ai".to_string()],
+            None,
+        )
+        .await
+        .expect("update creation");
+    assert_eq!(updated.payload.title, "Updated Title");
+    assert!(node_a.delete_creation(&published.payload.slug).expect("delete"));
+    assert!(
+        node_a
+            .store()
+            .get_creation(&node_a.channel_id(), &published.payload.slug)
+            .expect("get deleted")
+            .is_none()
+    );
+
+    node_b.shutdown().await.expect("shutdown b");
+    node_a.shutdown().await.expect("shutdown a");
+}
