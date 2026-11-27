@@ -120,6 +120,7 @@ struct UiState {
     top_encoder: Option<String>,
     imported_subs: RwLock<Vec<ImportedSubscription>>,
     rtmp_ingest: tokio::sync::Mutex<Option<RunningRtmpIngest>>,
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
 }
 
 /// Strict same-origin CSRF guard + security headers applied to every response.
@@ -273,6 +274,15 @@ fn is_hex64(s: &str) -> bool {
 
 /// Build the clean-room Studio, Discover & Viewer loopback HTTP router bound to `daemon`.
 pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
+    build_studio_router_with_shutdown(daemon, None).await
+}
+
+/// Build the Studio & Viewer loopback HTTP router with an optional graceful-shutdown trigger
+/// (used by the desktop launcher so the Web UI "Quit LocalPeer" button coordinates with the tray).
+pub async fn build_studio_router_with_shutdown(
+    daemon: LocalDaemon,
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+) -> Router {
     let top_encoder = FfmpegMediaPipeline::default()
         .probe_encoders()
         .await
@@ -320,6 +330,7 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         top_encoder,
         imported_subs: RwLock::new(Vec::new()),
         rtmp_ingest: tokio::sync::Mutex::new(None),
+        shutdown_tx,
     });
 
     let upload_routes = Router::new()
@@ -356,6 +367,8 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
             get(api_member_stream),
         )
         .route("/api/subscriptions/poll-rss", post(api_poll_subscriptions_rss))
+        .route("/api/autostart", get(api_get_autostart).post(api_set_autostart))
+        .route("/api/shutdown", post(api_shutdown))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -394,7 +407,16 @@ pub async fn serve_local_shell(
     daemon: LocalDaemon,
     port: u16,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), NodeError> {
-    let app = build_studio_router(daemon).await;
+    serve_local_shell_with_shutdown(daemon, port, None).await
+}
+
+/// Bind and serve the LocalPeer Studio & Viewer shell with an optional graceful-shutdown channel.
+pub async fn serve_local_shell_with_shutdown(
+    daemon: LocalDaemon,
+    port: u16,
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), NodeError> {
+    let app = build_studio_router_with_shutdown(daemon, shutdown_tx).await;
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
         .await
         .map_err(|e| NodeError::Transport(format!("bind studio ui: {e}")))?;
@@ -3928,6 +3950,152 @@ async fn api_poll_subscriptions_rss(
         "errors": errors,
         "items": feed_items,
     }))
+}
+
+/// Returns `true` if per-user OS login auto-start (`--background`) is currently enabled.
+pub fn is_autostart_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "LocalPeer",
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var("HOME")
+            .ok()
+            .is_some_and(|h| PathBuf::from(h).join("Library/LaunchAgents/io.localpeer.agent.plist").exists())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var("HOME")
+            .ok()
+            .is_some_and(|h| PathBuf::from(h).join(".config/autostart/localpeer.desktop").exists())
+    }
+}
+
+/// Enables or disables per-user OS login auto-start (`LocalPeer --background`, zero admin rights).
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("resolve current executable: {e}"))?
+        .to_string_lossy()
+        .to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        let out = if enabled {
+            let cmd = format!("\"{exe}\" --background");
+            std::process::Command::new("reg")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "LocalPeer",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &cmd,
+                    "/f",
+                ])
+                .output()
+        } else {
+            std::process::Command::new("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "LocalPeer",
+                    "/f",
+                ])
+                .output()
+        };
+        match out {
+            Ok(o) if o.status.success() || !enabled => Ok(()),
+            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(e) => Err(format!("reg.exe failed: {e}")),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").map_err(|_| "HOME not set".to_string())?;
+        let agents_dir = PathBuf::from(home).join("Library/LaunchAgents");
+        let plist_path = agents_dir.join("io.localpeer.agent.plist");
+        if enabled {
+            std::fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
+            let plist = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>io.localpeer.agent</string><key>ProgramArguments</key><array><string>{exe}</string><string>--background</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
+            );
+            std::fs::write(&plist_path, plist).map_err(|e| e.to_string())
+        } else {
+            let _ = std::fs::remove_file(&plist_path);
+            Ok(())
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let home = std::env::var("HOME").map_err(|_| "HOME not set".to_string())?;
+        let dir = PathBuf::from(home).join(".config/autostart");
+        let desktop_path = dir.join("localpeer.desktop");
+        if enabled {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let desktop = format!(
+                "[Desktop Entry]\nType=Application\nName=LocalPeer\nExec=\"{exe}\" --background\nX-GNOME-Autostart-enabled=true\n"
+            );
+            std::fs::write(&desktop_path, desktop).map_err(|e| e.to_string())
+        } else {
+            let _ = std::fs::remove_file(&desktop_path);
+            Ok(())
+        }
+    }
+}
+
+async fn api_get_autostart() -> impl IntoResponse {
+    Json(serde_json::json!({
+        "enabled": is_autostart_enabled(),
+        "supported": true,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AutoStartBody {
+    enabled: bool,
+}
+
+async fn api_set_autostart(Json(body): Json<AutoStartBody>) -> impl IntoResponse {
+    match set_autostart_enabled(body.enabled) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "enabled": body.enabled })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+/// Gracefully shuts down the local LocalPeer launcher & seeding daemon (POST + CSRF-protected).
+async fn api_shutdown(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    if let Some(ref tx) = state.shutdown_tx {
+        let _ = tx.send(true);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "shutting_down": true })),
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "shutting_down": false, "note": "embedded test mode" })),
+        )
+            .into_response()
+    }
 }
 
 fn unix_now() -> u64 {

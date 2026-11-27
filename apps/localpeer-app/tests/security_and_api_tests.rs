@@ -536,5 +536,24 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     );
     mock_yt.shutdown();
 
+    // 13. Auto-start status & CSRF protection on `/api/shutdown` and `/api/autostart`:
+    let auto_status: serde_json::Value = client
+        .get(format!("{base}/api/autostart"))
+        .send()
+        .await
+        .expect("autostart get")
+        .json()
+        .await
+        .expect("autostart json");
+    assert_eq!(auto_status["supported"].as_bool(), Some(true));
+
+    let csrf_shutdown = client
+        .post(format!("{base}/api/shutdown"))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .expect("csrf shutdown");
+    assert_eq!(csrf_shutdown.status(), reqwest::StatusCode::FORBIDDEN);
+
     handle.abort();
 }

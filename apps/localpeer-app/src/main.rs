@@ -1,21 +1,23 @@
-//! Desktop shell entrypoint launching an embedded `LocalDaemon` and the clean-room
-//! `LocalPeer` Viewer + 6-tab Studio interface.
+//! Desktop shell entrypoint launching an embedded `LocalDaemon`, native System Tray icon
+//! (on Windows for 24/7 background seeding), and the clean-room `LocalPeer` Viewer + Studio.
 //!
 //! Zero-terminal UX:
 //! - Double-clicking `LocalPeer.exe` stores data in the OS user app-data directory
 //!   (`%LOCALAPPDATA%\LocalPeer` on Windows, `~/Library/Application Support/LocalPeer` on macOS,
 //!   `~/.local/share/localpeer` on Linux) so downloads/desktop folders stay clean.
+//! - Keeps seeding quietly in the Windows System Tray even when you close the browser tab
+//!   (click the tray icon anytime to reopen LocalPeer, toggle Start with Windows, or Quit).
 //! - Registers per-user `localpeer://` URI handling on Windows (`HKCU\Software\Classes\localpeer`,
 //!   zero admin rights required) so `localpeer://watch/<creator>/<blob>` links launch or focus
 //!   LocalPeer directly and start streaming immediately.
-//! - Automatically opens the user's default browser to `http://127.0.0.1:<port>` (disable with `--no-browser`).
-//! - Gracefully falls back across ports `4780..=4795` when default port `4780` is busy.
+
+mod tray;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
-use localpeer_app::{parse_localpeer_uri, serve_local_shell};
+use localpeer_app::{parse_localpeer_uri, serve_local_shell_with_shutdown};
 use localpeer_node::NodeConfig;
 use localpeerd::{DaemonRpc, LocalDaemon};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -52,6 +54,10 @@ struct AppArgs {
     /// Do not automatically open the web browser on launch.
     #[arg(long, default_value_t = false)]
     no_browser: bool,
+
+    /// Launch silently in the System Tray (keep seeding in background without popping a browser).
+    #[arg(long, default_value_t = false)]
+    background: bool,
 
     /// Skip automatic per-user `localpeer://` OS URI protocol registration.
     #[arg(long, default_value_t = false)]
@@ -129,7 +135,6 @@ fn register_localpeer_uri_handler() {
 
     #[cfg(target_os = "windows")]
     {
-        // Write strictly under HKCU (current user only — no UAC elevation required).
         let _ = std::process::Command::new("reg")
             .args([
                 "add",
@@ -243,6 +248,7 @@ async fn main() {
     }
 
     let parsed_uri = args.uri.as_deref().and_then(parse_localpeer_uri);
+    let suppress_browser = args.no_browser || args.background;
 
     // If invoked via `localpeer://watch/...` and LocalPeer is already running locally,
     // hand off immediately to the running instance without launching a duplicate node!
@@ -251,7 +257,7 @@ async fn main() {
         && let Some(running_port) = detect_running_localpeer_port().await
     {
         let handoff_url = format!("http://127.0.0.1:{running_port}/?{kind}={target}");
-        if !args.no_browser {
+        if !suppress_browser {
             open_in_default_browser(&handoff_url);
         }
         println!("Handed off localpeer:// link to running instance at {handoff_url}");
@@ -279,13 +285,31 @@ async fn main() {
     };
 
     let status = daemon.status().await.ok();
-    match serve_local_shell(daemon, chosen_port).await {
-        Ok((addr, _handle)) => {
+    let handle_display = status
+        .as_ref()
+        .map(|s| s.handle.clone())
+        .unwrap_or_else(|| "@creator".to_string());
+
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+
+    match serve_local_shell_with_shutdown(daemon, chosen_port, Some(shutdown_tx.clone())).await {
+        Ok((addr, server_handle)) => {
             let base_url = format!("http://{addr}");
             let launch_url = match parsed_uri {
                 Some((kind, target)) => format!("{base_url}/?{kind}={target}"),
                 None => base_url.clone(),
             };
+
+            tray::spawn_system_tray(
+                tray::TrayConfig {
+                    base_url: base_url.clone(),
+                    handle: handle_display.clone(),
+                    shutdown_tx: shutdown_tx.clone(),
+                    shutdown_rx: shutdown_rx.clone(),
+                },
+                open_in_default_browser,
+            );
+
             println!("LocalPeer Viewer & Studio running at {base_url}");
             println!("  Data Dir:  {}", data_dir.display());
             if let Some(st) = status {
@@ -300,11 +324,25 @@ async fn main() {
                     "LAN mDNS + Global BitTorrent Mainline DHT + iroh-gossip"
                 }
             );
-            if !args.no_browser {
+            if !suppress_browser {
                 open_in_default_browser(&launch_url);
             }
-            println!("Keep this window open while seeding. Press Ctrl+C to exit.");
-            let _ = tokio::signal::ctrl_c().await;
+            println!("Seeding in background (System Tray active on Windows). Press Ctrl+C or use Tray -> Quit to stop.");
+
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    let _ = shutdown_tx.send(true);
+                }
+                _ = async {
+                    while !*shutdown_rx.borrow() {
+                        if shutdown_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                } => {}
+            }
+            server_handle.abort();
+            println!("LocalPeer stopped cleanly.");
         }
         Err(e) => {
             eprintln!("failed to start LocalPeer Studio shell: {e}");

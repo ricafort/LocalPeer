@@ -888,6 +888,23 @@
           </div>
         </div>
 
+        <div class="card" style="border-color:rgba(16,185,129,0.35)">
+          <h3>24/7 Background Seeding &amp; System Tray</h3>
+          <p class="muted" style="margin-top:4px">
+            Keep your channel online automatically whenever your PC is on—LocalPeer seeds quietly in the System Tray even when you close this browser tab.
+          </p>
+          <div class="row">
+            <label class="pill" style="cursor:pointer">
+              <input type="checkbox" id="toggle-autostart" style="width:auto" />
+              Start LocalPeer automatically in System Tray when I sign in
+            </label>
+            <span class="muted" id="autostart-status"></span>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn danger sm" id="btn-quit-localpeer">Stop Seeding &amp; Quit LocalPeer</button>
+          </div>
+        </div>
+
         <div class="card">
           <h3>Public P2P Network Discovery</h3>
           <div class="row">
@@ -3026,6 +3043,13 @@
       }
       if (channelTarget) {
         await openChannelPage(channelTarget);
+        return;
+      }
+      if (window.location.hash === "#studio") {
+        setMode(true);
+      } else if (window.location.hash === "#live") {
+        setMode(true);
+        switchTab("live-studio");
       }
     }
 
@@ -3237,8 +3261,32 @@
       }
     });
 
+    async function loadAutoStartStatus() {
+      const res = await fetch("/api/autostart");
+      if (!res.ok) return;
+      const data = await res.json();
+      document.getElementById("toggle-autostart").checked = !!data.enabled;
+    }
+    document.getElementById("toggle-autostart").addEventListener("change", async (e) => {
+      const enabled = e.target.checked;
+      const out = document.getElementById("autostart-status");
+      const res = await fetch("/api/autostart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      out.textContent = res.ok
+        ? (enabled ? "Enabled! LocalPeer will start silently in System Tray on login." : "Auto-start disabled.")
+        : "Error: " + (await res.text());
+    });
+    document.getElementById("btn-quit-localpeer").addEventListener("click", async () => {
+      if (!confirm("Stop seeding your channel and quit LocalPeer?")) return;
+      await fetch("/api/shutdown", { method: "POST" }).catch(() => {});
+      document.body.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;color:#e2e8f0;font-family:sans-serif"><div style="text-align:center"><h2>LocalPeer Stopped</h2><p style="color:#94a3b8;margin-top:8px">You can safely close this tab.</p></div></div>`;
+    });
+
     refresh().then(async () => {
-      await Promise.all([refreshLiveStreams(), loadPlaylists()]);
+      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus()]);
       await handleInitialDeepLink();
       refreshDiscover(true);
     });
