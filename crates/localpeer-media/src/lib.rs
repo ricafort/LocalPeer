@@ -187,6 +187,55 @@ impl FfmpegMediaPipeline {
             hasher: DefaultPerceptualHasher,
         }
     }
+
+    /// Extracts a single 16:9 JPEG thumbnail frame (at ~1.5s) from `input` into `output_jpg`.
+    /// Useful for batch-imported Google Takeout `.zip` and local folder archives.
+    pub async fn extract_thumbnail(
+        &self,
+        input: &Path,
+        output_jpg: &Path,
+    ) -> Result<PathBuf, MediaError> {
+        if let Some(parent) = output_jpg.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let out = Command::new(&self.ffmpeg_bin)
+            .args(["-y", "-hide_banner", "-ss", "1.5", "-i"])
+            .arg(input)
+            .args([
+                "-vframes",
+                "1",
+                "-vf",
+                "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+                "-q:v",
+                "3",
+            ])
+            .arg(output_jpg)
+            .output()
+            .await
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    MediaError::FfmpegNotFound
+                } else {
+                    MediaError::Io(e)
+                }
+            })?;
+        if !out.status.success() || !output_jpg.exists() {
+            // Retry at 0.0s in case the clip is shorter than 1.5s.
+            let retry = Command::new(&self.ffmpeg_bin)
+                .args(["-y", "-hide_banner", "-ss", "0", "-i"])
+                .arg(input)
+                .args(["-vframes", "1", "-q:v", "3"])
+                .arg(output_jpg)
+                .output()
+                .await?;
+            if !retry.status.success() || !output_jpg.exists() {
+                return Err(MediaError::ProcessingFailed(
+                    String::from_utf8_lossy(&retry.stderr).into_owned(),
+                ));
+            }
+        }
+        Ok(output_jpg.to_path_buf())
+    }
 }
 
 impl MediaPipeline for FfmpegMediaPipeline {

@@ -27,13 +27,15 @@ use axum::routing::{get, post};
 use futures_util::StreamExt;
 use localpeer_ai::{SearchIndex, TantivySearchIndex};
 use localpeer_bridge::{
-    ImportedSubscription, SubscriptionImporter, UniversalSubscriptionImporter,
+    ImportedSubscription, SubscriptionImporter, TakeoutImporter, UniversalSubscriptionImporter,
+    ZipTakeoutImporter,
 };
-use localpeer_media::{FfmpegMediaPipeline, MediaPipeline};
+use localpeer_media::{EncodeProfile, FfmpegMediaPipeline, MediaPipeline};
 use localpeer_node::{DiscoveryNotification, NodeError, ReplicaStore, node::parse_peer_target};
 use localpeer_proto::{
     BlobHash, ChannelId, ChapterSegment, CreationManifest, MediaKind, PaymentMethod,
-    SignedEnvelope, SponsorSlotManifest, SponsorTarget, format_handle,
+    SignedEnvelope, SponsorSlotManifest, SponsorTarget, decode_recovery_key,
+    derive_identity_from_passphrase, format_handle,
 };
 use localpeerd::{DaemonRpc, LocalDaemon};
 use serde::{Deserialize, Serialize};
@@ -245,6 +247,10 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .route("/api/vtt/{creator}/{blob}", get(api_caption_vtt))
         .route("/api/watch", post(api_watch))
         .route("/api/publish", post(api_publish))
+        .route("/api/import-takeout-zip", post(api_import_takeout_zip))
+        .route("/api/import-folder", post(api_import_folder))
+        .route("/api/recovery/export", post(api_recovery_export))
+        .route("/api/recovery/restore", post(api_recovery_restore))
         .route("/api/creations/update", post(api_update_creation))
         .route("/api/creations/delete", post(api_delete_creation))
         .route("/api/subscribe", post(api_subscribe))
@@ -1434,6 +1440,8 @@ struct PublishBody {
     caption_vtt_path: Option<String>,
     #[serde(default)]
     kind: String,
+    #[serde(default)]
+    optimize_mode: String,
     title: String,
     #[serde(default)]
     description_md: String,
@@ -1443,6 +1451,50 @@ struct PublishBody {
     duration_ms: Option<u64>,
     #[serde(default)]
     chapters: Vec<ChapterInput>,
+}
+
+/// Optional local GPU / `-movflags +faststart` packaging before importing into `iroh-blobs`.
+/// Returns `(effective_media_path, encoder_used, optional_temp_file_to_cleanup)`.
+async fn maybe_optimize_media(
+    state: &UiState,
+    input: &StdPath,
+    optimize_mode: &str,
+) -> Result<(PathBuf, Option<String>, Option<PathBuf>), String> {
+    let mode = optimize_mode.trim().to_ascii_lowercase();
+    if mode.is_empty() || mode == "original" {
+        return Ok((input.to_path_buf(), None, None));
+    }
+
+    let profile = match mode.as_str() {
+        "faststart" => EncodeProfile {
+            label: format!("faststart-{}", unix_now()),
+            max_width: None,
+            max_height: None,
+            target_bitrate_bps: 0,
+            stream_copy: true,
+        },
+        "gpu_av1" | "gpu_1080p" => EncodeProfile {
+            label: format!("gpu1080p-{}", unix_now()),
+            max_width: Some(1920),
+            max_height: Some(1080),
+            target_bitrate_bps: 4_500_000,
+            stream_copy: false,
+        },
+        _ => return Ok((input.to_path_buf(), None, None)),
+    };
+
+    let stage_dir = state.daemon.node().data_dir().join("uploads");
+    let pipeline = FfmpegMediaPipeline::default();
+    let packaged = pipeline
+        .package_vod(input, &stage_dir, &profile)
+        .await
+        .map_err(|e| format!("GPU/faststart optimization failed: {e}"))?;
+    let out = packaged.output_path.clone();
+    Ok((
+        out.clone(),
+        Some(packaged.encoder_used.ffmpeg_name().to_string()),
+        Some(out),
+    ))
 }
 
 async fn api_publish(
@@ -1458,7 +1510,13 @@ async fn api_publish(
     }
 
     let clean_tags = sanitize_tags(body.tags);
-    let media_path = PathBuf::from(body.file_path.trim());
+    let orig_media_path = PathBuf::from(body.file_path.trim());
+    let (effective_media_path, encoder_used, opt_temp) =
+        match maybe_optimize_media(&state, &orig_media_path, &body.optimize_mode).await {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        };
+
     let thumb_buf = body
         .thumbnail_path
         .as_deref()
@@ -1487,7 +1545,7 @@ async fn api_publish(
         .daemon
         .node()
         .publish_media_full(
-            &media_path,
+            &effective_media_path,
             thumb_buf.as_deref(),
             vtt_buf.as_deref(),
             title,
@@ -1500,7 +1558,10 @@ async fn api_publish(
         )
         .await;
 
-    cleanup_staged_upload(&state, &media_path).await;
+    cleanup_staged_upload(&state, &orig_media_path).await;
+    if let Some(ref opt) = opt_temp {
+        cleanup_staged_upload(&state, opt).await;
+    }
     if let Some(ref tp) = thumb_buf {
         cleanup_staged_upload(&state, tp).await;
     }
@@ -1520,12 +1581,292 @@ async fn api_publish(
                     "slug": env.payload.slug,
                     "blob": env.payload.renditions[0].blob.to_hex(),
                     "has_thumbnail": env.payload.thumbnail_blob.is_some(),
+                    "encoder_used": encoder_used,
                 })),
             )
                 .into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
+}
+
+fn clean_title_from_path(path: &StdPath) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported Video");
+    let cleaned = stem.replace(['_', '-'], " ");
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "Imported Video".to_string()
+    } else {
+        trimmed.chars().take(MAX_TITLE_CHARS).collect()
+    }
+}
+
+fn is_supported_batch_media(path: &StdPath) -> Option<MediaKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "mkv" | "webm" | "mov" | "m4v" => Some(MediaKind::Video),
+        "flac" | "mp3" | "opus" | "m4a" | "wav" => Some(MediaKind::Audio),
+        _ => None,
+    }
+}
+
+async fn batch_publish_media_files(
+    state: &UiState,
+    files: Vec<PathBuf>,
+    tags: Vec<String>,
+    optimize_mode: &str,
+) -> (usize, usize) {
+    let pipeline = FfmpegMediaPipeline::default();
+    let thumb_dir = state.daemon.node().data_dir().join("uploads");
+    let mut published = 0usize;
+    let mut failed = 0usize;
+
+    for file in files.into_iter().take(100) {
+        let Some(kind) = is_supported_batch_media(&file) else {
+            continue;
+        };
+        let title = clean_title_from_path(&file);
+        let (media_path, _, opt_temp) = match maybe_optimize_media(state, &file, optimize_mode).await {
+            Ok(v) => v,
+            Err(_) => (file.clone(), None, None),
+        };
+
+        // Best-effort auto-thumbnail extraction via local FFmpeg for video files.
+        let thumb_temp = if kind == MediaKind::Video {
+            let t_dest = thumb_dir.join(format!("batch-thumb-{}-{published}.jpg", unix_now()));
+            pipeline.extract_thumbnail(&media_path, &t_dest).await.ok()
+        } else {
+            None
+        };
+
+        let res = state
+            .daemon
+            .node()
+            .publish_media_full(
+                &media_path,
+                thumb_temp.as_deref(),
+                None,
+                title,
+                "Imported via LocalPeer Channel Insurance Batch Importer.".to_string(),
+                kind,
+                None,
+                tags.clone(),
+                None,
+                vec![],
+            )
+            .await;
+
+        if let Some(ref opt) = opt_temp {
+            cleanup_staged_upload(state, opt).await;
+        }
+        if let Some(ref tp) = thumb_temp {
+            cleanup_staged_upload(state, tp).await;
+        }
+
+        match res {
+            Ok(env) => {
+                let _ = state
+                    .search
+                    .index_creation(env.author, &env.payload, None)
+                    .await;
+                published += 1;
+            }
+            Err(_) => failed += 1,
+        }
+    }
+    (published, failed)
+}
+
+#[derive(Deserialize)]
+struct TakeoutZipBody {
+    zip_path: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    optimize_mode: String,
+}
+
+/// 100% offline Google Takeout `.zip` archive batch importer (videos + playlists + subscriptions).
+async fn api_import_takeout_zip(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<TakeoutZipBody>,
+) -> impl IntoResponse {
+    let zip_path = PathBuf::from(body.zip_path.trim());
+    if !zip_path.exists() {
+        return (StatusCode::BAD_REQUEST, "Takeout .zip file not found").into_response();
+    }
+    let stage = state
+        .daemon
+        .node()
+        .data_dir()
+        .join("uploads")
+        .join(format!("takeout-{}", unix_now()));
+
+    let report = match ZipTakeoutImporter::new()
+        .import_takeout_zip(&zip_path, &stage)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            cleanup_staged_upload(&state, &zip_path).await;
+            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+        }
+    };
+
+    // Import extracted `subscriptions.csv` if present.
+    let subs_csv = stage.join("subscriptions").join("subscriptions.csv");
+    if let Ok(csv_bytes) = tokio::fs::read(&subs_csv).await
+        && let Ok(parsed) = UniversalSubscriptionImporter::new().import_subscriptions(&csv_bytes)
+    {
+        let mut guard = state.imported_subs.write().await;
+        for item in parsed {
+            if !guard
+                .iter()
+                .any(|e| e.external_channel_id == item.external_channel_id)
+            {
+                guard.push(item);
+            }
+        }
+    }
+
+    let mut video_files = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(stage.join("videos")).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if p.is_file() {
+                video_files.push(p);
+            }
+        }
+    }
+
+    let clean_tags = sanitize_tags(body.tags);
+    let (videos_published, failed) =
+        batch_publish_media_files(&state, video_files, clean_tags, &body.optimize_mode).await;
+
+    let _ = tokio::fs::remove_dir_all(&stage).await;
+    cleanup_staged_upload(&state, &zip_path).await;
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "videos_published": videos_published,
+            "playlists_imported": report.playlists_imported,
+            "subscriptions_imported": report.subscriptions_imported,
+            "failed": failed,
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct ImportFolderBody {
+    folder_path: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    optimize_mode: String,
+}
+
+/// 1-click batch importer scanning a creator's local master video folder into their P2P vault.
+async fn api_import_folder(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<ImportFolderBody>,
+) -> impl IntoResponse {
+    let dir = PathBuf::from(body.folder_path.trim());
+    if !dir.is_dir() {
+        return (StatusCode::BAD_REQUEST, "folder path does not exist or is not a directory")
+            .into_response();
+    }
+
+    let mut media_files = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if p.is_file() && is_supported_batch_media(&p).is_some() {
+                media_files.push(p);
+            }
+        }
+    }
+    media_files.sort();
+    let total_found = media_files.len();
+    let clean_tags = sanitize_tags(body.tags);
+    let (videos_published, failed) =
+        batch_publish_media_files(&state, media_files, clean_tags, &body.optimize_mode).await;
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "total_found": total_found,
+            "videos_published": videos_published,
+            "failed": failed,
+        })),
+    )
+        .into_response()
+}
+
+/// Exports the channel's checksummed `LP1-...` recovery key (POST-only + CSRF-protected).
+async fn api_recovery_export(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "channel_id": state.daemon.node().channel_id().to_hex(),
+        "recovery_key": state.daemon.node().export_recovery_key(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct RecoveryRestoreBody {
+    /// Accepts either a checksummed `LP1-...` recovery key OR a 12+ word recovery passphrase.
+    recovery_input: String,
+}
+
+/// Restores a channel identity into `<data_dir>/identity.key` (backing up any existing key first).
+async fn api_recovery_restore(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<RecoveryRestoreBody>,
+) -> impl IntoResponse {
+    let trimmed = body.recovery_input.trim();
+    let restored = if trimmed.to_ascii_uppercase().starts_with("LP1") {
+        decode_recovery_key(trimmed)
+    } else {
+        derive_identity_from_passphrase(trimmed)
+    };
+
+    let identity = match restored {
+        Ok(id) => id,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+
+    let data_dir = state.daemon.node().data_dir();
+    let key_path = data_dir.join("identity.key");
+    if key_path.exists() {
+        let backup_path = data_dir.join(format!("identity.key.bak.{}", unix_now()));
+        if let Err(e) = tokio::fs::copy(&key_path, &backup_path).await {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to back up existing key: {e}"),
+            )
+                .into_response();
+        }
+    }
+
+    if let Err(e) = tokio::fs::write(&key_path, identity.to_seed_bytes()).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to write restored key: {e}"),
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "restored_channel_id": identity.channel_id().to_hex(),
+            "message": "Channel identity restored! Restart LocalPeer to activate your restored channel.",
+        })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

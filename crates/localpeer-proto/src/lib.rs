@@ -11,6 +11,7 @@ pub mod envelope;
 pub mod handle;
 pub mod identity;
 pub mod pow;
+pub mod recovery;
 pub mod schema;
 
 use thiserror::Error;
@@ -76,6 +77,7 @@ pub use handle::{
 };
 pub use identity::{SigningIdentity, verify_raw};
 pub use pow::{PowStamp, compute_pow, leading_zero_bits, pow_digest, verify_pow};
+pub use recovery::{decode_recovery_key, derive_identity_from_passphrase, encode_recovery_key};
 pub use schema::{
     AdvisoryLabel, CaptionTrack, ChannelProfile, ChannelRoutingMode, ChapterSegment, CommentEntry,
     CreationManifest, CreationRef, DisputeNotice, LicenseKind, LifeboatClaim,

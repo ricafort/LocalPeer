@@ -413,6 +413,11 @@ impl LocalPeerNode {
         self.identity.channel_id()
     }
 
+    /// Exports the node's checksummed `LP1-...` recovery key for offline user backup.
+    pub fn export_recovery_key(&self) -> String {
+        localpeer_proto::encode_recovery_key(&self.identity)
+    }
+
     /// Direct `iroh::EndpointAddr` (EndpointId + local socket addrs + optional relay URL).
     pub fn endpoint_addr(&self) -> EndpointAddr {
         self.endpoint.addr()

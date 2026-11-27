@@ -366,3 +366,38 @@ fn remaining_wire_schemas_sign_and_verify() {
     assert!(LifeboatVerificationTier::Tier2PostBanDomainAndArchiveProof.allows_auto_redirect());
     assert!(!LifeboatVerificationTier::Tier3Unverified.allows_auto_redirect());
 }
+
+#[test]
+fn recovery_key_roundtrip_detects_typos_and_passphrase_enforces_12_words() {
+    use localpeer_proto::{
+        decode_recovery_key, derive_identity_from_passphrase, encode_recovery_key,
+    };
+
+    let orig = test_identity(0x7B);
+    let encoded = encode_recovery_key(&orig);
+    assert!(encoded.starts_with("LP1-"));
+
+    // Exact roundtrip (plus lowercase/whitespace tolerance).
+    let decoded = decode_recovery_key(&encoded.to_lowercase().replace('-', " ")).expect("decode");
+    assert_eq!(decoded.channel_id(), orig.channel_id());
+    assert_eq!(decoded.to_seed_bytes(), orig.to_seed_bytes());
+
+    // Single-character corruption MUST fail the 16-bit BLAKE3 checksum.
+    let mut bad = encoded.clone();
+    let replacement = if bad.ends_with('Z') { '0' } else { 'Z' };
+    bad.pop();
+    bad.push(replacement);
+    assert!(decode_recovery_key(&bad).is_err());
+
+    // Passphrase KDF rejects short phrases (< 12 words) and is deterministic for >= 12 words.
+    assert!(derive_identity_from_passphrase("too short phrase").is_err());
+    let p1 = derive_identity_from_passphrase(
+        "obsidian harbor velvet compass quantum timber granite lantern meadow river falcon beacon",
+    )
+    .expect("12-word phrase");
+    let p2 = derive_identity_from_passphrase(
+        "  OBSIDIAN  harbor velvet compass quantum timber granite lantern meadow river falcon beacon ",
+    )
+    .expect("normalized 12-word phrase");
+    assert_eq!(p1.channel_id(), p2.channel_id());
+}

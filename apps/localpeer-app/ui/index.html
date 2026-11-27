@@ -635,11 +635,46 @@
         </div>
       </section>
 
-      <!-- Studio Tab 2: Content Management -->
+      <!-- Studio Tab 2: Content Management & Channel Insurance Batch Importer -->
       <section id="tab-content" class="panel">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
           <h2>Channel Content</h2>
           <button class="btn" id="btn-content-upload">+ Upload Video</button>
+        </div>
+
+        <!-- One-Click Channel Insurance: Google Takeout .zip & Local Folder Batch Import -->
+        <div class="card" style="border-color:rgba(16,185,129,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <div>
+              <h3>Channel Insurance: Batch Import Archive (100% Offline)</h3>
+              <p class="muted" style="margin-top:4px">Back up your entire YouTube library before any ban — zero Google login, auto-captured 16:9 thumbnails, optional GPU AV1 optimization.</p>
+            </div>
+            <select id="batch-opt-mode" style="width:auto;min-width:210px">
+              <option value="original" selected>Keep Original Quality (Fastest)</option>
+              <option value="faststart">Faststart Remux (-c copy +faststart)</option>
+              <option value="gpu_av1">GPU AV1 1080p (av1_nvenc · Smaller)</option>
+            </select>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <div style="flex:1;min-width:260px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
+              <strong style="font-size:13.5px">1. Import Google Takeout (.zip)</strong>
+              <div class="row" style="margin-top:8px">
+                <input type="file" id="takeout-zip-file" accept=".zip" style="flex:1" />
+                <button class="btn sm" id="btn-import-takeout">Import Takeout .zip</button>
+              </div>
+            </div>
+            <div style="flex:1;min-width:260px;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
+              <strong style="font-size:13.5px">2. Batch Import Master Video Folder</strong>
+              <div class="row" style="margin-top:8px">
+                <input id="batch-folder-path" placeholder="e.g. D:\Videos\YouTube Masters" style="flex:1" />
+                <button class="btn sm" id="btn-import-folder">Import Folder</button>
+              </div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <input id="batch-tags" placeholder="Optional topic tags for imported videos (e.g. local-ai, hardware)" style="max-width:420px" />
+            <span class="muted" id="batch-status"></span>
+          </div>
         </div>
 
         <div class="card" id="edit-creation-card" style="display:none;border-color:rgba(34,211,238,0.45)">
@@ -764,6 +799,28 @@
           </div>
         </div>
 
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <h3>Channel Identity Recovery Key (Back Up Before Upgrading or Switching PCs)</h3>
+          <p class="muted" style="margin-top:4px">
+            Your checksummed <code>LP1-...</code> Recovery Key restores your permanent <code>@handle#tag</code> Ed25519 identity on any new device.
+            Hidden by default so you never leak it while screen-sharing or livestreaming.
+          </p>
+          <div class="row">
+            <input id="recovery-key-box" class="mono" readonly value="••••••••••••••••••••••••••••••••••••••••••••••••••••" style="flex:1;min-width:260px" />
+            <button class="btn secondary" id="btn-reveal-recovery">Reveal Key</button>
+            <button class="btn secondary" id="btn-copy-recovery" style="display:none">Copy Key</button>
+            <button class="btn secondary" id="btn-download-recovery" style="display:none">Download .txt</button>
+          </div>
+          <details class="advanced" style="margin-top:12px">
+            <summary>Restore an existing Channel Identity (LP1-... Recovery Key or 12+ Word Passphrase)</summary>
+            <div class="row">
+              <input id="recovery-restore-input" class="mono" placeholder="Paste LP1-XXXXX-... key or 12+ word passphrase" style="flex:1" />
+              <button class="btn danger sm" id="btn-restore-recovery">Restore Identity</button>
+            </div>
+            <div class="muted" id="recovery-status" style="margin-top:8px"></div>
+          </details>
+        </div>
+
         <details class="advanced">
           <summary>Advanced: ChannelId, Peer Ticket &amp; OBS SuperChat URL</summary>
           <div class="field" style="margin-top:12px">
@@ -830,6 +887,14 @@
                     <option value="video" selected>Standard Video (16:9)</option>
                     <option value="short">Short / Vertical Clip</option>
                     <option value="audio">Audio / Podcast</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Local GPU / Streaming Optimization</label>
+                  <select id="pub-optimize">
+                    <option value="original" selected>Original Quality (Instant · Zero Re-encode)</option>
+                    <option value="faststart">Faststart Remux (-c copy +faststart · Instant Seeking)</option>
+                    <option value="gpu_av1">Hardware GPU AV1 1080p (av1_nvenc · ~60% Smaller)</option>
                   </select>
                 </div>
                 <div class="field">
@@ -1478,6 +1543,7 @@
       const title = document.getElementById("pub-title").value.trim();
       const description_md = document.getElementById("pub-desc").value.trim();
       const kind = document.getElementById("pub-kind").value;
+      const optimize_mode = document.getElementById("pub-optimize").value;
       const visibility = document.getElementById("pub-visibility").value;
       const chapters = parseChaptersText(document.getElementById("pub-chapters").value, detectedDurationMs);
       const vttFile = document.getElementById("pub-vtt-file").files?.[0];
@@ -1535,6 +1601,7 @@
             thumbnail_path: serverThumbPath,
             caption_vtt_path: serverVttPath,
             kind,
+            optimize_mode,
             title,
             description_md,
             tags: editorTags,
@@ -2182,6 +2249,107 @@
       });
       document.getElementById("sp-status").textContent = res.ok ? "Sponsor banner active across catalog!" : "Error: " + (await res.text());
       await refresh();
+    });
+
+    // === Channel Insurance Batch Importers (Takeout .zip & Local Folder) ===
+    document.getElementById("btn-import-takeout").addEventListener("click", async () => {
+      const zipFile = document.getElementById("takeout-zip-file").files?.[0];
+      const out = document.getElementById("batch-status");
+      if (!zipFile) { out.textContent = "Choose a Google Takeout .zip archive first."; return; }
+      const tags = document.getElementById("batch-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      const optimize_mode = document.getElementById("batch-opt-mode").value;
+      out.textContent = "Uploading Takeout .zip to local staging...";
+      try {
+        const up = await uploadBinaryWithProgress(
+          `/api/upload-file?filename=${encodeURIComponent(zipFile.name)}`,
+          zipFile,
+          (loaded, total) => { out.textContent = `Staging Takeout .zip ${Math.round((loaded / total) * 100)}%...`; }
+        );
+        out.textContent = "Extracting videos, thumbnails & subscriptions offline...";
+        const res = await fetch("/api/import-takeout-zip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ zip_path: up.path, tags, optimize_mode }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const r = await res.json();
+        out.textContent = `Imported ${r.videos_published} video(s), ${r.playlists_imported} playlist(s), ${r.subscriptions_imported} subscription(s)!`;
+        document.getElementById("takeout-zip-file").value = "";
+        await refresh();
+      } catch (err) { out.textContent = "Takeout import error: " + err.message; }
+    });
+
+    document.getElementById("btn-import-folder").addEventListener("click", async () => {
+      const folder_path = document.getElementById("batch-folder-path").value.trim();
+      const out = document.getElementById("batch-status");
+      if (!folder_path) { out.textContent = "Enter a local folder path containing your videos."; return; }
+      const tags = document.getElementById("batch-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      const optimize_mode = document.getElementById("batch-opt-mode").value;
+      out.textContent = "Scanning folder, generating 16:9 thumbnails & seeding to vault...";
+      try {
+        const res = await fetch("/api/import-folder", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folder_path, tags, optimize_mode }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const r = await res.json();
+        out.textContent = `Batch complete! Seeded ${r.videos_published} of ${r.total_found} media file(s).`;
+        await refresh();
+      } catch (err) { out.textContent = "Folder import error: " + err.message; }
+    });
+
+    // === Channel Identity Recovery Key Backup & Restore ===
+    let revealedRecoveryKey = null;
+    document.getElementById("btn-reveal-recovery").addEventListener("click", async (e) => {
+      const box = document.getElementById("recovery-key-box");
+      if (revealedRecoveryKey) {
+        revealedRecoveryKey = null;
+        box.value = "••••••••••••••••••••••••••••••••••••••••••••••••••••";
+        e.target.textContent = "Reveal Key";
+        document.getElementById("btn-copy-recovery").style.display = "none";
+        document.getElementById("btn-download-recovery").style.display = "none";
+        return;
+      }
+      const res = await fetch("/api/recovery/export", { method: "POST" });
+      if (!res.ok) return;
+      const data = await res.json();
+      revealedRecoveryKey = data.recovery_key;
+      box.value = revealedRecoveryKey;
+      e.target.textContent = "Hide Key";
+      document.getElementById("btn-copy-recovery").style.display = "inline-block";
+      document.getElementById("btn-download-recovery").style.display = "inline-block";
+    });
+    document.getElementById("btn-copy-recovery").addEventListener("click", (e) => {
+      if (!revealedRecoveryKey) return;
+      navigator.clipboard?.writeText(revealedRecoveryKey);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Key"), 1500);
+    });
+    document.getElementById("btn-download-recovery").addEventListener("click", () => {
+      if (!revealedRecoveryKey || !statusData) return;
+      const txt = `LocalPeer Channel Recovery Backup\nHandle: ${statusData.handle}\nChannelId: ${statusData.channel_id}\nRecovery Key: ${revealedRecoveryKey}\n\nKEEP THIS FILE PRIVATE AND OFFLINE.\n`;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
+      a.download = `localpeer-recovery-${statusData.channel_id.slice(0, 8)}.txt`;
+      a.click();
+    });
+    document.getElementById("btn-restore-recovery").addEventListener("click", async () => {
+      const recovery_input = document.getElementById("recovery-restore-input").value.trim();
+      const out = document.getElementById("recovery-status");
+      if (!recovery_input) { out.textContent = "Paste a LP1-... key or 12+ word passphrase first."; return; }
+      if (!confirm("Restore this channel identity? Your current identity.key will be backed up to identity.key.bak.* first.")) return;
+      const res = await fetch("/api/recovery/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recovery_input }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = `${info.message} (ChannelId: ${info.restored_channel_id.slice(0, 16)}…)`;
+      } else {
+        out.textContent = "Restore error: " + (await res.text());
+      }
     });
 
     refresh().then(() => refreshDiscover(true));

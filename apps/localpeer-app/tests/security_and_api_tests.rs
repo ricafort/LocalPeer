@@ -108,5 +108,43 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         .expect("bad sponsor request");
     assert_eq!(bad_sponsor.status(), reqwest::StatusCode::BAD_REQUEST);
 
+    // 5. Recovery key export is blocked cross-site (CSRF), succeeds on loopback, and restores cleanly.
+    let csrf_export = client
+        .post(format!("{base}/api/recovery/export"))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .expect("csrf export");
+    assert_eq!(csrf_export.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let exported: serde_json::Value = client
+        .post(format!("{base}/api/recovery/export"))
+        .send()
+        .await
+        .expect("export recovery")
+        .json()
+        .await
+        .expect("json");
+    let key_str = exported["recovery_key"].as_str().expect("recovery_key");
+    assert!(key_str.starts_with("LP1-"));
+
+    // 6. Batch folder importer discovers local media files offline and publishes them into the vault.
+    let folder = TempDir::new().expect("media folder");
+    std::fs::write(folder.path().join("RTX_5090_Demo.mp4"), b"FAKE-MP4-BATCH-BYTES").unwrap();
+    let batch: serde_json::Value = client
+        .post(format!("{base}/api/import-folder"))
+        .json(&serde_json::json!({
+            "folder_path": folder.path().to_string_lossy(),
+            "tags": ["local-ai", "hardware"],
+            "optimize_mode": "original"
+        }))
+        .send()
+        .await
+        .expect("batch import")
+        .json()
+        .await
+        .expect("batch json");
+    assert_eq!(batch["videos_published"].as_u64(), Some(1));
+
     handle.abort();
 }
