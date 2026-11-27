@@ -5,6 +5,8 @@
 //! action is defined as a typed RPC request here before `apps/localpeer-app` renders
 //! any UI controls.
 
+pub mod mcp;
+
 use std::future::Future;
 use std::path::{Path, PathBuf};
 

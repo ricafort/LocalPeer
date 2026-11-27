@@ -7,7 +7,10 @@
 //! abstraction so `localpeerd` and `localpeer-app` share one tested P2P engine.
 
 pub mod gateway;
+pub mod membership;
 pub mod node;
+pub mod pkarr_dht;
+pub mod provenance;
 pub mod store;
 pub mod sync;
 
@@ -22,7 +25,18 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use gateway::HttpRangeGateway;
+pub use membership::{
+    decrypt_member_blob, encrypt_member_blob, issue_membership_pass, unseal_membership_pass,
+};
 pub use node::{LocalPeerNode, SubscribeSyncSummary};
+pub use pkarr_dht::{
+    MAX_PKARR_BEP44_BYTES, PkarrChannelPointer, build_signed_pkarr_packet,
+    validate_for_subscriber_republish, verify_and_parse_pkarr_packet,
+};
+pub use provenance::{
+    LifeboatEvidence, ProvenanceRecord, ProvenanceRegistry, ProvenanceVerdict,
+    evaluate_lifeboat_claim,
+};
 pub use store::SqliteReplicaStore;
 pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
 

@@ -285,7 +285,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
         Command::Mcp => {
-            println!("localpeerd mcp stdio server is scheduled for Milestone 3 (SPEC.md §7).");
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            localpeerd::mcp::run_stdio_server(&daemon).await?;
+            daemon.shutdown().await?;
         }
     }
 
