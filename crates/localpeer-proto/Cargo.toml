@@ -1,0 +1,14 @@
+[package]
+name = "localpeer-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure Rust, wasm32-compatible wire schemas, Ed25519 signing, BLAKE3 PoW, and handle derivation for LocalPeer."
+
+[dependencies]
+blake3.workspace = true
+ciborium.workspace = true
+ed25519-dalek.workspace = true
+serde.workspace = true
+thiserror.workspace = true

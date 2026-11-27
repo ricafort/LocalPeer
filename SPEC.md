@@ -362,9 +362,32 @@ Clean-room dark obsidian/slate surfaces with cyan/emerald swarm badges (`Lucide`
 
 ## 7. Phased Milestone Roadmap (Anti-Scope-Creep Sequence)
 
-| Milestone | Scope | Exit Gate |
-| :--- | :--- | :--- |
-| **M1 — Headless P2P Core** | Cargo workspace + `localpeer-proto` (`wasm32` clean) + `localpeer-node` (`iroh 1.5`, `iroh-blobs 0.105`, `iroh-gossip 0.103`, `irpc 1.0`, SQLite sync, HTTP 206 gateway) + `localpeerd` CLI. | Automated integration test: Node A publishes a video + `SponsorSlotManifest`; Node B subscribes, auto-pins, streams via HTTP 206 byte ranges, and posts a PoW-verified comment + Like/Dislike synced back to Node A. |
-| **M2 — Studio & Viewer Desktop MVP** | `localpeer-media` (FFmpeg HW probe + faststart AV1/H.264) + `localpeer-bridge` (Takeout `.zip`, FreeTube/NewPipe/CSV import, offline Atom RSS via `mock-youtube`) + `apps/localpeer-app` (Tauri v2 Viewer + 6-tab Studio). | Single-player Day-1 value: creator imports Takeout or encodes local video with GPU, publishes to `localpeerd`, watches with J/K/L + SponsorSlot card + comments. |
-| **M3 — Discovery, Provenance & Monetization** | `tantivy` search + Pkarr/DNS `@domain` verification + Lookalike shield + `pHash` anti-freebooter + `SignedBoost` OBS alerts + `MembershipPass` encryption + `localpeerd mcp`. | End-to-end test verifying Lookalike detection, encrypted member blob playback, and countersigned SuperChat OBS alert. |
-| **M4 — Live, Edge AI & Sovereign Distribution** | `LiveTransport` (`ChunkedBlobLive` + `iroh-live` MoQ) + local Whisper `.vtt` + ONNX advisory labels + `apps/localpeer-wasm` (`#watch/<hash>`) + Android APK + Ed25519 dual-rail updater. | Complete multi-platform release on `github.com/localpeer` + `localpeer.github.io` with zero cloud bills. |
+| Milestone | Status | Scope | Exit Gate |
+| :--- | :--- | :--- | :--- |
+| **M1A — Workspace & Protocol Core** | **Done** | 8-crate Cargo workspace (`edition = "2024"`, MSRV `1.91`) + full `localpeer-proto` (`wasm32`-pure Ed25519, canonical CBOR `SignedEnvelope<T>`, 3-layer handles, BLAKE3 PoW, all schemas) + locked trait stubs + 3-OS GitHub Actions CI. | `wasm32`, `cargo check`, `clippy -D warnings`, `cargo test` green; single `iroh v1.5.0`, `irpc v1.0.0`, `ed25519-dalek v3.0.0`, `blake3 v1.8.8` in `cargo tree`. |
+| **M1B — Headless Two-Node P2P Core** | **In Progress** | `localpeer-node` (`iroh 1.5` Router, `iroh-blobs 0.105`, `iroh-gossip 0.103`, `irpc 1.0` `SyncRecordsSince`, `SqliteReplicaStore`, auto-pinning LRU, loopback HTTP `206` gateway + `/obs-alerts` SSE) + `localpeerd` CLI. | Automated two-node integration test: Node A publishes a video + `SponsorSlotManifest`; Node B subscribes, auto-pins, streams via HTTP `206` byte ranges, and posts a PoW-verified comment + Like/Dislike synced back to Node A. |
+| **M2 — Studio & Viewer Desktop MVP** | Planned | `localpeer-media` (FFmpeg HW probe + `-movflags +faststart` AV1/H.264) + `localpeer-bridge` (Takeout `.zip`, FreeTube/NewPipe/OPML/CSV import, offline Atom RSS & resumable upload via `mock-youtube`) + `apps/localpeer-app` (Tauri v2 Viewer + 6-tab Studio) + `docs/index.html` (`#watch/<hash>`). | Single-player Day-1 value: creator imports Takeout or encodes local video with GPU, publishes to `localpeerd`, watches with `J/K/L` + `SponsorSlot` card + comments. |
+| **M3 — Discovery, Provenance & Monetization** | Planned | `localpeer-ai` (`tantivy` search + local advisory labels) + Pkarr/DNS `@domain` verification + Lookalike shield + `pHash` anti-freebooter + `SignedBoost` OBS alerts + `MembershipPass` encryption + `localpeerd mcp`. | End-to-end test verifying Lookalike detection, encrypted member blob playback, and countersigned SuperChat OBS alert. |
+| **M4 — Live, Edge AI & Sovereign Distribution** | Planned | `LiveTransport` (`ChunkedBlobLive` + `iroh-live` MoQ) + local Whisper `.vtt` + ONNX advisory labels + Android APK + Ed25519 dual-rail updater. | Complete multi-platform release on `github.com/ricafort/LocalPeer` + `ricafort.github.io/LocalPeer` with zero cloud bills. |
+
+---
+
+## 8. Verified Engineering & Legal Refinements (Locked Nov 27, 2026)
+
+1. **Rust MSRV `1.91` & Sovereign Discovery / Relay Independence:**
+   - Workspace MSRV is `rust-version = "1.91"` (matching `iroh 1.5.0` and lookup crates).
+   - Crypto aligns on a single `ed25519-dalek = "3.0"` (stable `3.0.0`, shared cleanly with `iroh 1.5.0` and `pkarr 9.0.0`) and `blake3 = "1.8.3"` with zero duplicate crypto crates.
+   - `localpeer-node` explicitly wires `iroh-mainline-address-lookup = "0.6"` (serverless BEP-44 DHT), `iroh-mdns-address-lookup = "0.6"` (LAN discovery, plus explicit `EndpointAddr`/Tailscale ticket fallback for multi-NIC Windows WSL2/Hyper-V hosts), and `iroh-relay = "1.5"` (`RelayMode::Custom`) so `LocalPeer` never relies exclusively on n0's rate-limited `presets::N0` relays/DNS.
+2. **Two-Tier `localpeer-sync` (Live Gossip + Historical Anti-Entropy):**
+   - Because `iroh-gossip 0.103` does not replay historical messages to offline peers, `localpeer-node` pairs live gossip push with an `irpc 1.0` `SyncRecordsSince` catch-up handler + periodic `iroh-blobs` SQLite snapshot bundles.
+   - Strict max-payload byte limits and per-author rate caps are enforced **before** writing any inbound record to SQLite.
+3. **Pkarr 1,000-Byte BEP-44 Budget & Subscriber DHT Republishing:**
+   - Mainline DHT (`BEP-44`) enforces a hard 1,000-byte payload ceiling and drops unrefreshed records after a few hours.
+   - `Pkarr` DNS packets stay strictly under 1,000 bytes: endpoint routing, optional vanity proof TXT, and a single 32-byte `BLAKE3` `ChannelRootManifest` hash.
+   - Subscriber auto-pinners may periodically republish a creator's already-signed `Pkarr` `SignedPacket` (preserving the creator's original signature and timestamp) so DHT discovery stays alive while the creator's origin PC is offline.
+4. **Strict 100% On-Device AI Invariant (AU *Digital Duty of Care Bill 2026* Risk Reduction):**
+   - Under Australia's passed *Online Safety Amendment (Digital Duty of Care) Bill 2026* (Section 25B, passed Nov 25, 2026), entities exercising day-to-day control over online/internet-connected AI services face statutory duty-of-care obligations and a private right of action.
+   - `localpeer-ai` MUST remain strictly 100% local/on-device with **zero project-operated cloud AI endpoints** to avoid operating an online AI service (while still treating formal Australian legal review as a pre-public-launch checkpoint rather than assuming blanket statutory immunity).
+5. **Fast-Start Seeking & Cross-OS WebView Codec Guardrails:**
+   - `localpeer-media` mandates `-movflags +faststart` (moving the MP4 `moov` atom to byte 0) or CMAF `fMP4` init segments so loopback `127.0.0.1` HTTP `206` requests seek instantly without fetching tail bytes.
+   - `apps/localpeer-app` probes `AV1` playback at runtime via `MediaSource.isTypeSupported` / `video.canPlayType` inside Tauri 2.12 webviews (WebView2, WKWebView, WebKitGTK) and automatically selects an `H.264`/`HEVC` rendition or software fallback when hardware `AV1` decode is unavailable.

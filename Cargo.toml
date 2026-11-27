@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/localpeer-proto",
+    "crates/localpeer-node",
+    "crates/localpeer-media",
+    "crates/localpeer-ai",
+    "crates/localpeer-bridge",
+    "crates/mock-youtube",
+    "crates/localpeerd",
+    "apps/localpeer-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ricafort/LocalPeer"
+homepage = "https://ricafort.github.io/LocalPeer"
+rust-version = "1.91"
+
+[workspace.dependencies]
+# Internal workspace crates (strict downward dependency graph)
+localpeer-proto = { path = "crates/localpeer-proto" }
+localpeer-node = { path = "crates/localpeer-node" }
+localpeer-media = { path = "crates/localpeer-media" }
+localpeer-ai = { path = "crates/localpeer-ai" }
+localpeer-bridge = { path = "crates/localpeer-bridge" }
+mock-youtube = { path = "crates/mock-youtube" }
+
+# Pure cryptography & deterministic wire serialization (wasm32-compatible)
+blake3 = "1.8.3"
+ciborium = "0.2"
+ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+
+# Unified iroh 1.5 / irpc 1.0 P2P networking stack (verified late 2026)
+# NOTE: Do NOT add iroh-docs 0.101 or irpc-iroh 0.17 (they pin legacy iroh-blobs/irpc).
+iroh = "1.5"
+iroh-blobs = "0.105"
+iroh-gossip = "0.103"
+iroh-mainline-address-lookup = "0.6"
+iroh-mdns-address-lookup = "0.6"
+iroh-relay = "1.5"
+irpc = "1.0"
+pkarr = "9.0"
+
+# Local runtime, storage, search, HTTP loopback & CLI
+axum = "0.8"
+clap = { version = "4.6", features = ["derive"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tantivy = "0.27"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util"] }
+tracing = "0.1"

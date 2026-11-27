@@ -1,0 +1,12 @@
+[package]
+name = "localpeer-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Clean-room desktop and mobile shell for LocalPeer Viewer and the 6-tab LocalPeer Studio."
+
+[dependencies]
+localpeer-proto.workspace = true
+localpeerd = { path = "../../crates/localpeerd" }
+serde.workspace = true

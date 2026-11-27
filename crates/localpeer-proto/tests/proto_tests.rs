@@ -1,0 +1,357 @@
+//! Comprehensive deterministic tests for `localpeer-proto`.
+
+use localpeer_proto::{
+    AdvisoryLabel, BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment,
+    CommentEntry, CreationManifest, CreationRef, DisputeNotice, LicenseKind,
+    LiveSegmentAnnouncement, LookalikeAssessment, LookalikeInput, MediaKind, MediaRendition,
+    MembershipPass, PaymentMethod, PerceptualHash, ProtoError, ReactionEntry, SignedBoost,
+    SignedEnvelope, SigningIdentity, SponsorSlotManifest, SponsorTarget, ThreadModerationList,
+    VanityDomainProof, assess_lookalike, canonical_cbor_bytes, compute_pow, derive_tag,
+    format_dns_txt_record, format_handle, leading_zero_bits, parse_dns_txt_record, parse_handle,
+    verify_handle_matches, verify_pow,
+};
+
+fn test_identity(seed_byte: u8) -> SigningIdentity {
+    SigningIdentity::from_seed([seed_byte; 32])
+}
+
+#[test]
+fn signed_envelope_verifies_and_rejects_tampering() {
+    let creator = test_identity(0x11);
+    let manifest = CreationManifest {
+        slug: "local-llm-power-tuning-2026".to_string(),
+        kind: MediaKind::Video,
+        title: "Tuning Local LLM Throughput".to_string(),
+        description_md: "Zero cloud APIs required.".to_string(),
+        published_at: 1_764_210_000,
+        updated_at: 1_764_210_000,
+        duration_ms: Some(642_500),
+        renditions: vec![MediaRendition {
+            label: "1080p-av1".to_string(),
+            mime_type: "video/mp4".to_string(),
+            blob: BlobHash::of_bytes(b"mock-video-bytes"),
+            byte_len: 16,
+            width: Some(1920),
+            height: Some(1080),
+            bitrate_bps: Some(4_500_000),
+            sha256_mirror: None,
+        }],
+        thumbnail_blob: Some(BlobHash::of_bytes(b"thumb")),
+        captions: vec![CaptionTrack {
+            lang: "en".to_string(),
+            label: "English".to_string(),
+            vtt_blob: BlobHash::of_bytes(b"WEBVTT"),
+        }],
+        chapters: vec![ChapterSegment {
+            start_ms: 0,
+            end_ms: 135_000,
+            title: "Test Hardware".to_string(),
+        }],
+        tags: vec!["local-ai".to_string(), "opensource".to_string()],
+        license: LicenseKind::CcBy4,
+        provenance_phash: Some(PerceptualHash::from_bytes([0xAB; 16])),
+        remixed_from: vec![CreationRef {
+            creator: test_identity(0x22).channel_id(),
+            slug: "upstream-benchmark".to_string(),
+            blob: BlobHash::of_bytes(b"upstream"),
+        }],
+        member_tier_key_id: None,
+        youtube_mirror_video_id: None,
+    };
+
+    let mut env = SignedEnvelope::sign(&creator, 1_764_210_000, manifest).expect("sign");
+    assert!(env.verify().is_ok());
+    assert_eq!(env.author, creator.channel_id());
+
+    // Round-trip through canonical CBOR and confirm hash & verification stay identical.
+    let encoded = canonical_cbor_bytes(&env).expect("encode");
+    let decoded: SignedEnvelope<CreationManifest> =
+        ciborium::from_reader(encoded.as_slice()).expect("decode");
+    assert_eq!(decoded, env);
+    assert!(decoded.verify().is_ok());
+    assert_eq!(
+        decoded.content_hash().expect("hash"),
+        env.content_hash().expect("hash")
+    );
+
+    // Mutating any field must invalidate the Ed25519 signature.
+    env.payload.title.push('!');
+    assert_eq!(env.verify(), Err(ProtoError::InvalidSignature));
+}
+
+#[test]
+fn domain_separation_prevents_cross_type_replay() {
+    let id = test_identity(0x33);
+    let label = AdvisoryLabel {
+        target_hash: BlobHash::of_bytes(b"target"),
+        label: "spam-link".to_string(),
+        confidence_bps: 8500,
+    };
+    let env_label = SignedEnvelope::sign(&id, 100, label).expect("sign label");
+
+    // Reusing the raw signature on a different SignablePayload type MUST fail even with same author/time.
+    let fake_proof = SignedEnvelope {
+        version: env_label.version,
+        author: env_label.author,
+        created_at: env_label.created_at,
+        payload: VanityDomainProof {
+            domain: "example.com".to_string(),
+            seq: 1,
+        },
+        signature: env_label.signature,
+    };
+    assert_eq!(fake_proof.verify(), Err(ProtoError::InvalidSignature));
+}
+
+#[test]
+fn crockford_handle_derivation_and_dns_vanity_parsing() {
+    // Craft a ChannelId whose top 20 bits are 0b10101_00001_11111_00000 => indices [21, 1, 31, 0] => "n1z0"
+    // Bit layout: raw[0] = 10101_000, raw[1] = 01_11111_0, raw[2] = 0000_xxxx (low 4 bits ignored).
+    let mut raw = [0u8; 32];
+    raw[0] = 0b1010_1000;
+    raw[1] = 0b0111_1110;
+    raw[2] = 0b0000_1111; // bottom 4 bits ignored by 20-bit prefix
+    let cid = ChannelId::from_bytes(raw);
+    assert_eq!(derive_tag(&cid), "n1z0");
+
+    let formatted = format_handle("RicafortLabs", &cid).expect("format handle");
+    assert_eq!(formatted, "@ricafortlabs#n1z0");
+
+    let parsed = parse_handle(&formatted).expect("parse handle");
+    assert!(verify_handle_matches(&parsed, &cid));
+
+    // Crockford confusion-tolerance: 'I'/'L' map to '1' and 'O' maps to '0'.
+    let typo_parsed = parse_handle("@ricafortlabs#nIzO").expect("crockford normalization");
+    assert!(verify_handle_matches(&typo_parsed, &cid));
+
+    // DNS TXT record round-trip.
+    let txt = format_dns_txt_record(&cid);
+    assert_eq!(parse_dns_txt_record(&txt).expect("parse txt"), cid);
+    assert!(parse_dns_txt_record("id=deadbeef").is_err());
+}
+
+#[test]
+fn blake3_micro_pow_mines_verifies_and_rejects_underwork() {
+    let author = test_identity(0x44);
+    let comment = CommentEntry {
+        creation_author: test_identity(0x11).channel_id(),
+        creation_slug: "bench-01".to_string(),
+        comment_id: BlobHash::of_bytes(b"comment-1"),
+        parent_id: None,
+        body_md: "Great open-source benchmarks! https://example.org".to_string(),
+        timestamp_ref_ms: Some(42_000),
+        deleted: false,
+        seq: 1,
+        pow: None,
+    };
+
+    let binding = comment.pow_binding_bytes().expect("binding bytes");
+    // 12 bits takes < 2ms in debug mode while exercising real leading-zero verification.
+    let stamp = compute_pow(&binding, 12).expect("mine pow");
+    assert!(verify_pow(&binding, &stamp, 12).is_ok());
+    assert!(verify_pow(&binding, &stamp, 24).is_err());
+
+    // Attaching the PoW stamp does NOT alter pow_binding_bytes().
+    let mut stamped = comment;
+    stamped.pow = Some(stamp);
+    let binding_after = stamped.pow_binding_bytes().expect("binding after");
+    assert_eq!(binding, binding_after);
+    assert!(verify_pow(&binding_after, stamped.pow.as_ref().unwrap(), 12).is_ok());
+
+    let signed = SignedEnvelope::sign(&author, 1_764_210_500, stamped).expect("sign comment");
+    assert!(signed.verify().is_ok());
+    assert_eq!(leading_zero_bits(&[0x00, 0x0f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 12);
+}
+
+#[test]
+fn reaction_validation_and_sponsor_slot_matching() {
+    let voter = test_identity(0x55);
+    let bad_reaction = ReactionEntry {
+        creation_author: test_identity(0x11).channel_id(),
+        creation_slug: "video-1".to_string(),
+        vote: 2,
+        seq: 1,
+        pow: None,
+    };
+    assert_eq!(
+        bad_reaction.validate_vote(),
+        Err(ProtoError::InvalidReactionVote(2))
+    );
+
+    let dislike = ReactionEntry {
+        vote: -1,
+        ..bad_reaction
+    };
+    assert!(dislike.validate_vote().is_ok());
+    assert!(SignedEnvelope::sign(&voter, 200, dislike).expect("sign").verify().is_ok());
+
+    let slot = SponsorSlotManifest {
+        campaign_id: "nov-2026".to_string(),
+        target: SponsorTarget::AllCatalog,
+        sponsor_name: "OpenHardware Co".to_string(),
+        clip_blob: Some(BlobHash::of_bytes(b"sponsor-clip")),
+        insert_at_chapter_index: Some(1),
+        insert_at_ms: Some(135_000),
+        cta_title: "20% off dev kits".to_string(),
+        cta_url: "https://example.org/devkit".to_string(),
+        promo_code: Some("LOCALPEER20".to_string()),
+        active_from: 1000,
+        expires_at: 2000,
+        seq: 1,
+    };
+    assert!(!slot.matches_creation("any-video", 999));
+    assert!(slot.matches_creation("any-video", 1500));
+    assert!(!slot.matches_creation("any-video", 2000));
+}
+
+#[test]
+fn signed_boost_countersig_prevents_spoofing() {
+    let creator = test_identity(0x11);
+    let viewer = test_identity(0x66);
+    let imposter = test_identity(0x77);
+
+    let mut boost = SignedBoost::issue(
+        &creator,
+        "live-stream-1".to_string(),
+        viewer.channel_id(),
+        "Keep building sovereign tools!".to_string(),
+        "10.00 USD".to_string(),
+        "bolt12".to_string(),
+        BlobHash::of_bytes(b"bolt12-preimage"),
+        1_764_220_000,
+    )
+    .expect("issue boost");
+    assert!(boost.verify_countersig().is_ok());
+
+    // Tampering with amount must fail countersig verification.
+    boost.display_amount = "1000.00 USD".to_string();
+    assert_eq!(boost.verify_countersig(), Err(ProtoError::InvalidSignature));
+
+    // A viewer trying to forge a countersig claiming to be `creator` MUST fail.
+    let mut forged = SignedBoost::issue(
+        &imposter,
+        "live-stream-1".to_string(),
+        viewer.channel_id(),
+        "Fake $500 boost".to_string(),
+        "500.00 USD".to_string(),
+        "stripe".to_string(),
+        BlobHash::of_bytes(b"fake"),
+        1_764_220_001,
+    )
+    .expect("issue imposter");
+    forged.creation_author = creator.channel_id();
+    assert_eq!(forged.verify_countersig(), Err(ProtoError::InvalidSignature));
+}
+
+#[test]
+fn lookalike_shield_flags_newer_low_seeder_impersonator_only() {
+    let established = test_identity(0x11).channel_id();
+    let impersonator = test_identity(0x99).channel_id();
+    let av_a = PerceptualHash::from_bytes([0b1010_1010; 16]);
+    let mut av_b_bytes = [0b1010_1010; 16];
+    av_b_bytes[0] ^= 0b0000_0011; // 2-bit Hamming distance (near-identical recompressed avatar)
+    let av_b = PerceptualHash::from_bytes(av_b_bytes);
+    assert_eq!(av_a.hamming_distance(&av_b), 2);
+
+    let assessment = assess_lookalike(&LookalikeInput {
+        candidate_id: impersonator,
+        candidate_slug: "ricafortlabs".to_string(),
+        candidate_avatar: Some(av_b),
+        candidate_in_wot: false,
+        candidate_seeders: 2,
+        candidate_first_seen: 2000,
+        established_id: established,
+        established_slug: "ricafortlabs".to_string(),
+        established_avatar: Some(av_a),
+        established_seeders: 500,
+        established_first_seen: 1000,
+    });
+    assert!(matches!(
+        assessment,
+        LookalikeAssessment::UnverifiedLookalike { .. }
+    ));
+
+    // Same channel or WoT-followed channel is never flagged.
+    let clear = assess_lookalike(&LookalikeInput {
+        candidate_id: established,
+        candidate_slug: "ricafortlabs".to_string(),
+        candidate_avatar: Some(av_a),
+        candidate_in_wot: false,
+        candidate_seeders: 500,
+        candidate_first_seen: 1000,
+        established_id: established,
+        established_slug: "ricafortlabs".to_string(),
+        established_avatar: Some(av_a),
+        established_seeders: 500,
+        established_first_seen: 1000,
+    });
+    assert_eq!(clear, LookalikeAssessment::Clear);
+}
+
+#[test]
+fn remaining_wire_schemas_sign_and_verify() {
+    let creator = test_identity(0x12);
+    let member = test_identity(0x13);
+
+    let profile = ChannelProfile {
+        display_name: "RicafortLabs".to_string(),
+        slug: "ricafortlabs".to_string(),
+        vanity_domain: Some("ricafort.github.io".to_string()),
+        bio: "Local AI & hardware benchmarks.".to_string(),
+        avatar_blob: None,
+        avatar_phash: None,
+        banner_blob: None,
+        topics: vec!["local-ai".to_string()],
+        blossom_mirrors: vec![],
+        payment_links: vec![
+            PaymentMethod::Bolt12Offer {
+                offer: "lno1example".to_string(),
+            },
+            PaymentMethod::FiatLink {
+                label: "Ko-fi".to_string(),
+                url: "https://ko-fi.com/example".to_string(),
+            },
+        ],
+        seq: 1,
+    };
+    assert!(SignedEnvelope::sign(&creator, 10, profile).unwrap().verify().is_ok());
+
+    let mod_list = ThreadModerationList {
+        creation_slug: "bench-01".to_string(),
+        pinned_comment: Some(BlobHash::of_bytes(b"c1")),
+        hearted_comments: vec![BlobHash::of_bytes(b"c1")],
+        hidden_comments: vec![BlobHash::of_bytes(b"spam")],
+        seq: 1,
+    };
+    assert!(SignedEnvelope::sign(&creator, 11, mod_list).unwrap().verify().is_ok());
+
+    let pass = MembershipPass {
+        creator: creator.channel_id(),
+        member: member.channel_id(),
+        tier_id: "pro".to_string(),
+        valid_until: 5000,
+        encrypted_tier_key: vec![1, 2, 3, 4],
+    };
+    assert!(pass.is_active_at(4999));
+    assert!(!pass.is_active_at(5000));
+    assert!(SignedEnvelope::sign(&creator, 12, pass).unwrap().verify().is_ok());
+
+    let dispute = DisputeNotice {
+        target_blob: BlobHash::of_bytes(b"blob"),
+        target_slug: "bench-01".to_string(),
+        claimant_name: "Original Creator".to_string(),
+        claimant_contact: "mailto:legal@example.org".to_string(),
+        claim_summary: "Unlicensed audio stem at 01:12".to_string(),
+        evidence_url: None,
+    };
+    assert!(SignedEnvelope::sign(&member, 13, dispute).unwrap().verify().is_ok());
+
+    let seg = LiveSegmentAnnouncement {
+        stream_slug: "live-01".to_string(),
+        segment_seq: 0,
+        segment_blob: BlobHash::of_bytes(b"cmaf-seg-0"),
+        duration_ms: 2000,
+        is_final: false,
+    };
+    assert!(SignedEnvelope::sign(&creator, 14, seg).unwrap().verify().is_ok());
+}

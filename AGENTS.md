@@ -19,18 +19,21 @@
 
 ## 2. Verified Dependency Baseline (Late 2026 — Do Not Break Alignment)
 
-All Rust crates in the workspace MUST align on the unified `iroh 1.5` / `irpc 1.0` line verified on `crates.io`:
+All Rust crates in the workspace MUST align on Rust MSRV `1.91+` and the unified `iroh 1.5` / `irpc 1.0` line verified on `crates.io`:
 
-- `iroh = "1.5"` (`iroh-base = "1.5"`)
+- `iroh = "1.5"` (`iroh-base = "1.5"`, `iroh-relay = "1.5"`)
 - `iroh-blobs = "0.105"`
 - `iroh-gossip = "0.103"`
+- `iroh-mainline-address-lookup = "0.6"` (serverless BEP-44 DHT; `0.6.1` latest)
+- `iroh-mdns-address-lookup = "0.6"` (LAN mDNS; `0.6.1` latest)
 - `irpc = "1.0"` (native `iroh` transport; **do NOT add legacy `irpc-iroh 0.17`**)
 - `pkarr = "9.0"`
-- `blake3 = "1.8"`
+- `ed25519-dalek = "3.0"` (stable `3.0.0`, shared cleanly with `iroh 1.5` and `pkarr 9.0`)
+- `blake3 = "1.8.3"`
 - `tantivy = "0.27"`
 - `tauri = "2.12"`
 
-> **CRITICAL:** Do **NOT** add `iroh-docs = "0.101"` until upstream releases a version aligned with `iroh-blobs 0.105` + `irpc 1.0`. Metadata and social records sync deterministically via `iroh-gossip` + `iroh-blobs` snapshots + local SQLite/redb.
+> **CRITICAL:** Do **NOT** add `iroh-docs = "0.101"` until upstream releases a version aligned with `iroh-blobs 0.105` + `irpc 1.0`. Metadata and social records sync deterministically via two-tier `localpeer-sync` (`iroh-gossip 0.103` live push + `irpc 1.0` `SyncRecordsSince` catch-up + `iroh-blobs` snapshots + local SQLite). `localpeer-ai` MUST remain 100% local/on-device with zero project-operated cloud AI endpoints.
 
 ---
 

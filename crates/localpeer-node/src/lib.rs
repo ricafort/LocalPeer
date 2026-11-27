@@ -1,0 +1,216 @@
+//! Core P2P node runtime and locked trait boundaries for `LocalPeer`.
+//!
+//! Why this crate exists:
+//! Encapsulates all `iroh 1.5` networking (`iroh-blobs`, `iroh-gossip`, `irpc 1.0`,
+//! `pkarr`), persistent `ReplicaStore` SQLite synchronization, subscriber auto-pinning,
+//! loopback HTTP `206 Partial Content` streaming, and the pluggable `LiveTransport`
+//! abstraction so `localpeerd` and `localpeer-app` share one tested P2P engine.
+
+use std::future::Future;
+use std::path::PathBuf;
+
+use localpeer_proto::{
+    BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, LiveSegmentAnnouncement,
+    ReactionEntry, SignedBoost, SignedEnvelope, SponsorSlotManifest, ThreadModerationList,
+};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// ALPN identifier for LocalPeer catch-up metadata/social state synchronization.
+pub const LOCALPEER_SYNC_ALPN: &[u8] = b"localpeer/sync/1";
+
+/// ALPN identifier for authenticated Studio <-> `localpeerd` `irpc 1.0` control.
+pub const LOCALPEER_RPC_ALPN: &[u8] = b"localpeer/rpc/1";
+
+/// Errors returned by node networking, storage, and live transport operations.
+#[derive(Debug, Error)]
+pub enum NodeError {
+    /// Underlying protocol verification or canonicalization failure.
+    #[error("protocol error: {0}")]
+    Proto(#[from] localpeer_proto::ProtoError),
+
+    /// Comment or reaction from an unknown key failed pre-storage BLAKE3 PoW verification.
+    #[error("rejected unverified peer message: insufficient proof-of-work")]
+    InsufficientPow,
+
+    /// Storage or SQLite replica failure.
+    #[error("storage error: {0}")]
+    Storage(String),
+
+    /// Network transport or blob retrieval failure.
+    #[error("transport error: {0}")]
+    Transport(String),
+
+    /// Requested blob or manifest does not exist locally or on connected peers.
+    #[error("not found: {0}")]
+    NotFound(String),
+}
+
+/// Configuration for a local or 24/7 headless `LocalPeer` node.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NodeConfig {
+    /// Directory storing the SQLite replica DB, blob vault, and key material.
+    pub data_dir: PathBuf,
+    /// Maximum disk space allocated to subscriber auto-pinning (default 10 GiB).
+    pub auto_pin_budget_bytes: u64,
+    /// Minimum BLAKE3 leading-zero PoW bits required for unknown-key comments/reactions.
+    pub unknown_key_pow_bits: u8,
+    /// Port for the loopback HTTP `206 Partial Content` gateway (`0` = ephemeral).
+    pub http_gateway_port: u16,
+    /// Whether this node volunteers to co-seed subscribed channels automatically.
+    pub auto_pin_enabled: bool,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::from(".localpeer"),
+            // 10 GiB default cache budget balances subscriber co-seeding with laptop SSD space.
+            auto_pin_budget_bytes: 10 * 1024 * 1024 * 1024,
+            // 18 bits (~80-120ms on consumer CPU) stops automated spam farms without hurting humans.
+            unknown_key_pow_bits: 18,
+            http_gateway_port: 0,
+            auto_pin_enabled: true,
+        }
+    }
+}
+
+/// Policy governing subscriber auto-pinning and LRU eviction.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AutoPinPolicy {
+    /// Maximum bytes allowed for auto-pinned third-party creator blobs.
+    pub budget_bytes: u64,
+    /// Number of newest creations per subscribed `ChannelId` to keep pinned.
+    pub latest_creations_per_channel: usize,
+    /// On mobile/metered links, prevent background seeding unless unmetered + charging.
+    pub seed_only_on_unmetered_power: bool,
+}
+
+/// Verifiable P2P swarm health and engagement metrics (replaces fakeable passive view counts).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SwarmStats {
+    /// Number of active peers currently streaming or announcing interest in a creation.
+    pub watching_now: u64,
+    /// Number of subscriber peers holding/seeding the creation's blobs.
+    pub peers_seeding: u64,
+    /// Bytes served to peers during the current daemon session.
+    pub bytes_uploaded: u64,
+    /// Bytes downloaded from swarm peers during the current daemon session.
+    pub bytes_downloaded: u64,
+}
+
+/// Deterministic local state store replacing legacy `iroh-docs 0.101`.
+///
+/// Why a dedicated trait instead of `iroh-docs`:
+/// 1. Keeps the workspace cleanly unified on `iroh 1.5` + `iroh-blobs 0.105` + `irpc 1.0`.
+/// 2. Enforces Ed25519 signature verification and pre-storage BLAKE3 micro-PoW checks
+///    BEFORE persisting untrusted comments or reactions to SQLite.
+/// 3. Upholds the non-ban invariant: direct subscriptions always persist and surface
+///    unfiltered, and no method exists to globally ban a `ChannelId`.
+pub trait ReplicaStore: Send + Sync {
+    /// Persist a verified channel profile if its `seq` is newer than the stored copy.
+    fn put_channel_profile(
+        &self,
+        envelope: SignedEnvelope<ChannelProfile>,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Fetch the latest stored profile for a channel.
+    fn get_channel_profile(
+        &self,
+        channel: &ChannelId,
+    ) -> impl Future<Output = Result<Option<SignedEnvelope<ChannelProfile>>, NodeError>> + Send;
+
+    /// Persist a verified creation manifest.
+    fn put_creation(
+        &self,
+        envelope: SignedEnvelope<CreationManifest>,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// List creations published by a specific `ChannelId`, newest first.
+    fn list_creations(
+        &self,
+        channel: &ChannelId,
+    ) -> impl Future<Output = Result<Vec<SignedEnvelope<CreationManifest>>, NodeError>> + Send;
+
+    /// Persist a signed, PoW-verified comment entry.
+    fn put_comment(
+        &self,
+        envelope: SignedEnvelope<CommentEntry>,
+        min_pow_bits: u8,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// List comments on a creation alongside any author-signed `ThreadModerationList`.
+    fn list_comments(
+        &self,
+        creation_author: &ChannelId,
+        creation_slug: &str,
+    ) -> impl Future<Output = Result<Vec<SignedEnvelope<CommentEntry>>, NodeError>> + Send;
+
+    /// Persist a deterministic single-slot LWW Like/Dislike reaction per `(creation, voter)`.
+    fn put_reaction(
+        &self,
+        envelope: SignedEnvelope<ReactionEntry>,
+        min_pow_bits: u8,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Persist an author-signed thread moderation list (Pin/Heart/Hide within THAT thread only).
+    fn put_thread_moderation(
+        &self,
+        envelope: SignedEnvelope<ThreadModerationList>,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Persist a hot-swappable sponsor slot manifest signed by its creator.
+    fn put_sponsor_slot(
+        &self,
+        envelope: SignedEnvelope<SponsorSlotManifest>,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Fetch active, non-expired sponsor slots matching a creation slug at `now_unix`.
+    fn active_sponsor_slots(
+        &self,
+        creator: &ChannelId,
+        creation_slug: &str,
+        now_unix: u64,
+    ) -> impl Future<Output = Result<Vec<SignedEnvelope<SponsorSlotManifest>>, NodeError>> + Send;
+
+    /// Persist a creator-countersigned SuperChat boost (MUST verify `creator_countersig`).
+    fn put_signed_boost(
+        &self,
+        boost: SignedBoost,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Record a direct local subscription to a `ChannelId` (always bypasses spam filters).
+    fn subscribe(
+        &self,
+        channel: ChannelId,
+        auto_pin: bool,
+    ) -> impl Future<Output = Result<(), NodeError>> + Send;
+
+    /// Return all directly subscribed `ChannelId`s.
+    fn list_subscriptions(&self) -> impl Future<Output = Result<Vec<ChannelId>, NodeError>> + Send;
+}
+
+/// Pluggable live-streaming transport trait.
+///
+/// Why this trait exists:
+/// Decouples v0.1 `ChunkedBlobLive` (2-second CMAF/fMP4 chunks over `iroh-blobs` +
+/// `iroh-gossip`) from v0.2 `MoqIrohLive` (`iroh-live` Media-over-QUIC peer tree fanout)
+/// so higher layers never change when upgrading live transport.
+pub trait LiveTransport: Send + Sync {
+    /// Publish a single encoded live segment to the swarm and return its content hash.
+    fn publish_segment(
+        &self,
+        announcement: SignedEnvelope<LiveSegmentAnnouncement>,
+        segment_bytes: Vec<u8>,
+    ) -> impl Future<Output = Result<BlobHash, NodeError>> + Send;
+
+    /// Finalize an active live stream into a permanent VOD blob/manifest reference.
+    fn end_stream(
+        &self,
+        stream_slug: &str,
+    ) -> impl Future<Output = Result<BlobHash, NodeError>> + Send;
+}
+
+// TODO(M1B): Implement `SqliteReplicaStore`, `LocalPeerNode` (iroh 1.5 Router + iroh-blobs +
+// iroh-gossip + localpeer/sync/1), `HttpRangeGateway` (127.0.0.1 HTTP 206), and `AutoPinWorker`.
+// TODO(M4): Implement `ChunkedBlobLive` and `MoqIrohLive` (`iroh-live`) adapters for `LiveTransport`.

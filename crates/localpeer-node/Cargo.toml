@@ -1,0 +1,25 @@
+[package]
+name = "localpeer-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "iroh 1.5 P2P router, iroh-blobs streaming, iroh-gossip sync, ReplicaStore, auto-pinning, and LiveTransport for LocalPeer."
+
+[dependencies]
+localpeer-proto.workspace = true
+axum.workspace = true
+blake3.workspace = true
+iroh.workspace = true
+iroh-blobs.workspace = true
+iroh-gossip.workspace = true
+iroh-mainline-address-lookup.workspace = true
+iroh-mdns-address-lookup.workspace = true
+iroh-relay.workspace = true
+irpc.workspace = true
+pkarr.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

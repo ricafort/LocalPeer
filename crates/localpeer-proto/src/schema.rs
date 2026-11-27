@@ -1,0 +1,544 @@
+//! Canonical LocalPeer wire schemas (`SPEC.md` §2.4–2.6).
+//!
+//! Every top-level signed record implements `SignablePayload` with a distinct domain tag
+//! so `SignedEnvelope<T>` guarantees canonical CBOR serialization and prevents cross-type
+//! signature replay attacks.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    BlobHash, ChannelId, PerceptualHash, PowStamp, ProtoError, SignablePayload, SignatureBytes,
+    SigningIdentity, canonical_cbor_bytes, verify_raw,
+};
+
+/// Non-custodial payment endpoint advertised in a creator's signed `ChannelProfile`.
+///
+/// Zero-custody invariant: LocalPeer software never holds, routes, or taxes funds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaymentMethod {
+    /// Direct Stripe Payment Link, Ko-fi, or PayPal URL.
+    FiatLink { label: String, url: String },
+    /// Serverless static Bitcoin Lightning BOLT 12 offer (`lno1...`).
+    Bolt12Offer { offer: String },
+    /// Static Monero (`XMR`) donation address.
+    Monero { address: String },
+}
+
+/// Signed creator channel metadata synced via gossip/blobs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelProfile {
+    /// Human-readable display name.
+    pub display_name: String,
+    /// Normalized Layer-1 handle slug (`[a-z0-9_-]{3,32}`).
+    pub slug: String,
+    /// Optional Layer-2 verified vanity domain (`ricafortlabs.com` or `ricafort.github.io`).
+    pub vanity_domain: Option<String>,
+    /// Channel biography / links in plain text or Markdown.
+    pub bio: String,
+    /// Optional avatar image blob.
+    pub avatar_blob: Option<BlobHash>,
+    /// Optional perceptual avatar hash used by Layer-3 Lookalike shield.
+    pub avatar_phash: Option<PerceptualHash>,
+    /// Optional channel banner image blob.
+    pub banner_blob: Option<BlobHash>,
+    /// Discovery topic tags (e.g., `"local-ai"`, `"gamedev"`).
+    pub topics: Vec<String>,
+    /// Optional creator-owned passive HTTP / Blossom fallback mirror base URLs (e.g., BYO R2).
+    pub blossom_mirrors: Vec<String>,
+    /// Direct non-custodial viewer-to-creator payment links/offers.
+    pub payment_links: Vec<PaymentMethod>,
+    /// Monotonic sequence number for Last-Write-Wins updates.
+    pub seq: u64,
+}
+
+impl SignablePayload for ChannelProfile {
+    const TYPE_TAG: &'static str = "channel_profile";
+}
+
+/// Supported creation formats unified under one `ChannelId`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKind {
+    /// Long-form horizontal VOD (4K/1440p/1080p MP4/CMAF/AV1/HEVC/H.264).
+    Video,
+    /// Vertical or short-form video clip.
+    ShortClip,
+    /// Live broadcast (transitions to VOD replay on stream end).
+    LiveStream,
+    /// Lossless (FLAC/WAV) or compressed (Opus/MP3/M4A) audio track or podcast.
+    Audio,
+    /// Native Markdown devlog/article with embedded LocalPeer media references.
+    Article,
+    /// Downloadable `.zip` indie game build, WASM demo, `.blend`/`.glb` 3D asset, or source archive.
+    AssetBundle,
+}
+
+/// Machine-readable license attached to every creation manifest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LicenseKind {
+    /// Standard copyright with no blanket redistribution license.
+    AllRightsReserved,
+    /// Creative Commons Attribution 4.0 International.
+    CcBy4,
+    /// Creative Commons Attribution-ShareAlike 4.0 International.
+    CcBySa4,
+    /// MIT License.
+    Mit,
+    /// Apache License 2.0.
+    Apache2,
+    /// Explicitly open for derivative remixes with automatic attribution cards.
+    RemixAllowed { attribution_required: bool },
+}
+
+/// Single encoded rendition or downloadable file belonging to a `CreationManifest`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaRendition {
+    /// Rendition identifier (e.g., `"1080p-av1"`, `"720p-h264"`, `"lossless-flac"`).
+    pub label: String,
+    /// Standard MIME type (e.g., `"video/mp4"`, `"audio/flac"`, `"application/zip"`).
+    pub mime_type: String,
+    /// `iroh-blobs` BLAKE3 root hash.
+    pub blob: BlobHash,
+    /// Exact file size in bytes (used for HTTP `206 Partial Content` range headers).
+    pub byte_len: u64,
+    /// Video/image width in pixels when applicable.
+    pub width: Option<u32>,
+    /// Video/image height in pixels when applicable.
+    pub height: Option<u32>,
+    /// Average bitrate in bits per second when applicable.
+    pub bitrate_bps: Option<u32>,
+    /// Optional SHA-256 hash enabling passive Blossom BUD-01 HTTP fallback mirrors.
+    pub sha256_mirror: Option<BlobHash>,
+}
+
+/// WebVTT subtitle track attached to a creation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptionTrack {
+    /// BCP-47 language tag (e.g., `"en"`, `"ja"`, `"es"`).
+    pub lang: String,
+    /// Human-readable label (e.g., `"English (Local Whisper)"`).
+    pub label: String,
+    /// BLAKE3 hash of the `.vtt` file.
+    pub vtt_blob: BlobHash,
+}
+
+/// Interactive timeline chapter marker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChapterSegment {
+    /// Inclusive start timestamp in milliseconds.
+    pub start_ms: u64,
+    /// Exclusive end timestamp in milliseconds.
+    pub end_ms: u64,
+    /// Chapter heading shown on the hover scrubber.
+    pub title: String,
+}
+
+/// Reference to an upstream creation used to render `"Built with @Creator"` remix cards.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreationRef {
+    /// Upstream creator's permanent `ChannelId`.
+    pub creator: ChannelId,
+    /// Upstream creation's stable slug.
+    pub slug: String,
+    /// Specific BLAKE3 blob referenced.
+    pub blob: BlobHash,
+}
+
+/// Canonical manifest for a published video, livestream VOD, audio track, article, or bundle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreationManifest {
+    /// Creator-scoped stable slug (allows metadata edits without breaking links or comments).
+    pub slug: String,
+    /// Creation media classification.
+    pub kind: MediaKind,
+    /// Creation title.
+    pub title: String,
+    /// Markdown description or full article body.
+    pub description_md: String,
+    /// Initial publish timestamp (Unix seconds).
+    pub published_at: u64,
+    /// Last metadata update timestamp (Unix seconds).
+    pub updated_at: u64,
+    /// Total media duration in milliseconds when applicable.
+    pub duration_ms: Option<u64>,
+    /// Available media renditions / asset blobs (supports multi-bitrate ladders).
+    pub renditions: Vec<MediaRendition>,
+    /// Optional poster/thumbnail blob.
+    pub thumbnail_blob: Option<BlobHash>,
+    /// Attached `.vtt` caption tracks.
+    pub captions: Vec<CaptionTrack>,
+    /// Timeline chapter segments.
+    pub chapters: Vec<ChapterSegment>,
+    /// Topic tags used for decentralized gossip discovery.
+    pub tags: Vec<String>,
+    /// Machine-readable copyright/remix license.
+    pub license: LicenseKind,
+    /// 16-byte perceptual digest for first-seen anti-freebooter provenance.
+    pub provenance_phash: Option<PerceptualHash>,
+    /// Upstream creations remixed or credited by this work.
+    pub remixed_from: Vec<CreationRef>,
+    /// If `Some`, renditions are encrypted with `XChaCha20-Poly1305` for holders of this tier.
+    pub member_tier_key_id: Option<String>,
+    /// Optional YouTube video ID when mirrored via a creator's own `SyndicationTarget`.
+    pub youtube_mirror_video_id: Option<String>,
+}
+
+impl SignablePayload for CreationManifest {
+    const TYPE_TAG: &'static str = "creation_manifest";
+}
+
+/// Threaded Markdown comment on a creation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentEntry {
+    /// Creator of the creation being commented on.
+    pub creation_author: ChannelId,
+    /// Stable slug of the creation being commented on.
+    pub creation_slug: String,
+    /// Deterministic 32-byte comment ID (allows edits/deletes to replace the same slot).
+    pub comment_id: BlobHash,
+    /// Optional parent comment ID for threaded replies.
+    pub parent_id: Option<BlobHash>,
+    /// Comment text in Markdown (sharing external links NEVER triggers an account ban).
+    pub body_md: String,
+    /// Optional clickable `MM:SS` timestamp offset in milliseconds.
+    pub timestamp_ref_ms: Option<u64>,
+    /// Tombstone flag allowing an author to soft-delete their own comment.
+    pub deleted: bool,
+    /// Monotonic edit sequence number for this `comment_id`.
+    pub seq: u64,
+    /// Optional BLAKE3 micro-PoW stamp required when commenter is outside viewer's Web-of-Trust.
+    pub pow: Option<PowStamp>,
+}
+
+impl SignablePayload for CommentEntry {
+    const TYPE_TAG: &'static str = "comment_entry";
+}
+
+impl CommentEntry {
+    /// Returns canonical CBOR bytes excluding `pow` so the PoW stamp binds tightly to
+    /// the comment's target, content, and sequence number without circular dependency.
+    pub fn pow_binding_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut stripped = self.clone();
+        stripped.pow = None;
+        canonical_cbor_bytes(&stripped)
+    }
+}
+
+/// Deterministic single-slot Like (`+1`), Dislike (`-1`), or Clear (`0`) per `(creation, voter)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionEntry {
+    /// Creator of the target creation.
+    pub creation_author: ChannelId,
+    /// Stable slug of the target creation.
+    pub creation_slug: String,
+    /// `+1` = Like, `-1` = Dislike, `0` = Cleared.
+    pub vote: i8,
+    /// Monotonic sequence number for toggling votes cleanly.
+    pub seq: u64,
+    /// Optional BLAKE3 micro-PoW stamp required for unknown keys.
+    pub pow: Option<PowStamp>,
+}
+
+impl SignablePayload for ReactionEntry {
+    const TYPE_TAG: &'static str = "reaction_entry";
+}
+
+impl ReactionEntry {
+    /// Validates that `vote` is strictly one of `-1`, `0`, or `+1`.
+    pub fn validate_vote(&self) -> Result<(), ProtoError> {
+        match self.vote {
+            -1..=1 => Ok(()),
+            other => Err(ProtoError::InvalidReactionVote(other)),
+        }
+    }
+
+    /// Returns canonical CBOR bytes excluding `pow` for micro-PoW mining and verification.
+    pub fn pow_binding_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        self.validate_vote()?;
+        let mut stripped = self.clone();
+        stripped.pow = None;
+        canonical_cbor_bytes(&stripped)
+    }
+}
+
+/// Thread-scoped "living-room" moderation list signed ONLY by the creation's own author.
+///
+/// Non-ban invariant:
+/// Hiding a comment here ONLY affects the default view of THIS creation thread and is
+/// architecturally incapable of banning or penalizing the commenter's own channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadModerationList {
+    /// Creation slug owned by the signing author.
+    pub creation_slug: String,
+    /// Optional comment pinned to the top of the thread.
+    pub pinned_comment: Option<BlobHash>,
+    /// Comments hearted by the creator.
+    pub hearted_comments: Vec<BlobHash>,
+    /// Comments tucked out of default view (viewers retain a local toggle to inspect them).
+    pub hidden_comments: Vec<BlobHash>,
+    /// Monotonic sequence number.
+    pub seq: u64,
+}
+
+impl SignablePayload for ThreadModerationList {
+    const TYPE_TAG: &'static str = "thread_moderation_list";
+}
+
+/// Client-side advisory moderation label emitted by local AI or opt-in Web-of-Trust labelers.
+/// Never deletes blobs or bans channels; viewers toggle label filters locally.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdvisoryLabel {
+    /// Target creation or comment hash.
+    pub target_hash: BlobHash,
+    /// Machine-readable label (e.g., `"spam-link"`, `"nsfw"`, `"ai-slop"`).
+    pub label: String,
+    /// Confidence in basis points (`0..=10000`).
+    pub confidence_bps: u16,
+}
+
+impl SignablePayload for AdvisoryLabel {
+    const TYPE_TAG: &'static str = "advisory_label";
+}
+
+/// Scope targeted by a dynamic, hot-swappable `SponsorSlotManifest`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SponsorTarget {
+    /// Applies dynamically across the creator's entire back catalog (`["*"]`).
+    AllCatalog,
+    /// Applies strictly to the listed creation slugs.
+    Slugs(Vec<String>),
+}
+
+/// Hot-swappable dynamic sponsor clip & CPA card synced without re-encoding master videos.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SponsorSlotManifest {
+    /// Unique campaign identifier.
+    pub campaign_id: String,
+    /// Which creations receive this sponsor slot.
+    pub target: SponsorTarget,
+    /// Sponsor brand name shown transparently to the viewer.
+    pub sponsor_name: String,
+    /// Optional short sponsor video/audio clip (`iroh-blobs` hash).
+    pub clip_blob: Option<BlobHash>,
+    /// Preferred chapter index at which to insert the sponsor spot.
+    pub insert_at_chapter_index: Option<u32>,
+    /// Fallback millisecond timestamp if no chapter index matches.
+    pub insert_at_ms: Option<u64>,
+    /// Call-to-action card headline.
+    pub cta_title: String,
+    /// Call-to-action destination URL.
+    pub cta_url: String,
+    /// Optional viewer promo/discount code for conversion-based (CPA) payouts.
+    pub promo_code: Option<String>,
+    /// Inclusive campaign start timestamp (Unix seconds).
+    pub active_from: u64,
+    /// Exclusive campaign expiry timestamp (Unix seconds); stops rendering automatically.
+    pub expires_at: u64,
+    /// Monotonic sequence number for instant campaign swaps.
+    pub seq: u64,
+}
+
+impl SignablePayload for SponsorSlotManifest {
+    const TYPE_TAG: &'static str = "sponsor_slot_manifest";
+}
+
+impl SponsorSlotManifest {
+    /// Returns `true` when this sponsor slot applies to `creation_slug` at `now_unix`.
+    pub fn matches_creation(&self, creation_slug: &str, now_unix: u64) -> bool {
+        if now_unix < self.active_from || now_unix >= self.expires_at {
+            return false;
+        }
+        match &self.target {
+            SponsorTarget::AllCatalog => true,
+            SponsorTarget::Slugs(slugs) => slugs.iter().any(|s| s == creation_slug),
+        }
+    }
+}
+
+/// Unspoofable SuperChat / paid boost verified by the creator's 24/7 node.
+///
+/// Security invariant:
+/// Players and local OBS Browser Source alerts (`/obs-alerts`) MUST reject any `SignedBoost`
+/// whose `creator_countersig` fails `verify_countersig()` against `creation_author`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedBoost {
+    /// Creator receiving the tip and countersigning the receipt.
+    pub creation_author: ChannelId,
+    /// Target creation or live stream slug.
+    pub creation_slug: String,
+    /// Viewer/supporter public key.
+    pub sender: ChannelId,
+    /// Highlighted chat message.
+    pub message: String,
+    /// Human-readable display amount (e.g., `"5.00 USD"`, `"5000 sats"`).
+    pub display_amount: String,
+    /// Payment rail identifier (`"bolt12"`, `"stripe"`, `"kofi"`).
+    pub payment_rail: String,
+    /// Hash of the underlying payment preimage or webhook event ID (never exposes raw secrets).
+    pub receipt_hash: BlobHash,
+    /// Unix timestamp (seconds) when the creator node verified payment.
+    pub verified_at: u64,
+    /// Ed25519 signature by `creation_author` proving the payment actually settled.
+    pub creator_countersig: SignatureBytes,
+}
+
+#[derive(Serialize)]
+struct SignedBoostBody<'a> {
+    creation_author: &'a ChannelId,
+    creation_slug: &'a str,
+    sender: &'a ChannelId,
+    message: &'a str,
+    display_amount: &'a str,
+    payment_rail: &'a str,
+    receipt_hash: &'a BlobHash,
+    verified_at: u64,
+}
+
+impl SignedBoost {
+    const BOOST_DOMAIN: &'static [u8] = b"localpeer/v1/signed_boost\0";
+
+    /// Construct and countersign a `SignedBoost` using the creator's `SigningIdentity`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue(
+        creator_identity: &SigningIdentity,
+        creation_slug: String,
+        sender: ChannelId,
+        message: String,
+        display_amount: String,
+        payment_rail: String,
+        receipt_hash: BlobHash,
+        verified_at: u64,
+    ) -> Result<Self, ProtoError> {
+        let creation_author = creator_identity.channel_id();
+        let signing_input = Self::build_countersig_input(
+            &creation_author,
+            &creation_slug,
+            &sender,
+            &message,
+            &display_amount,
+            &payment_rail,
+            &receipt_hash,
+            verified_at,
+        )?;
+        let creator_countersig = creator_identity.sign_raw(&signing_input);
+        Ok(Self {
+            creation_author,
+            creation_slug,
+            sender,
+            message,
+            display_amount,
+            payment_rail,
+            receipt_hash,
+            verified_at,
+            creator_countersig,
+        })
+    }
+
+    /// Strictly verifies `creator_countersig` against `self.creation_author`.
+    pub fn verify_countersig(&self) -> Result<(), ProtoError> {
+        let signing_input = Self::build_countersig_input(
+            &self.creation_author,
+            &self.creation_slug,
+            &self.sender,
+            &self.message,
+            &self.display_amount,
+            &self.payment_rail,
+            &self.receipt_hash,
+            self.verified_at,
+        )?;
+        verify_raw(&self.creation_author, &signing_input, &self.creator_countersig)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_countersig_input(
+        creation_author: &ChannelId,
+        creation_slug: &str,
+        sender: &ChannelId,
+        message: &str,
+        display_amount: &str,
+        payment_rail: &str,
+        receipt_hash: &BlobHash,
+        verified_at: u64,
+    ) -> Result<Vec<u8>, ProtoError> {
+        let body = SignedBoostBody {
+            creation_author,
+            creation_slug,
+            sender,
+            message,
+            display_amount,
+            payment_rail,
+            receipt_hash,
+            verified_at,
+        };
+        let cbor = canonical_cbor_bytes(&body)?;
+        let mut out = Vec::with_capacity(Self::BOOST_DOMAIN.len() + cbor.len());
+        out.extend_from_slice(Self::BOOST_DOMAIN);
+        out.extend_from_slice(&cbor);
+        Ok(out)
+    }
+}
+
+/// Time-bound paid membership pass signed by a creator to unlock encrypted member blobs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MembershipPass {
+    /// Creator issuing the membership tier.
+    pub creator: ChannelId,
+    /// Supporter receiving decryption rights and a verified member badge.
+    pub member: ChannelId,
+    /// Creator-defined tier identifier (e.g., `"supporter-tier-1"`).
+    pub tier_id: String,
+    /// Pass expiration timestamp (Unix seconds).
+    pub valid_until: u64,
+    /// `XChaCha20-Poly1305` tier content key sealed to the member's X25519 key.
+    pub encrypted_tier_key: Vec<u8>,
+}
+
+impl SignablePayload for MembershipPass {
+    const TYPE_TAG: &'static str = "membership_pass";
+}
+
+impl MembershipPass {
+    /// Returns `true` if this pass is valid at `now_unix`.
+    pub fn is_active_at(&self, now_unix: u64) -> bool {
+        now_unix < self.valid_until
+    }
+}
+
+/// Signed peer-to-peer copyright dispute delivered directly to a creator's Studio Inbox.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisputeNotice {
+    /// Specific BLAKE3 blob hash in dispute.
+    pub target_blob: BlobHash,
+    /// Creation slug containing the disputed blob.
+    pub target_slug: String,
+    /// Claimant's legal or creator name.
+    pub claimant_name: String,
+    /// Direct contact URI (email or handle) for human resolution.
+    pub claimant_contact: String,
+    /// Summary of the copyright claim.
+    pub claim_summary: String,
+    /// Optional URL or manifest proof supporting first-seen ownership.
+    pub evidence_url: Option<String>,
+}
+
+impl SignablePayload for DisputeNotice {
+    const TYPE_TAG: &'static str = "dispute_notice";
+}
+
+/// Signed announcement for a rolling 2-second CMAF/fMP4 live stream segment (`ChunkedBlobLive`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSegmentAnnouncement {
+    /// Stable slug of the active live stream.
+    pub stream_slug: String,
+    /// Monotonically increasing segment sequence index (`0, 1, 2, ...`).
+    pub segment_seq: u64,
+    /// `iroh-blobs` BLAKE3 hash of the encoded CMAF segment.
+    pub segment_blob: BlobHash,
+    /// Segment duration in milliseconds (nominally `2000`).
+    pub duration_ms: u32,
+    /// True if this segment is the final segment before VOD archival.
+    pub is_final: bool,
+}
+
+impl SignablePayload for LiveSegmentAnnouncement {
+    const TYPE_TAG: &'static str = "live_segment_announcement";
+}
