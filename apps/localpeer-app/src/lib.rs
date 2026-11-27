@@ -224,6 +224,53 @@ pub fn is_safe_external_url(url: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
+/// Parses a native OS `localpeer://` deep-link URI into `("watch" | "channel", sanitized_target)`.
+///
+/// Security invariant:
+/// Strictly validates 64-char hex BLAKE3/ChannelId components so hostile OS URI invocations
+/// can never inject arbitrary query parameters or XSS payloads into the opened loopback URL.
+pub fn parse_localpeer_uri(raw: &str) -> Option<(&'static str, String)> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("localpeer://")
+        .or_else(|| trimmed.strip_prefix("LOCALPEER://"))?;
+    let rest = rest.trim_end_matches('/');
+
+    if let Some(target) = rest.strip_prefix("watch/") {
+        let target = target.trim();
+        if let Some((creator, blob)) = target.split_once('/') {
+            if is_hex64(creator) && is_hex64(blob) {
+                return Some((
+                    "watch",
+                    format!(
+                        "{}/{}",
+                        creator.to_ascii_lowercase(),
+                        blob.to_ascii_lowercase()
+                    ),
+                ));
+            }
+            return None;
+        }
+        if is_hex64(target) {
+            return Some(("watch", target.to_ascii_lowercase()));
+        }
+        return None;
+    }
+
+    if let Some(ch) = rest.strip_prefix("channel/") {
+        let ch = ch.trim();
+        if is_hex64(ch) {
+            return Some(("channel", ch.to_ascii_lowercase()));
+        }
+    }
+
+    None
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Build the clean-room Studio, Discover & Viewer loopback HTTP router bound to `daemon`.
 pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
     let top_encoder = FfmpegMediaPipeline::default()

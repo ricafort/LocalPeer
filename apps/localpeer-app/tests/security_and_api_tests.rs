@@ -8,7 +8,9 @@
 //!    `Referrer-Policy: no-referrer`).
 //! 3. `javascript:` XSS URLs in sponsor CTAs are strictly rejected (`400 Bad Request`).
 
-use localpeer_app::{is_allowed_loopback_origin, is_safe_external_url, serve_local_shell};
+use localpeer_app::{
+    is_allowed_loopback_origin, is_safe_external_url, parse_localpeer_uri, serve_local_shell,
+};
 use localpeer_node::{NodeConfig, RelaySetting};
 use localpeerd::LocalDaemon;
 use tempfile::TempDir;
@@ -25,6 +27,24 @@ fn loopback_origin_and_url_allowlists_block_hostile_inputs() {
     assert!(is_safe_external_url("http://127.0.0.1:8080/local"));
     assert!(!is_safe_external_url("javascript:alert(1)"));
     assert!(!is_safe_external_url("data:text/html,<script>alert(1)</script>"));
+
+    // Native `localpeer://` URI parser strictly allows verified 64-hex targets and rejects XSS/injection.
+    let hex_a = "a".repeat(64);
+    let hex_b = "b".repeat(64);
+    assert_eq!(
+        parse_localpeer_uri(&format!("localpeer://watch/{hex_a}/{hex_b}")),
+        Some(("watch", format!("{hex_a}/{hex_b}")))
+    );
+    assert_eq!(
+        parse_localpeer_uri(&format!("localpeer://watch/{hex_b}")),
+        Some(("watch", hex_b.clone()))
+    );
+    assert_eq!(
+        parse_localpeer_uri(&format!("localpeer://channel/{hex_a}")),
+        Some(("channel", hex_a.clone()))
+    );
+    assert_eq!(parse_localpeer_uri("localpeer://watch/<script>alert(1)</script>"), None);
+    assert_eq!(parse_localpeer_uri("javascript:alert(1)"), None);
 }
 
 #[tokio::test]

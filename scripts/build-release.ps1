@@ -1,4 +1,6 @@
-﻿# Builds optimized Windows release binaries and packages a zero-terminal portable bundle.
+﻿# Builds optimized Windows release binaries and packages a zero-terminal portable bundle
+# including LocalPeer.exe, localpeerd.exe, the MV3 YouTube Lifeboat Browser Companion,
+# and SHA256SUMS.txt verification checksums.
 # Usage: .\scripts\build-release.ps1
 $ErrorActionPreference = "Stop"
 
@@ -8,14 +10,17 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $stage = Join-Path $PSScriptRoot "..\dist\LocalPeer-windows-x86_64"
 $zipPath = Join-Path $PSScriptRoot "..\dist\LocalPeer-windows-x86_64.zip"
+$checksumPath = Join-Path $PSScriptRoot "..\dist\SHA256SUMS.txt"
 
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $stage "browser-companion") -Force | Out-Null
 
 Copy-Item "target\release\localpeer-app.exe" (Join-Path $stage "LocalPeer.exe")
 Copy-Item "target\release\localpeerd.exe" (Join-Path $stage "localpeerd.exe")
 Copy-Item "LICENSE-MIT" (Join-Path $stage "LICENSE-MIT")
 Copy-Item "LICENSE-APACHE" (Join-Path $stage "LICENSE-APACHE")
+Copy-Item "extensions\browser-companion\*" (Join-Path $stage "browser-companion") -Recurse
 
 $readme = @'
 LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable)
@@ -23,6 +28,7 @@ LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable)
 
 1. Double-click `LocalPeer.exe` to launch LocalPeer!
    - Your default web browser opens automatically to http://127.0.0.1:4780
+   - Automatically registers `localpeer://` URI handling for 1-click #watch links
    - Your channel identity and video vault are stored safely in:
      %LOCALAPPDATA%\LocalPeer
 
@@ -31,11 +37,20 @@ LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable)
    - Copy your YouTube Lifeboat Link (`localpeer:@yourhandle#tag`) into your YouTube About bio.
    - Click "2. Content" to batch-import your Google Takeout .zip or master video folder.
 
-3. Headless 24/7 Seedbox CLI:
+3. Install the included YouTube Lifeboat Browser Companion:
+   - Open Chrome / Edge / Brave -> chrome://extensions -> enable Developer Mode
+   - Click "Load unpacked" and select the `browser-companion` folder inside this archive.
+
+4. Headless 24/7 Seedbox CLI:
    `localpeerd.exe --vault .\seedbox start --pin-budget-gb 50 --mirror <YOUR_CHANNEL_ID>`
 '@
 Set-Content -Path (Join-Path $stage "README-QUICKSTART.txt") -Value $readme -Encoding UTF8
 
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 Compress-Archive -Path "$stage\*" -DestinationPath $zipPath
+
+$hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+Set-Content -Path $checksumPath -Value "$hash  LocalPeer-windows-x86_64.zip" -Encoding UTF8
+
 Write-Host "Packaged portable release: $zipPath" -ForegroundColor Green
+Write-Host "SHA256: $hash" -ForegroundColor Cyan

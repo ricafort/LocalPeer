@@ -1,27 +1,110 @@
 # LocalPeer
 
-**Local-first, global P2P creator media app, Studio, and 24/7 sovereign seed node.**
+**Local-first, global P2P creator media app, Studio, Live Streaming control room, and 24/7 sovereign seed node.**
 
-`LocalPeer` is a 100% open-source (`MIT OR Apache-2.0`), zero-server peer-to-peer platform built in Rust on top of `iroh 1.5` and `Tauri v2`. Creators publish videos, live streams, lossless audio, Markdown devlogs, and asset bundles directly from their own hardware—with subscriber auto-pinning, local-GPU encoding, client-side non-ban moderation, hot-swappable sponsor slots, and zero-risk YouTube backup/companion tooling.
+`LocalPeer` is a 100% open-source (`MIT OR Apache-2.0`), zero-server peer-to-peer platform built in Rust on **`iroh 1.5`**, **`iroh-blobs 0.105`**, **`iroh-gossip 0.103`**, **`irpc 1.0`**, **`pkarr 9.0`**, and **`tantivy 0.27`**.
+
+Creators run LocalPeer **alongside YouTube today** as free **Channel Insurance**: publish 4K videos, live streams, playlists, and 0%-cut members-only episodes directly from your own hardware—with zero central servers, zero cloud hosting bills, and zero automated AI account bans.
 
 ---
 
-## Core Pillars
+## 60-Second Quick Start
 
-- **Zero Central Servers / Zero Account Bans:** Channels are permanent `Ed25519` cryptographic identities (`ChannelId`). Moderation is strictly client-side (advisory labels, viewer mute lists, micro-PoW for unknown keys) or thread-scoped (`ThreadModerationList`).
-- **Global P2P Swarming (`iroh 1.5`):** Direct encrypted QUIC connections with NAT traversal, 16 KiB `BLAKE3` Merkle-verified streaming (`iroh-blobs`), subscriber auto-pinning within a user-chosen disk budget, and local HTTP `206 Partial Content` playback.
-- **Local-GPU Creator Studio:** Auto-detects `av1_nvenc`, `av1_amf`, `av1_qsv`, and `videotoolbox` alongside local Whisper `.vtt` captions and headless `localpeerd` CLI / `irpc 1.0` / MCP automation.
-- **0%-Cut Sovereign Monetization:** Hot-swappable `SponsorSlotManifest`s (swap sponsor clips across your entire back catalog with zero re-encoding), direct Stripe/Ko-fi/PayPal + `BOLT 12` / `XMR` links, and countersigned `SignedBoost` OBS alerts.
-- **Non-Exclusive YouTube Flight Recorder:** Offline Google Takeout `.zip` vault importer, unified FreeTube/NewPipe/OPML/CSV subscription inbox, single-folder dual publishing, and single-encode OBS simulcasting.
+### Option A — Portable Binary (Zero Terminal)
+1. Download the latest archive for Windows, macOS, or Linux from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases) (or build locally on Windows with `.\scripts\build-release.ps1`).
+2. Launch **`LocalPeer`** (`LocalPeer.exe` on Windows).
+   - Your default browser opens automatically to `http://127.0.0.1:4780`.
+   - Your Ed25519 identity and BLAKE3 vault persist cleanly in `%LOCALAPPDATA%\LocalPeer` (Windows), `~/Library/Application Support/LocalPeer` (macOS), or `~/.local/share/localpeer` (Linux).
+   - Registers `localpeer://watch/...` native deep-link handling automatically (per-user, no admin required).
+
+### Option B — Build & Run From Source (Rust `1.91+`)
+```bash
+git clone https://github.com/ricafort/LocalPeer.git
+cd LocalPeer
+cargo run -p localpeer-app
+```
+
+### Option C — 24/7 Headless Seedbox (Mini-PC / Raspberry Pi / NAS / VPS)
+Keep your channel online 24/7 even while your main workstation is asleep:
+```bash
+# Docker Compose
+MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> docker compose up -d
+
+# Or direct CLI binary
+localpeerd --vault ./seedbox start --pin-budget-gb 50 --mirror <YOUR_64_HEX_CHANNEL_ID>
+```
+
+---
+
+## What's Inside
+
+### Viewer & Discovery (Zero Central Servers)
+- **Global Serverless Discovery:** LAN mDNS + `iroh-gossip` mesh + `BEP-44` BitTorrent Mainline DHT keyword, `@handle`, and `#topic` search.
+- **Instant Progressive 4K Streaming:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) starts playback and seeks mid-file in ~1 second without downloading multi-GB files upfront.
+- **Familiar Clean-Room Watch Experience:** 2-column Watch Page, Up Next + Autoplay, Theater Mode (`T`), Playback Speed, PiP, `J`/`K`/`L` hotkeys, Timeline Chapters, WebVTT Subtitles, Clickable Timestamps, Threaded Replies, Watch History, Watch Later, Liked Videos, and binge-watching **Playlists / Series**.
+- **Day-1 RSS Subscriptions Feed:** Import YouTube `subscriptions.csv`, FreeTube `.db`, NewPipe `.json`, or OPML (100% offline, zero Google login) and poll unauthenticated public Atom feeds—automatically upgrading mirrored videos to ad-free native P2P.
+
+### LocalPeer Studio (0% Platform Cut)
+- **Channel Insurance Batch Importers:** 1-click offline Google Takeout `.zip` and local Master Video Folder batch importers with auto-captured 16:9 thumbnails and optional local GPU encoding (`av1_nvenc`, `av1_amf`, `av1_qsv`, `videotoolbox`, `-movflags +faststart`).
+- **Live Streaming Studio (OBS RTMP + Browser Go-Live):**
+  - Stream from OBS Studio to `rtmp://127.0.0.1:19350/live` (2-second CMAF/fMP4 P2P chunks + optional single-encode RTMP simulcast) OR go live directly from your browser screen/webcam with zero OBS setup.
+  - Transparent **OBS Browser Source SuperChat Overlay** (`/obs-overlay`) driven by Ed25519 creator-countersigned `SignedBoost` alerts—immune to spoofing.
+  - Automatically concatenates every live stream into a permanent BLAKE3 VOD replay the instant you end.
+- **0%-Cut Encrypted Members-Only Videos (`XChaCha20-Poly1305`):** Publish supporter-only videos encrypted locally and issue X25519-sealed `LP_PASS1` pass tokens directly to fans (zero 30% platform cut).
+- **Hot-Swappable Sponsor Slots & Direct Tip Links:** Swap sponsor cards across your entire back catalog with zero re-encoding, plus direct Stripe/Ko-fi/PayPal and Bitcoin Lightning `BOLT 12` / Monero links.
+- **100% On-Device AI (`localpeer-ai`):** Local `tantivy` full-text search (indexing spoken `.vtt` dialogue), local Whisper `.vtt` auto-captions (`<data_dir>/models/ggml-base.en.bin`), 1-click chapter suggestion, and a toggleable client-side Advisory Spam Shield that **never** bans accounts or filters direct subscriptions.
+- **Checksummed `LP1-...` Recovery Key:** Back up or restore your permanent Ed25519 `@handle#tag` across devices cleanly.
+
+### YouTube Lifeboat Browser Companion (MV3)
+1. Open `chrome://extensions` (Chrome / Edge / Brave) and enable **Developer mode**.
+2. Click **Load unpacked** and select `extensions/browser-companion`.
+3. Visit any YouTube video or channel while LocalPeer is running:
+   - Mirrored videos display **"Watch Ad-Free in LocalPeer P2P"** at your exact playback timestamp.
+   - Terminated YouTube channels display **"Channel Removed — Recover in LocalPeer P2P"**.
+
+---
+
+## Architecture & Workspace Map
+
+```text
+crates/localpeer-proto    Pure Rust + wasm32 schemas, Ed25519 envelopes, BLAKE3 PoW, LP1 recovery keys
+crates/localpeer-node     iroh 1.5 router, progressive Bao HTTP 206 gateway, SQLite sync, Live & XChaCha20 memberships
+crates/localpeer-media    Local GPU FFmpeg probe/encoder, 2s CMAF RTMP ingest & simulcast tee, pHash provenance
+crates/localpeer-ai       100% local tantivy transcript search, Whisper .vtt captioner, chapter suggester, spam shield
+crates/localpeer-bridge   Offline Google Takeout .zip & FreeTube/NewPipe/OPML importers, unauthenticated Atom RSS
+crates/mock-youtube       100% offline localhost test double for resumable uploads & Atom XML RSS (dev/test only)
+crates/localpeerd         Headless 24/7 daemon: CLI, irpc 1.0, MCP server, --mirror seedbox mode
+apps/localpeer-app        Zero-terminal launcher, hardened loopback Studio/Viewer shell, localpeer:// URI handler
+docs/index.html           Zero-server GitHub Pages #watch/<creator>/<blake3> deep-link launcher
+extensions/browser-companion  Manifest V3 YouTube Lifeboat Companion extension
+```
+
+---
+
+## Security & Non-Ban Guarantees
+
+- **Zero Central Servers / Zero Kill Switch:** Direct subscriptions (`ChannelId`) always bypass heuristic filters and rate limits.
+- **Hardened Loopback Shell:** Strict `127.0.0.1` binding, same-origin CSRF protection (`Origin` + `Sec-Fetch-Site`), `CSP`, `X-Frame-Options: DENY`, `nosniff`, and `https://`/`http://` URL allowlisting.
+- **Strict Offline Google/YouTube Quarantine:** Zero embedded Google OAuth client secrets, zero Google login required, and 100% offline test suite.
+
+---
+
+## Verification Gates
+
+```bash
+cargo check --workspace
+cargo check -p localpeer-proto --target wasm32-unknown-unknown
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
 
 ---
 
 ## Documentation
 
-- **[VISION_AND_PRD.md](./VISION_AND_PRD.md)** — Product vision, personas, functional requirements, monetization, legal safe-harbor, and reference 24/7 mini-PC hardware targets.
-- **[SPEC.md](./SPEC.md)** — Canonical Rust wire schemas, ALPN protocol architecture, offline bridge contracts, Studio layout, and phased Milestone 1–4 roadmap.
-- **[AGENTS.md](./AGENTS.md)** — Engineering invariants, verified `iroh 1.5` / `irpc 1.0` crate baseline, 8-crate workspace layout, and verification gates.
-- **[artifacts/research_and_validation.md](./artifacts/research_and_validation.md)** — Exhaustive competitive landscape audit, market demand validation, legal/technical risk analysis, and `crates.io` dependency verification.
+- **[VISION_AND_PRD.md](./VISION_AND_PRD.md)** — Product vision, personas, non-ban philosophy, monetization, and reference hardware.
+- **[SPEC.md](./SPEC.md)** — Canonical Rust wire schemas, ALPN protocols, Studio architecture, and roadmap.
+- **[AGENTS.md](./AGENTS.md)** — Engineering invariants, dependency baseline, and workspace guardrails.
 
 ---
 

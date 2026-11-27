@@ -13,36 +13,89 @@ permissions:
 
 jobs:
   build-binaries:
-    name: Build (${{ matrix.target }})
+    name: Package (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            app_name: LocalPeer
+            daemon_name: localpeerd
             ext: ""
+            archive: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
+            app_name: LocalPeer
+            daemon_name: localpeerd
             ext: ""
+            archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            app_name: LocalPeer.exe
+            daemon_name: localpeerd.exe
             ext: ".exe"
+            archive: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build release binaries (localpeerd + localpeer-app)
+      - name: Build optimized release binaries (localpeer-app + localpeerd)
         run: cargo build --release -p localpeerd -p localpeer-app
-      - name: Stage release artifacts
+      - name: Stage portable bundle + MV3 browser companion
         shell: bash
         run: |
-          mkdir -p dist
-          cp "target/release/localpeerd${{ matrix.ext }}" "dist/localpeerd-${{ matrix.target }}${{ matrix.ext }}"
-          cp "target/release/localpeer-app${{ matrix.ext }}" "dist/localpeer-app-${{ matrix.target }}${{ matrix.ext }}"
+          BUNDLE="LocalPeer-${{ matrix.target }}"
+          STAGE="dist/${BUNDLE}"
+          mkdir -p "${STAGE}/browser-companion"
+          cp "target/release/localpeer-app${{ matrix.ext }}" "${STAGE}/${{ matrix.app_name }}"
+          cp "target/release/localpeerd${{ matrix.ext }}" "${STAGE}/${{ matrix.daemon_name }}"
+          cp LICENSE-MIT LICENSE-APACHE "${STAGE}/"
+          cp -r extensions/browser-companion/* "${STAGE}/browser-companion/"
+          cat > "${STAGE}/README-QUICKSTART.txt" <<'EOF'
+          LocalPeer — Sovereign Peer-to-Peer Video & Studio
+          =================================================
+          1. Launch LocalPeer (your default browser opens http://127.0.0.1:4780 automatically).
+          2. Back up your LP1-... Recovery Key in Studio -> 6. Customization -> Reveal Key.
+          3. Load the included `browser-companion` folder in Chrome/Edge/Brave (Developer Mode -> Load unpacked)
+             for 1-click YouTube Lifeboat switching & post-ban channel recovery.
+          4. Run a 24/7 seedbox with:
+             localpeerd --vault ./seedbox start --pin-budget-gb 50 --mirror <YOUR_CHANNEL_ID>
+          EOF
+
+          mkdir -p release-assets
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            powershell -Command "Compress-Archive -Path '${STAGE}/*' -DestinationPath 'release-assets/${BUNDLE}.zip' -Force"
+          else
+            tar -czf "release-assets/${BUNDLE}.tar.gz" -C dist "${BUNDLE}"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: localpeer-${{ matrix.target }}
-          path: dist/*
+          name: release-${{ matrix.target }}
+          path: release-assets/*
+
+  publish-github-release:
+    name: Publish GitHub Release & Checksums
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd all-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" all-assets/* \
+            --title "LocalPeer ${GITHUB_REF_NAME}" \
+            --generate-notes
 
   deploy-pages:
     name: Deploy docs/index.html to GitHub Pages
