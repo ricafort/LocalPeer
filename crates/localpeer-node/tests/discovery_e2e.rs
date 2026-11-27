@@ -151,3 +151,42 @@ async fn p2p_gossip_discovery_metadata_pull_and_ondemand_blob_fetch() {
     node_b.shutdown().await.expect("shutdown b");
     node_a.shutdown().await.expect("shutdown a");
 }
+
+#[test]
+fn dht_directory_slots_encode_under_1000_bytes_and_map_human_queries() {
+    use localpeer_node::{
+        MAX_PKARR_BEP44_BYTES, MAX_SLOT_CHANNELS, encode_directory_packet,
+        extract_search_keywords, parse_directory_packet, query_to_dht_slots,
+    };
+
+    // Packing 15 ChannelIds must cap cleanly at MAX_SLOT_CHANNELS (12) and stay <= 1,000 bytes.
+    let channels: Vec<_> = (1u8..=15)
+        .map(|i| SigningIdentity::from_seed([i; 32]).channel_id())
+        .collect();
+    let packet = encode_directory_packet("word:5090", &channels, None).expect("encode slot");
+    assert!(packet.encoded_packet().len() <= MAX_PKARR_BEP44_BYTES);
+
+    let decoded = parse_directory_packet(&packet);
+    assert_eq!(decoded.len(), MAX_SLOT_CHANNELS);
+    assert_eq!(decoded[0], channels[0]);
+    assert_eq!(decoded[11], channels[11]);
+
+    // Human-friendly search queries map to handle, topic, and keyword slots without hex IDs.
+    assert_eq!(query_to_dht_slots("@alice#vpd4", None), vec!["handle:alice"]);
+    assert_eq!(
+        query_to_dht_slots("WiCi One RTX 5090", Some("local-ai")),
+        vec![
+            "word:wici",
+            "word:one",
+            "word:rtx",
+            "word:5090",
+            "topic:local-ai"
+        ]
+    );
+    assert_eq!(query_to_dht_slots("", None), vec!["global"]);
+
+    let kws = extract_search_keywords("How to build Local AI on RTX 5090 with 4TB VRAM");
+    assert!(kws.contains(&"rtx".to_string()));
+    assert!(kws.contains(&"5090".to_string()));
+    assert!(!kws.contains(&"how".to_string()));
+}

@@ -1,13 +1,10 @@
 //! Clean-room UI shell and local Studio/Discovery API bridge for `LocalPeer`.
 //!
-//! Wires `LocalDaemon`, live `iroh-gossip` + Mainline DHT / LAN mDNS P2P discovery,
-//! `TantivySearchIndex` (`localpeer-ai`), `FfmpegMediaPipeline` (`localpeer-media`), and
-//! `UniversalSubscriptionImporter` (`localpeer-bridge`) into a loopback-only (`127.0.0.1`)
-//! web/Tauri shell with:
-//! - Discover & Search (live P2P network + local `tantivy` BM25 search, topic pills, direct DHT lookup)
-//! - Subscriptions & Import (direct `iroh` Peer Ticket / ChannelId subscribe + CSV/NewPipe/FreeTube/OPML)
-//! - Cinema Player (`J/K/L` hotkeys, on-demand P2P blob fetch, HTTP `206` streaming, SponsorSlot)
-//! - 6-Tab `LocalPeer Studio`
+//! Wires `LocalDaemon`, serverless BitTorrent Mainline DHT keyword/handle/topic search,
+//! live `iroh-gossip` + LAN mDNS discovery, streaming drag-and-drop uploads with 16:9
+//! thumbnail blobs, `TantivySearchIndex` (`localpeer-ai`), `FfmpegMediaPipeline`
+//! (`localpeer-media`), and `UniversalSubscriptionImporter` (`localpeer-bridge`) into a
+//! loopback-only (`127.0.0.1`) web/Tauri shell.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -16,10 +13,12 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
-use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Json};
+use axum::body::Body;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
+use futures_util::StreamExt;
 use localpeer_ai::{SearchIndex, TantivySearchIndex};
 use localpeer_bridge::{
     ImportedSubscription, SubscriptionImporter, UniversalSubscriptionImporter,
@@ -28,10 +27,11 @@ use localpeer_media::{FfmpegMediaPipeline, MediaPipeline};
 use localpeer_node::{DiscoveryNotification, NodeError, ReplicaStore, node::parse_peer_target};
 use localpeer_proto::{
     BlobHash, ChannelId, CreationManifest, MediaKind, SignedEnvelope, SponsorSlotManifest,
-    SponsorTarget,
+    SponsorTarget, format_handle,
 };
 use localpeerd::{DaemonRpc, LocalDaemon};
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
@@ -40,6 +40,9 @@ pub const STUDIO_INDEX_HTML: &str = include_str!("../ui/index.html");
 
 /// Public privacy-preserving GitHub Pages deep-link launcher base URL.
 const SHARE_LINK_BASE: &str = "https://ricafort.github.io/LocalPeer/#watch/";
+
+/// Maximum thumbnail upload/fetch size (5 MiB).
+const MAX_THUMBNAIL_BYTES: usize = 5 * 1024 * 1024;
 
 /// Canonical 6-tab navigation sidebar for `LocalPeer Studio` (`SPEC.md` §6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +103,7 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
     let search = Arc::new(TantivySearchIndex::open_in_memory().expect("open in-memory tantivy"));
 
     // Seed the local `tantivy` search index with all creations already stored in SQLite
-    // plus any remote creations already discovered via LAN mDNS or P2P gossip.
+    // plus any remote creations already discovered via LAN mDNS, DHT, or P2P gossip.
     let mut channels = vec![daemon.node().channel_id()];
     if let Ok(subs) = daemon.node().store().list_subscriptions().await {
         channels.extend(subs);
@@ -141,12 +144,21 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         imported_subs: RwLock::new(Vec::new()),
     });
 
+    // Separate upload routes with `DefaultBodyLimit::disable()` so multi-GB 4K videos stream
+    // directly to disk without buffering into RAM or hitting Axum's 2 MiB default body limit.
+    let upload_routes = Router::new()
+        .route("/api/upload-file", post(api_upload_file))
+        .route("/api/upload-thumbnail", post(api_upload_thumbnail))
+        .layer(DefaultBodyLimit::disable());
+
     Router::new()
         .route("/", get(|| async { Html(STUDIO_INDEX_HTML) }))
         .route("/api/status", get(api_status))
+        .route("/api/profile", post(api_update_profile))
         .route("/api/discover", get(api_discover))
         .route("/api/discover-peer", post(api_discover_peer))
         .route("/api/discovery-settings", post(api_discovery_settings))
+        .route("/api/thumb/{creator}/{blob}", get(api_thumbnail))
         .route("/api/watch", post(api_watch))
         .route("/api/publish", post(api_publish))
         .route("/api/subscribe", post(api_subscribe))
@@ -155,6 +167,7 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .route("/api/comment", post(api_comment))
         .route("/api/react", post(api_react))
         .route("/api/sponsor", post(api_sponsor))
+        .merge(upload_routes)
         .with_state(state)
 }
 
@@ -186,6 +199,9 @@ struct CreationDto {
     description_md: String,
     tags: Vec<String>,
     blob: String,
+    byte_len: u64,
+    duration_ms: Option<u64>,
+    thumbnail_url: Option<String>,
     stream_url: String,
     share_url: String,
     published_at: u64,
@@ -213,6 +229,11 @@ fn manifest_to_dto(
         .get(&env.author)
         .cloned()
         .unwrap_or_else(|| format!("{}…", &creator_hex[..12]));
+    let thumbnail_url = env
+        .payload
+        .thumbnail_blob
+        .map(|tb| format!("/api/thumb/{}/{}", creator_hex, tb.to_hex()));
+
     Some(CreationDto {
         creator: creator_hex,
         creator_handle,
@@ -221,6 +242,9 @@ fn manifest_to_dto(
         title: env.payload.title,
         description_md: env.payload.description_md,
         tags: env.payload.tags,
+        byte_len: first.byte_len,
+        duration_ms: env.payload.duration_ms,
+        thumbnail_url,
         stream_url: state.daemon.node().http_blob_url(&first.blob),
         share_url: format!("{SHARE_LINK_BASE}{blob_hex}"),
         blob: blob_hex,
@@ -228,11 +252,25 @@ fn manifest_to_dto(
     })
 }
 
+async fn current_local_handle(state: &UiState) -> (String, String, String) {
+    let ch = state.daemon.node().channel_id();
+    if let Ok(Some(prof)) = state.daemon.node().store().get_channel_profile(&ch).await {
+        let handle = format_handle(&prof.payload.slug, &ch).unwrap_or_else(|_| "@creator".into());
+        return (handle, prof.payload.display_name, prof.payload.bio);
+    }
+    let fallback = state
+        .daemon
+        .status()
+        .await
+        .map(|s| s.handle)
+        .unwrap_or_else(|_| "@creator".into());
+    (fallback, "LocalPeer Creator".to_string(), String::new())
+}
+
 async fn build_handle_map(state: &UiState) -> HashMap<ChannelId, String> {
     let mut map = HashMap::new();
-    if let Ok(st) = state.daemon.status().await {
-        map.insert(st.channel_id, st.handle);
-    }
+    let (local_handle, _, _) = current_local_handle(state).await;
+    map.insert(state.daemon.node().channel_id(), local_handle);
     for peer in state.daemon.node().discovered_peers() {
         if let Some(handle) = peer.handle {
             map.insert(peer.channel_id, handle);
@@ -263,6 +301,7 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let Ok(status) = state.daemon.status().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let (handle, display_name, bio) = current_local_handle(&state).await;
     let handle_map = build_handle_map(&state).await;
     let creations = collect_channel_creations(&state, &status.channel_id, "local", &handle_map).await;
     let p2p_subscriptions: Vec<String> = state
@@ -301,8 +340,10 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
 
     Json(serde_json::json!({
         "channel_id": status.channel_id.to_hex(),
-        "handle": status.handle,
-        "lifeboat_bio_snippet": format!("localpeer:{}", status.handle),
+        "handle": handle,
+        "display_name": display_name,
+        "bio": bio,
+        "lifeboat_bio_snippet": format!("localpeer:{handle}"),
         "peer_ticket": peer_ticket,
         "http_gateway_url": status.http_gateway_url,
         "auto_pin_budget_bytes": status.auto_pin_budget_bytes,
@@ -319,6 +360,199 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
 }
 
 #[derive(Deserialize)]
+struct UpdateProfileBody {
+    display_name: String,
+    slug: String,
+    #[serde(default)]
+    bio: String,
+}
+
+async fn api_update_profile(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<UpdateProfileBody>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .publish_channel_profile(body.display_name, body.slug, body.bio)
+        .await
+    {
+        Ok(env) => {
+            let handle = format_handle(&env.payload.slug, &env.author).unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "handle": handle,
+                    "display_name": env.payload.display_name,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    #[serde(default = "default_upload_name")]
+    filename: String,
+}
+
+fn default_upload_name() -> String {
+    "upload.mp4".to_string()
+}
+
+fn sanitize_filename(raw: &str) -> String {
+    let base = std::path::Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("media.mp4");
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(96)
+        .collect();
+    if clean.is_empty() {
+        "media.mp4".to_string()
+    } else {
+        clean
+    }
+}
+
+/// Streams a drag-and-drop media upload straight to `<data_dir>/uploads/` without buffering in RAM.
+async fn api_upload_file(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<UploadQuery>,
+    body: Body,
+) -> impl IntoResponse {
+    let uploads_dir = state.daemon.node().data_dir().join("uploads");
+    if let Err(e) = tokio::fs::create_dir_all(&uploads_dir).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("mkdir uploads: {e}")).into_response();
+    }
+    let safe = sanitize_filename(&q.filename);
+    let dest = uploads_dir.join(format!("{}-{safe}", unix_now()));
+    let mut file = match tokio::fs::File::create(&dest).await {
+        Ok(f) => f,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("create upload: {e}")).into_response(),
+    };
+
+    let mut stream = body.into_data_stream();
+    let mut total_bytes: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(bytes) => {
+                if let Err(e) = file.write_all(&bytes).await {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, format!("write upload: {e}")).into_response();
+                }
+                total_bytes += bytes.len() as u64;
+            }
+            Err(e) => return (StatusCode::BAD_REQUEST, format!("read upload stream: {e}")).into_response(),
+        }
+    }
+    let _ = file.flush().await;
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "path": dest.to_string_lossy(),
+            "size_bytes": total_bytes,
+        })),
+    )
+        .into_response()
+}
+
+/// Stores an auto-captured or creator-uploaded 16:9 thumbnail (<= 5 MiB) into `<data_dir>/uploads/`.
+async fn api_upload_thumbnail(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<UploadQuery>,
+    body: Body,
+) -> impl IntoResponse {
+    let uploads_dir = state.daemon.node().data_dir().join("uploads");
+    if let Err(e) = tokio::fs::create_dir_all(&uploads_dir).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("mkdir uploads: {e}")).into_response();
+    }
+    let safe = sanitize_filename(&q.filename);
+    let dest = uploads_dir.join(format!("{}-thumb-{safe}", unix_now()));
+    let mut file = match tokio::fs::File::create(&dest).await {
+        Ok(f) => f,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("create thumb: {e}")).into_response(),
+    };
+
+    let mut stream = body.into_data_stream();
+    let mut total_bytes: usize = 0;
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(bytes) => {
+                total_bytes += bytes.len();
+                if total_bytes > MAX_THUMBNAIL_BYTES {
+                    return (StatusCode::PAYLOAD_TOO_LARGE, "thumbnail exceeds 5 MiB").into_response();
+                }
+                if let Err(e) = file.write_all(&bytes).await {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, format!("write thumb: {e}")).into_response();
+                }
+            }
+            Err(e) => return (StatusCode::BAD_REQUEST, format!("read thumb stream: {e}")).into_response(),
+        }
+    }
+    let _ = file.flush().await;
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "path": dest.to_string_lossy(),
+        })),
+    )
+        .into_response()
+}
+
+/// Fetches a creation's 16:9 thumbnail blob (locally or on demand from the creator over P2P).
+async fn api_thumbnail(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, blob_hex)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(&creator_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(&blob_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    match state
+        .daemon
+        .node()
+        .read_blob_bytes(creator, blob, MAX_THUMBNAIL_BYTES)
+        .await
+    {
+        Ok(bytes) => {
+            let content_type = if bytes.starts_with(b"\x89PNG") {
+                "image/png"
+            } else if bytes.starts_with(b"RIFF") && bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+                "image/webp"
+            } else {
+                "image/jpeg"
+            };
+            let mut resp = Response::new(Body::from(bytes));
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(content_type),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=86400"),
+            );
+            resp
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
 struct DiscoverQuery {
     #[serde(default)]
     q: String,
@@ -326,24 +560,49 @@ struct DiscoverQuery {
     topic: String,
     #[serde(default)]
     scope: String,
+    /// When `true`, also queries the live public BitTorrent Mainline DHT directory by
+    /// plain English keywords, `@handle`, or `#topic`.
+    #[serde(default)]
+    internet: bool,
 }
 
-/// Powers the Viewer `Discover & Search` screen across live P2P network peers, subscriptions,
-/// and the local vault using `tantivy` BM25 search + handle/ChannelId matching + topic filters.
+/// Powers the Viewer `Discover & Search` screen across the live public internet DHT,
+/// P2P gossip/LAN peers, subscriptions, and local vault.
 async fn api_discover(
     State(state): State<Arc<UiState>>,
     Query(query): Query<DiscoverQuery>,
 ) -> impl IntoResponse {
     let q_trimmed = query.q.trim();
+    let topic_trimmed = query.topic.trim().trim_start_matches('#').to_ascii_lowercase();
+    let topic_opt = if !topic_trimmed.is_empty() && topic_trimmed != "all" {
+        Some(topic_trimmed.as_str())
+    } else {
+        None
+    };
 
-    // Convenience: if the user pastes a bare 64-hex `ChannelId` directly into the Search box,
-    // resolve & discover that creator over the global Mainline DHT / iroh relay on the fly.
+    // 1. Direct 64-hex ChannelId paste still works seamlessly if someone shares a raw ID.
     if q_trimmed.len() == 64
         && q_trimmed.chars().all(|c| c.is_ascii_hexdigit())
         && let Ok(summary) = state.daemon.node().connect_and_discover_peer(q_trimmed).await
     {
         for env in state.daemon.node().discovered_creations() {
             if env.author == summary.channel_id {
+                let _ = state
+                    .search
+                    .index_creation(env.author, &env.payload, None)
+                    .await;
+            }
+        }
+    } else if query.internet {
+        // 2. Human-friendly global internet search: queries BEP-44 DHT slots for
+        // "@handle", "#topic", plain English keywords ("RTX 5090"), or "global" Home feed!
+        let found = state
+            .daemon
+            .node()
+            .search_internet(q_trimmed, topic_opt)
+            .await;
+        if !found.is_empty() {
+            for env in state.daemon.node().discovered_creations() {
                 let _ = state
                     .search
                     .index_creation(env.author, &env.payload, None)
@@ -375,7 +634,6 @@ async fn api_discover(
         }
     };
 
-    // 1. Network-discovered remote creations (LAN mDNS, iroh-gossip, Mainline DHT, bootstrap).
     for env in state.daemon.node().discovered_creations() {
         let origin = if subs.contains(&env.author) {
             "subscription"
@@ -387,7 +645,6 @@ async fn api_discover(
         }
     }
 
-    // 2. Directly subscribed channels stored in SQLite.
     for sub in &subs {
         if *sub == self_ch {
             continue;
@@ -397,7 +654,6 @@ async fn api_discover(
         }
     }
 
-    // 3. Creator's own local vault creations.
     for dto in collect_channel_creations(&state, &self_ch, "local", &handle_map).await {
         push_dedup(dto);
     }
@@ -407,10 +663,9 @@ async fn api_discover(
         all_items.retain(|item| item.origin == scope);
     }
 
-    let topic_trimmed = query.topic.trim().trim_start_matches('#').to_ascii_lowercase();
-
     let mut results: Vec<CreationDto> = if !q_trimmed.is_empty() {
         let q_lower = q_trimmed.to_ascii_lowercase();
+        let q_no_at = q_lower.trim_start_matches('@');
         let hits = state.search.search(q_trimmed, 80).await.unwrap_or_default();
         let mut matched = Vec::new();
         for hit in hits {
@@ -422,17 +677,15 @@ async fn api_discover(
                 matched.push(all_items.remove(pos));
             }
         }
-        // Also match creator @handle, ChannelId prefix, or partial title/tag substring so
-        // typing "@alice" or a 64-hex ChannelId surfaces the creator's catalog immediately.
         for item in all_items {
-            if item.creator.to_ascii_lowercase().contains(&q_lower)
-                || item.creator_handle.to_ascii_lowercase().contains(&q_lower)
+            if item.creator.to_ascii_lowercase().contains(q_no_at)
+                || item.creator_handle.to_ascii_lowercase().contains(q_no_at)
                 || item.title.to_ascii_lowercase().contains(&q_lower)
                 || item.description_md.to_ascii_lowercase().contains(&q_lower)
                 || item
                     .tags
                     .iter()
-                    .any(|t| t.to_ascii_lowercase().contains(&q_lower))
+                    .any(|t| t.to_ascii_lowercase().contains(q_lower.trim_start_matches('#')))
             {
                 matched.push(item);
             }
@@ -443,11 +696,11 @@ async fn api_discover(
         all_items
     };
 
-    if !topic_trimmed.is_empty() && topic_trimmed != "all" {
+    if let Some(topic) = topic_opt {
         results.retain(|item| {
             item.tags
                 .iter()
-                .any(|t| t.trim_start_matches('#').eq_ignore_ascii_case(&topic_trimmed))
+                .any(|t| t.trim_start_matches('#').eq_ignore_ascii_case(topic))
         });
     }
 
@@ -463,12 +716,10 @@ async fn api_discover(
 
 #[derive(Deserialize)]
 struct DiscoverPeerBody {
-    /// Bare 64-hex `ChannelId` (resolved via global Mainline DHT) OR full `EndpointAddr` JSON ticket.
+    /// Bare 64-hex `ChannelId` OR full `EndpointAddr` JSON ticket.
     target: String,
 }
 
-/// Resolves an online creator over Mainline DHT / `iroh` relay, joins them into the global
-/// `iroh-gossip` mesh, and indexes their signed catalog into `tantivy` without downloading videos yet.
 async fn api_discover_peer(
     State(state): State<Arc<UiState>>,
     Json(body): Json<DiscoverPeerBody>,
@@ -524,7 +775,6 @@ struct WatchBody {
     blob: String,
 }
 
-/// Ensures a discovered remote video blob is fetched on demand over `iroh-blobs` before playback.
 async fn api_watch(
     State(state): State<Arc<UiState>>,
     Json(body): Json<WatchBody>,
@@ -552,11 +802,15 @@ async fn api_watch(
 #[derive(Deserialize)]
 struct PublishBody {
     file_path: String,
+    #[serde(default)]
+    thumbnail_path: Option<String>,
     title: String,
     #[serde(default)]
     description_md: String,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    duration_ms: Option<u64>,
 }
 
 async fn api_publish(
@@ -570,16 +824,25 @@ async fn api_publish(
         .filter(|t| !t.is_empty())
         .collect();
 
+    let thumb_buf = body
+        .thumbnail_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
     let res = state
         .daemon
         .node()
-        .publish_file_with_tags(
-            &PathBuf::from(body.file_path),
+        .publish_media_with_thumbnail(
+            &PathBuf::from(body.file_path.trim()),
+            thumb_buf.as_deref(),
             body.title,
             body.description_md,
             MediaKind::Video,
             None,
             clean_tags,
+            body.duration_ms,
         )
         .await;
 
@@ -594,6 +857,7 @@ async fn api_publish(
                 Json(serde_json::json!({
                     "slug": env.payload.slug,
                     "blob": env.payload.renditions[0].blob.to_hex(),
+                    "has_thumbnail": env.payload.thumbnail_blob.is_some(),
                 })),
             )
                 .into_response()
@@ -604,7 +868,7 @@ async fn api_publish(
 
 #[derive(Deserialize)]
 struct SubscribeBody {
-    /// Bare 64-hex `ChannelId` (resolved via Mainline DHT) OR JSON `EndpointAddr` Peer Ticket.
+    /// Bare 64-hex `ChannelId` OR JSON `EndpointAddr` Peer Ticket.
     peer_ticket: String,
     #[serde(default = "default_true")]
     auto_pin: bool,
@@ -614,8 +878,6 @@ fn default_true() -> bool {
     true
 }
 
-/// Subscribes to a remote creator by bare `ChannelId` or Peer Ticket, syncs manifests over QUIC,
-/// auto-pins blobs, and indexes all synced creations into the local `tantivy` Discover index.
 async fn api_subscribe(
     State(state): State<Arc<UiState>>,
     Json(body): Json<SubscribeBody>,
@@ -655,11 +917,9 @@ async fn api_subscribe(
 
 #[derive(Deserialize)]
 struct ImportSubsBody {
-    /// Raw text contents of `subscriptions.csv`, NewPipe `.json`, FreeTube `.db`/`.ndjson`, or OPML.
     content: String,
 }
 
-/// Imports viewer subscriptions 100% offline from CSV, NewPipe, FreeTube, or OPML files.
 async fn api_import_subscriptions(
     State(state): State<Arc<UiState>>,
     Json(body): Json<ImportSubsBody>,

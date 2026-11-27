@@ -3,10 +3,11 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
+use futures_util::future::join_all;
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
@@ -26,6 +27,7 @@ use localpeer_proto::{
 use tokio::sync::broadcast;
 use tracing::{debug, info, warn};
 
+use crate::dht_directory::{DhtDirectory, extract_search_keywords};
 use crate::discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
     MAX_DISCOVERY_GOSSIP_BYTES, NetworkDiscoveryState, global_directory_topic_id,
@@ -60,6 +62,7 @@ pub struct LocalPeerNode {
     boost_tx: broadcast::Sender<SignedBoost>,
     discovery: Arc<NetworkDiscoveryState>,
     memory_lookup: MemoryLookup,
+    dht_dir: Option<Arc<DhtDirectory>>,
     bg_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -305,6 +308,70 @@ impl LocalPeerNode {
             }));
         }
 
+        // Initialize serverless BitTorrent Mainline DHT directory ONLY when DHT is enabled
+        // (keeps 100% offline unit/integration tests strictly free of outbound network calls).
+        let dht_dir = if config.enable_mainline_dht {
+            match DhtDirectory::new() {
+                Ok(dir) => Some(Arc::new(dir)),
+                Err(e) => {
+                    warn!("DHT global directory unavailable, continuing without it: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        // On startup, auto-discover online LocalPeer creators worldwide from the `"global"` DHT slot
+        // so the Home / Discover feed populates automatically with zero manual ChannelId pasting.
+        if let Some(ref dir) = dht_dir {
+            let dir_bg = dir.clone();
+            let ep = endpoint.clone();
+            let disc = discovery.clone();
+            let st = store.clone();
+            let public_on = config.public_discovery;
+            bg_tasks.push(tokio::spawn(async move {
+                if public_on {
+                    let mut slots = vec!["global".to_string()];
+                    if let Ok(Some(prof)) = st.get_channel_profile(&local_channel).await {
+                        slots.push(format!("handle:{}", prof.payload.slug));
+                    }
+                    if let Ok(creations) = st.list_creations(&local_channel).await {
+                        for env in creations.iter().take(10) {
+                            for tag in &env.payload.tags {
+                                slots.push(format!("topic:{tag}"));
+                            }
+                            for kw in extract_search_keywords(&env.payload.title) {
+                                slots.push(format!("word:{kw}"));
+                            }
+                        }
+                    }
+                    dir_bg.announce_slots(slots, local_channel).await;
+                }
+
+                let found = dir_bg.lookup_slot("global").await;
+                let futs = found.into_iter().filter(|c| *c != local_channel).map(|peer_ch| {
+                    let ep_c = ep.clone();
+                    let disc_c = disc.clone();
+                    async move {
+                        if let Ok(ep_id) = EndpointId::from_bytes(peer_ch.as_bytes()) {
+                            let addr = EndpointAddr::from(ep_id);
+                            if let Ok(Ok(_)) = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                pull_peer_metadata_into_discovery(&ep_c, &disc_c, peer_ch, addr, "dht"),
+                            )
+                            .await
+                                && let Some(tx) = disc_c.gossip_sender().await
+                            {
+                                let _ = tx.join_peers(vec![ep_id]).await;
+                            }
+                        }
+                    }
+                });
+                join_all(futs).await;
+            }));
+        }
+
         info!(
             channel_id = %identity.channel_id(),
             gateway = %gateway.base_url(),
@@ -325,8 +392,14 @@ impl LocalPeerNode {
             boost_tx,
             discovery,
             memory_lookup,
+            dht_dir,
             bg_tasks,
         })
+    }
+
+    /// Data directory path storing SQLite replica DB, blob vault, and staged uploads.
+    pub fn data_dir(&self) -> &Path {
+        &self.config.data_dir
     }
 
     /// Permanent cryptographic `ChannelId` of this node.
@@ -426,8 +499,74 @@ impl LocalPeerNode {
             let _ = self
                 .gossip_broadcast_message(&DiscoveryGossipMessage::Profile(env.clone()))
                 .await;
+            if let Some(ref dir) = self.dht_dir {
+                let dir_c = dir.clone();
+                let ch = self.identity.channel_id();
+                let slug_slot = format!("handle:{}", env.payload.slug);
+                tokio::spawn(async move {
+                    dir_c
+                        .announce_slots(vec!["global".to_string(), slug_slot], ch)
+                        .await;
+                });
+            }
         }
         Ok(env)
+    }
+
+    /// Search human-friendly keywords, `@handle`, or `#topic` across the live public BitTorrent
+    /// Mainline DHT directory, dial newly discovered online peers (with a bounded 4s timeout),
+    /// pull their signed profiles + creation manifests, and join them into the global gossip mesh.
+    pub async fn search_internet(
+        &self,
+        query: &str,
+        topic: Option<&str>,
+    ) -> Vec<DiscoveredPeerSummary> {
+        let Some(ref dir) = self.dht_dir else {
+            return Vec::new();
+        };
+        let local_ch = self.identity.channel_id();
+        let candidates = dir.search_channels(query, topic).await;
+        let futs = candidates
+            .into_iter()
+            .filter(|ch| *ch != local_ch)
+            .map(|ch| async move {
+                let hex = ch.to_hex();
+                match tokio::time::timeout(
+                    Duration::from_secs(4),
+                    self.connect_and_discover_peer(&hex),
+                )
+                .await
+                {
+                    Ok(Ok(summary)) => Some(summary),
+                    _ => None,
+                }
+            });
+        join_all(futs).await.into_iter().flatten().collect()
+    }
+
+    /// Fetch `blob` on demand if missing and return its verified bytes (bounded by `max_bytes`).
+    /// Ideal for serving remote 16:9 JPEG/WebP creator thumbnails cleanly inside Discover cards.
+    pub async fn read_blob_bytes(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, NodeError> {
+        self.ensure_blob_available(creator, blob).await?;
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let bytes = self
+            .blobs
+            .blobs()
+            .get_bytes(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("read blob bytes {blob}: {e}")))?;
+        if bytes.len() > max_bytes {
+            return Err(NodeError::Storage(format!(
+                "blob {blob} exceeds max_bytes ({} > {max_bytes})",
+                bytes.len()
+            )));
+        }
+        Ok(bytes.to_vec())
     }
 
     /// Broadcast this node's signed profile and local creation catalog to the global gossip mesh.
@@ -594,6 +733,33 @@ impl LocalPeerNode {
         slug_override: Option<String>,
         tags: Vec<String>,
     ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        self.publish_media_with_thumbnail(
+            file_path,
+            None,
+            title,
+            description_md,
+            kind,
+            slug_override,
+            tags,
+            None,
+        )
+        .await
+    }
+
+    /// Import a local media file plus optional 16:9 thumbnail image & duration, sign `CreationManifest`,
+    /// broadcast over `iroh-gossip`, and announce searchable handle/topic/keyword slots on Mainline DHT.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_media_with_thumbnail(
+        &self,
+        file_path: &Path,
+        thumbnail_path: Option<&Path>,
+        title: String,
+        description_md: String,
+        kind: MediaKind,
+        slug_override: Option<String>,
+        tags: Vec<String>,
+        duration_ms: Option<u64>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
         let meta = tokio::fs::metadata(file_path)
             .await
             .map_err(|e| NodeError::Storage(format!("stat publish file: {e}")))?;
@@ -608,6 +774,19 @@ impl LocalPeerNode {
             .map_err(|e| NodeError::Storage(format!("import file into iroh-blobs: {e}")))?;
         let blob_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
 
+        let thumbnail_blob = if let Some(tp) = thumbnail_path {
+            let t_info = self
+                .blobs
+                .blobs()
+                .add_path(tp)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import thumbnail into iroh-blobs: {e}")))?;
+            Some(BlobHash::from_bytes(*t_info.hash.as_bytes()))
+        } else {
+            None
+        };
+
         let now = unix_now();
         let slug = match slug_override {
             Some(s) => normalize_slug(&s)?,
@@ -621,7 +800,7 @@ impl LocalPeerNode {
             description_md,
             published_at: now,
             updated_at: now,
-            duration_ms: None,
+            duration_ms,
             renditions: vec![MediaRendition {
                 label: "original".to_string(),
                 mime_type,
@@ -632,7 +811,7 @@ impl LocalPeerNode {
                 bitrate_bps: None,
                 sha256_mirror: None,
             }],
-            thumbnail_blob: None,
+            thumbnail_blob,
             captions: vec![],
             chapters: vec![],
             tags,
@@ -649,6 +828,23 @@ impl LocalPeerNode {
             let _ = self
                 .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
                 .await;
+            if let Some(ref dir) = self.dht_dir {
+                let dir_c = dir.clone();
+                let ch = self.identity.channel_id();
+                let mut slots = vec!["global".to_string()];
+                if let Ok(Some(prof)) = self.store.get_channel_profile(&ch).await {
+                    slots.push(format!("handle:{}", prof.payload.slug));
+                }
+                for tag in &env.payload.tags {
+                    slots.push(format!("topic:{tag}"));
+                }
+                for kw in extract_search_keywords(&env.payload.title) {
+                    slots.push(format!("word:{kw}"));
+                }
+                tokio::spawn(async move {
+                    dir_c.announce_slots(slots, ch).await;
+                });
+            }
         }
         Ok(env)
     }

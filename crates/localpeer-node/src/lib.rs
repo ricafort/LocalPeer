@@ -6,6 +6,7 @@
 //! loopback HTTP `206 Partial Content` streaming, and the pluggable `LiveTransport`
 //! abstraction so `localpeerd` and `localpeer-app` share one tested P2P engine.
 
+pub mod dht_directory;
 pub mod discovery;
 pub mod gateway;
 pub mod live;
@@ -26,6 +27,10 @@ use localpeer_proto::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use dht_directory::{
+    DhtDirectory, MAX_SLOT_CHANNELS, encode_directory_packet, extract_search_keywords,
+    parse_directory_packet, query_to_dht_slots, slot_keypair,
+};
 pub use discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
     global_directory_topic_id, tag_topic_id,
