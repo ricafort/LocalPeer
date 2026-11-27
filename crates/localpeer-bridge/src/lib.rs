@@ -6,12 +6,25 @@
 //! dev defaults. All syndication and simulcast tests run 100% offline against
 //! `crates/mock-youtube` and local `127.0.0.1` servers.
 
+pub mod rss;
+pub mod subscriptions;
+pub mod syndication;
+pub mod takeout;
+
 use std::future::Future;
 use std::path::Path;
 
 use localpeer_proto::ChannelId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use rss::{UnauthenticatedAtomPoller, parse_atom_xml};
+pub use subscriptions::{
+    UniversalSubscriptionImporter, extract_lifeboat_handle, parse_freetube_ndjson,
+    parse_newpipe_json, parse_opml, parse_takeout_csv,
+};
+pub use syndication::ResumableUploadClient;
+pub use takeout::ZipTakeoutImporter;
 
 /// External subscription entry imported from Google Takeout CSV, FreeTube, NewPipe, or OPML.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

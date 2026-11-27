@@ -8,7 +8,9 @@ description = "100% offline localhost test double for YouTube Data API v3 upload
 
 [dependencies]
 axum.workspace = true
+bytes = "1.12"
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

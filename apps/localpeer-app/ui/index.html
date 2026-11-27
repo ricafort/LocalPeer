@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalPeer — Sovereign Viewer &amp; Studio</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162033;
+      --border: #24324a;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #22d3ee;
+      --emerald: #10b981;
+      --slate: #334155;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      grid-template-columns: 240px 1fr;
+      min-height: 100vh;
+    }
+    aside {
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 8px 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 10px;
+    }
+    .brand-dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      box-shadow: 0 0 12px rgba(34, 211, 238, 0.7);
+    }
+    .brand strong { font-size: 16px; letter-spacing: -0.02em; }
+    .nav-group {
+      font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+      color: var(--muted); padding: 10px 10px 4px;
+    }
+    .nav-btn {
+      width: 100%; text-align: left; background: transparent; color: var(--text);
+      border: 1px solid transparent; border-radius: 8px; padding: 9px 12px;
+      cursor: pointer; font-size: 13px; font-weight: 500;
+    }
+    .nav-btn:hover { background: var(--surface-2); }
+    .nav-btn.active {
+      background: rgba(34, 211, 238, 0.12);
+      border-color: rgba(34, 211, 238, 0.35);
+      color: var(--cyan);
+    }
+    main { padding: 24px 28px; overflow-y: auto; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 20px; gap: 12px; flex-wrap: wrap;
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+      padding: 5px 10px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    }
+    .pill.online { color: var(--emerald); border-color: rgba(16, 185, 129, 0.4); }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px; margin-bottom: 16px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .stat-num { font-size: 24px; font-weight: 700; color: var(--cyan); margin-top: 6px; }
+    video {
+      width: 100%; max-height: 480px; background: #000; border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+    input, textarea, select {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 13px; width: 100%;
+    }
+    .btn {
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      color: #041019; border: none; border-radius: 8px; padding: 9px 14px;
+      font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .btn.secondary {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    }
+    .sponsor-card {
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 10px; padding: 12px 14px; margin-top: 12px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .muted { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong>LocalPeer</strong>
+    </div>
+    <div class="nav-group">Viewer</div>
+    <button class="nav-btn active" data-tab="viewer">Cinema Player</button>
+    <div class="nav-group">LocalPeer Studio</div>
+    <button class="nav-btn" data-tab="dashboard">1. Dashboard</button>
+    <button class="nav-btn" data-tab="content">2. Content &amp; Publish</button>
+    <button class="nav-btn" data-tab="analytics">3. Swarm Analytics</button>
+    <button class="nav-btn" data-tab="community">4. Community &amp; Inbox</button>
+    <button class="nav-btn" data-tab="earn">5. Earn &amp; Sponsors</button>
+    <button class="nav-btn" data-tab="settings">6. Channel &amp; Vault</button>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <div>
+        <h2 id="page-title">Cinema Player</h2>
+        <div class="muted mono" id="handle-line">Loading localpeerd status...</div>
+      </div>
+      <div class="row" style="margin-top:0">
+        <span class="pill online" id="swarm-pill">iroh 1.5 Online</span>
+        <span class="pill" id="codec-pill">Codec Check...</span>
+        <span class="pill" id="encoder-pill">Probing GPU...</span>
+      </div>
+    </div>
+
+    <!-- Cinema Player -->
+    <section id="tab-viewer" class="panel active">
+      <div class="card">
+        <video id="player" controls playsinline></video>
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <strong id="now-playing-title">Select a creation from Content to play</strong>
+            <div class="muted">Hotkeys: J (-10s) · K/Space (Play/Pause) · L (+10s) · M (Mute) · F (Fullscreen) · 0–9 (Seek) · ,/. (Frame)</div>
+          </div>
+          <div class="row" style="margin-top:0">
+            <button class="btn secondary" id="btn-like">Like (<span id="like-count">0</span>)</button>
+            <button class="btn secondary" id="btn-dislike">Dislike (<span id="dislike-count">0</span>)</button>
+            <label class="pill" style="cursor:pointer">
+              <input type="checkbox" id="support-mode" checked style="width:auto" /> Support Mode
+            </label>
+          </div>
+        </div>
+        <div id="sponsor-banner" class="sponsor-card" style="display:none">
+          <div>
+            <strong id="sponsor-name"></strong> — <span id="sponsor-cta"></span>
+            <div class="muted" id="sponsor-code"></div>
+          </div>
+          <a id="sponsor-link" class="btn" target="_blank" rel="noopener noreferrer">Visit Sponsor</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Comments (Micro-PoW Anti-Bot · Zero Account Bans)</h3>
+        <div class="row">
+          <input id="comment-input" placeholder="Write a Markdown comment (links never trigger channel bans)..." />
+          <button class="btn" id="btn-comment">Post Comment</button>
+        </div>
+        <div id="comments-list" style="margin-top:14px"></div>
+      </div>
+    </section>
+
+    <!-- Studio Tab 1: Dashboard -->
+    <section id="tab-dashboard" class="panel">
+      <div class="grid">
+        <div class="card"><div class="muted">Local Creations Seeded</div><div class="stat-num" id="stat-creations">0</div></div>
+        <div class="card"><div class="muted">Active Sponsor Campaigns</div><div class="stat-num" id="stat-sponsors">0</div></div>
+        <div class="card"><div class="muted">Auto-Pin Disk Budget</div><div class="stat-num" id="stat-budget">10 GiB</div></div>
+        <div class="card"><div class="muted">Loopback HTTP 206</div><div class="mono" style="margin-top:10px" id="stat-gateway">—</div></div>
+      </div>
+    </section>
+
+    <!-- Studio Tab 2: Content & Publish -->
+    <section id="tab-content" class="panel">
+      <div class="card">
+        <h3>Publish Local Media File to P2P Vault</h3>
+        <div class="row">
+          <input id="pub-path" placeholder="Absolute path to local .mp4 / .flac / .md / .zip file" />
+          <input id="pub-title" placeholder="Creation title" />
+          <button class="btn" id="btn-publish">Hash, Sign &amp; Seed</button>
+        </div>
+        <div class="muted" id="pub-status" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <h3>Channel Vault Catalog</h3>
+        <table>
+          <thead><tr><th>Title</th><th>Slug</th><th>BLAKE3 Blob</th><th>Action</th></tr></thead>
+          <tbody id="catalog-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Studio Tab 3: Swarm Analytics -->
+    <section id="tab-analytics" class="panel">
+      <div class="card">
+        <h3>Verifiable Swarm Telemetry</h3>
+        <p class="muted" style="margin-top:8px">
+          LocalPeer replaces fakeable passive view counters with cryptographic swarm metrics: live peers streaming,
+          subscriber auto-pinners hosting your BLAKE3 chunks, and verified unique Like/Dislike signatures.
+        </p>
+      </div>
+    </section>
+
+    <!-- Studio Tab 4: Community & Inbox -->
+    <section id="tab-community" class="panel">
+      <div class="card">
+        <h3>Thread-Scoped Living-Room Moderation &amp; Signed Dispute Inbox</h3>
+        <p class="muted" style="margin-top:8px">
+          Pin, Heart, or thread-hide replies strictly inside your own creations—never banning anyone's channel.
+          Signed <code>DisputeNotice</code> peer claims appear here for proportional single-blob resolution.
+        </p>
+      </div>
+    </section>
+
+    <!-- Studio Tab 5: Earn & Sponsors -->
+    <section id="tab-earn" class="panel">
+      <div class="card">
+        <h3>Hot-Swappable SponsorSlotManifest (0% Platform Cut)</h3>
+        <p class="muted" style="margin:6px 0 12px">Update your sponsor CTA across your entire back catalog with zero video re-encoding.</p>
+        <div class="row">
+          <input id="sp-name" placeholder="Sponsor Name (e.g. OpenHardware Lab)" />
+          <input id="sp-cta" placeholder="CTA Headline (e.g. 20% off RISC-V kits)" />
+          <input id="sp-url" placeholder="https://example.org/offer" />
+          <input id="sp-code" placeholder="Promo Code (optional)" />
+          <button class="btn" id="btn-sponsor">Sign &amp; Activate Across Catalog</button>
+        </div>
+        <div class="muted" id="sp-status" style="margin-top:8px"></div>
+      </div>
+    </section>
+
+    <!-- Studio Tab 6: Channel & Vault Settings -->
+    <section id="tab-settings" class="panel">
+      <div class="card">
+        <h3>Channel Identity &amp; OBS SuperChat Alerts</h3>
+        <div class="mono" style="margin-top:10px" id="settings-identity"></div>
+        <div class="mono" style="margin-top:8px" id="settings-obs"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let currentSlug = null;
+    let currentChannelHex = null;
+    let statusData = null;
+
+    // Runtime WebView AV1 check (SPEC.md §8.5).
+    const av1Ok = typeof MediaSource !== "undefined" && MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"');
+    const codecPill = document.getElementById("codec-pill");
+    codecPill.textContent = av1Ok ? "AV1 Decode OK" : "H.264 Fallback";
+    if (av1Ok) codecPill.classList.add("online");
+
+    // Sidebar tab switching.
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        const tab = btn.dataset.tab;
+        document.getElementById("tab-" + tab).classList.add("active");
+        document.getElementById("page-title").textContent = btn.textContent;
+      });
+    });
+
+    // Clean-room Cinema Player keyboard shortcuts (J/K/L, F, M, 0-9, ,/.).
+    const video = document.getElementById("player");
+    window.addEventListener("keydown", (e) => {
+      if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (k === "j") video.currentTime = Math.max(0, video.currentTime - 10);
+      else if (k === "l") video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
+      else if (k === "k" || k === " ") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+      else if (k === "m") video.muted = !video.muted;
+      else if (k === "f") { document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen?.(); }
+      else if (k === ",") video.currentTime = Math.max(0, video.currentTime - 1 / 30);
+      else if (k === ".") video.currentTime = Math.min(video.duration || 0, video.currentTime + 1 / 30);
+      else if (k >= "0" && k <= "9" && video.duration) video.currentTime = (Number(k) / 10) * video.duration;
+    });
+
+    async function refresh() {
+      const res = await fetch("/api/status");
+      statusData = await res.json();
+      currentChannelHex = statusData.channel_id;
+      document.getElementById("handle-line").textContent = `${statusData.handle} · ${statusData.channel_id}`;
+      document.getElementById("stat-creations").textContent = statusData.creations.length;
+      document.getElementById("stat-sponsors").textContent = statusData.active_sponsors.length;
+      document.getElementById("stat-budget").textContent = (statusData.auto_pin_budget_bytes / (1024 ** 3)).toFixed(0) + " GiB";
+      document.getElementById("stat-gateway").textContent = statusData.http_gateway_url;
+      document.getElementById("encoder-pill").textContent = "HW: " + (statusData.top_encoder || "CPU");
+      document.getElementById("settings-identity").textContent = "ChannelId: " + statusData.channel_id;
+      document.getElementById("settings-obs").textContent = "OBS Browser Source: " + statusData.http_gateway_url + "/obs-alerts";
+
+      const tbody = document.getElementById("catalog-rows");
+      tbody.innerHTML = "";
+      for (const c of statusData.creations) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${c.title}</td><td class="mono">${c.slug}</td><td class="mono">${c.blob.slice(0, 16)}…</td><td><button class="btn secondary">Watch</button></td>`;
+        tr.querySelector("button").addEventListener("click", () => loadCreation(c));
+        tbody.appendChild(tr);
+      }
+
+      if (!currentSlug && statusData.creations.length > 0) {
+        loadCreation(statusData.creations[0]);
+      }
+      renderSponsor();
+    }
+
+    function renderSponsor() {
+      const box = document.getElementById("sponsor-banner");
+      const enabled = document.getElementById("support-mode").checked;
+      const sp = statusData?.active_sponsors?.[0];
+      if (enabled && sp) {
+        box.style.display = "flex";
+        document.getElementById("sponsor-name").textContent = sp.sponsor_name;
+        document.getElementById("sponsor-cta").textContent = sp.cta_title;
+        document.getElementById("sponsor-code").textContent = sp.promo_code ? "Promo code: " + sp.promo_code : "";
+        document.getElementById("sponsor-link").href = sp.cta_url;
+      } else {
+        box.style.display = "none";
+      }
+    }
+    document.getElementById("support-mode").addEventListener("change", renderSponsor);
+
+    async function loadCreation(c) {
+      currentSlug = c.slug;
+      document.getElementById("now-playing-title").textContent = c.title;
+      video.src = c.stream_url;
+      document.querySelector('[data-tab="viewer"]').click();
+      await loadSocial();
+    }
+
+    async function loadSocial() {
+      if (!currentSlug) return;
+      const res = await fetch("/api/social/" + encodeURIComponent(currentSlug));
+      const data = await res.json();
+      document.getElementById("like-count").textContent = data.likes;
+      document.getElementById("dislike-count").textContent = data.dislikes;
+      const list = document.getElementById("comments-list");
+      list.innerHTML = data.comments
+        .map((c) => `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div class="mono muted">${c.author.slice(0, 16)}…</div><div>${c.body_md}</div></div>`)
+        .join("") || '<div class="muted">No comments yet.</div>';
+    }
+
+    document.getElementById("btn-publish").addEventListener("click", async () => {
+      const file_path = document.getElementById("pub-path").value.trim();
+      const title = document.getElementById("pub-title").value.trim();
+      const out = document.getElementById("pub-status");
+      const res = await fetch("/api/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_path, title }),
+      });
+      out.textContent = res.ok ? "Published & seeded!" : "Error: " + (await res.text());
+      await refresh();
+    });
+
+    document.getElementById("btn-comment").addEventListener("click", async () => {
+      if (!currentSlug) return;
+      const body_md = document.getElementById("comment-input").value.trim();
+      if (!body_md) return;
+      await fetch("/api/comment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: currentSlug, body_md }),
+      });
+      document.getElementById("comment-input").value = "";
+      await loadSocial();
+    });
+
+    async function react(vote) {
+      if (!currentSlug) return;
+      await fetch("/api/react", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: currentSlug, vote }),
+      });
+      await loadSocial();
+    }
+    document.getElementById("btn-like").addEventListener("click", () => react(1));
+    document.getElementById("btn-dislike").addEventListener("click", () => react(-1));
+
+    document.getElementById("btn-sponsor").addEventListener("click", async () => {
+      const res = await fetch("/api/sponsor", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sponsor_name: document.getElementById("sp-name").value.trim() || "Sponsor",
+          cta_title: document.getElementById("sp-cta").value.trim() || "Support the channel",
+          cta_url: document.getElementById("sp-url").value.trim() || "https://example.org",
+          promo_code: document.getElementById("sp-code").value.trim() || null,
+        }),
+      });
+      document.getElementById("sp-status").textContent = res.ok ? "SponsorSlotManifest signed & active!" : "Error: " + (await res.text());
+      await refresh();
+    });
+
+    refresh();
+  </script>
+</body>
+</html>

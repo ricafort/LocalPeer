@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LocalPeer — Sovereign P2P Media App &amp; Studio</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --surface: #0f172a;
+      --surface-2: #162033;
+      --border: #24324a;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --cyan: #22d3ee;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      background: radial-gradient(circle at 20% 0%, #0e1d35 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      max-width: 720px;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .badge-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(34, 211, 238, 0.12);
+      color: var(--cyan);
+      border: 1px solid rgba(34, 211, 238, 0.3);
+    }
+    .badge.ok {
+      background: rgba(16, 185, 129, 0.12);
+      color: var(--emerald);
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    h1 { font-size: 28px; margin-bottom: 8px; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); line-height: 1.55; margin-bottom: 24px; }
+    .watch-box {
+      display: none;
+      background: var(--surface-2);
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 24px;
+    }
+    .watch-box.active { display: block; }
+    .hash {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+      word-break: break-all;
+      color: var(--cyan);
+      margin: 8px 0 14px;
+    }
+    .actions { display: flex; gap: 12px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 18px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 14px;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      color: #041019;
+    }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-top: 24px;
+    }
+    .tile {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .tile h3 { font-size: 14px; color: var(--cyan); margin-bottom: 6px; }
+    .tile p { font-size: 13px; color: var(--muted); line-height: 1.45; }
+    footer {
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    footer a { color: var(--cyan); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge-row">
+      <span class="badge">Local-First, Global P2P</span>
+      <span class="badge ok">Zero Servers · MIT OR Apache-2.0</span>
+      <span class="badge" id="codec-badge">Checking codecs...</span>
+    </div>
+
+    <h1>LocalPeer</h1>
+    <p class="subtitle">
+      Sovereign peer-to-peer creator media app, local-GPU Studio, and 24/7 home seedbox built in Rust on
+      <strong>iroh 1.5</strong>. Share 4K videos, audio, Markdown devlogs, and builds directly from your own
+      hardware—with zero central servers and zero AI account bans.
+    </p>
+
+    <!-- Privacy-preserving #watch/<blake3> deep-link box (fragment never leaves the browser) -->
+    <section id="watch-box" class="watch-box">
+      <strong>Detected LocalPeer Creation Link (Private Fragment)</strong>
+      <div id="watch-hash" class="hash"></div>
+      <div class="actions">
+        <a id="open-native-btn" class="btn btn-primary" href="#">Open in LocalPeer App</a>
+        <button id="copy-hash-btn" class="btn btn-secondary" type="button">Copy BLAKE3 Hash</button>
+      </div>
+    </section>
+
+    <div class="actions">
+      <a class="btn btn-primary" href="https://github.com/ricafort/LocalPeer/releases">Download for Windows / macOS / Linux</a>
+      <a class="btn btn-secondary" href="https://github.com/ricafort/LocalPeer">View Source on GitHub</a>
+    </div>
+
+    <section class="grid">
+      <div class="tile">
+        <h3>Unbannable Identity</h3>
+        <p>Channels bind permanently to your Ed25519 keypair. Direct subscriptions never pass through a central kill switch.</p>
+      </div>
+      <div class="tile">
+        <h3>Subscriber Auto-Pinning</h3>
+        <p>Fans allocate a local cache slider to co-seed creators automatically over BLAKE3-verified QUIC swarms.</p>
+      </div>
+      <div class="tile">
+        <h3>0%-Cut Monetization</h3>
+        <p>Hot-swappable sponsor slots, direct Stripe/Ko-fi &amp; BOLT 12 links, and creator-countersigned SuperChats.</p>
+      </div>
+    </section>
+
+    <footer>
+      <span>Privacy note: <code>#watch/&lt;hash&gt;</code> fragments are never sent to GitHub Pages servers.</span>
+      <a href="https://github.com/ricafort/LocalPeer/blob/main/SPEC.md">Read SPEC.md</a>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      // Runtime WebView/browser codec check (SPEC.md §8.5).
+      const badge = document.getElementById("codec-badge");
+      const av1Supported =
+        typeof MediaSource !== "undefined" &&
+        MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"');
+      badge.textContent = av1Supported ? "AV1 Ready" : "H.264 Fallback Ready";
+      if (av1Supported) badge.classList.add("ok");
+
+      // Parse privacy-preserving `#watch/<64-hex-blake3>` fragment purely client-side.
+      const hash = window.location.hash || "";
+      const match = hash.match(/^#watch\/([0-9a-fA-F]{64})$/);
+      if (match) {
+        const blake3 = match[1].toLowerCase();
+        const box = document.getElementById("watch-box");
+        const hashEl = document.getElementById("watch-hash");
+        const openBtn = document.getElementById("open-native-btn");
+        const copyBtn = document.getElementById("copy-hash-btn");
+
+        box.classList.add("active");
+        hashEl.textContent = blake3;
+        openBtn.href = "localpeer://watch/" + blake3;
+
+        copyBtn.addEventListener("click", () => {
+          navigator.clipboard?.writeText(blake3);
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => (copyBtn.textContent = "Copy BLAKE3 Hash"), 1500);
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

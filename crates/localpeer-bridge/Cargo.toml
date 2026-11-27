@@ -8,7 +8,14 @@ description = "Offline Google Takeout importer, FreeTube/NewPipe/OPML subscripti
 
 [dependencies]
 localpeer-proto.workspace = true
+reqwest.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+mock-youtube.workspace = true
+tempfile = "3.27"

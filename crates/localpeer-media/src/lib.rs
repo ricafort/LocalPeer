@@ -1,9 +1,9 @@
 //! Local hardware-accelerated media pipeline for `LocalPeer`.
 //!
 //! Why this crate exists:
-//! Moves 100% of video transcoding, faststart packaging, CMAF live segmentation, and
-//! perceptual anti-freebooter fingerprinting onto the creator's own GPU/CPU so cloud
-//! transcoding costs stay `$0`.
+//! Moves 100% of video transcoding, `-movflags +faststart` packaging, CMAF live
+//! segmentation, and perceptual anti-freebooter fingerprinting onto the creator's own
+//! GPU/CPU so cloud transcoding costs stay `$0`.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use localpeer_proto::PerceptualHash;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tokio::process::Command;
 
 /// Hardware (or software fallback) video encoders probed via local `ffmpeg`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,44 @@ pub enum HardwareEncoder {
     /// Portable CPU fallback (libx264).
     X264Software,
 }
+
+impl HardwareEncoder {
+    /// Returns the exact `ffmpeg -c:v <name>` encoder identifier.
+    pub const fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Av1Nvenc => "av1_nvenc",
+            Self::HevcNvenc => "hevc_nvenc",
+            Self::H264Nvenc => "h264_nvenc",
+            Self::Av1Amf => "av1_amf",
+            Self::HevcAmf => "hevc_amf",
+            Self::H264Amf => "h264_amf",
+            Self::Av1Qsv => "av1_qsv",
+            Self::HevcQsv => "hevc_qsv",
+            Self::H264Qsv => "h264_qsv",
+            Self::HevcVideoToolbox => "hevc_videotoolbox",
+            Self::H264VideoToolbox => "h264_videotoolbox",
+            Self::SvtAv1Software => "libsvtav1",
+            Self::X264Software => "libx264",
+        }
+    }
+}
+
+/// Priority-ordered encoder probe table (`SPEC.md` §4.1).
+const ENCODER_PRIORITY: &[HardwareEncoder] = &[
+    HardwareEncoder::Av1Nvenc,
+    HardwareEncoder::HevcNvenc,
+    HardwareEncoder::H264Nvenc,
+    HardwareEncoder::Av1Amf,
+    HardwareEncoder::HevcAmf,
+    HardwareEncoder::H264Amf,
+    HardwareEncoder::Av1Qsv,
+    HardwareEncoder::HevcQsv,
+    HardwareEncoder::H264Qsv,
+    HardwareEncoder::HevcVideoToolbox,
+    HardwareEncoder::H264VideoToolbox,
+    HardwareEncoder::SvtAv1Software,
+    HardwareEncoder::X264Software,
+];
 
 /// Target encoding profile produced by `MediaPipeline`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -112,5 +151,173 @@ pub trait PerceptualHasher: Send + Sync {
     ) -> impl Future<Output = Result<PerceptualHash, MediaError>> + Send;
 }
 
-// TODO(M2): Implement `FfmpegMediaPipeline` (hardware probe + `-movflags +faststart` +
-// 2s CMAF segmenter) and `DefaultPerceptualHasher`.
+/// Pure parser turning `ffmpeg -hide_banner -encoders` stdout into priority-ordered encoders.
+pub fn parse_ffmpeg_encoders(stdout: &str) -> Vec<HardwareEncoder> {
+    let mut found = Vec::new();
+    for &enc in ENCODER_PRIORITY {
+        let needle = enc.ffmpeg_name();
+        if stdout
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(needle))
+        {
+            found.push(enc);
+        }
+    }
+    found
+}
+
+/// FFmpeg-backed local GPU media pipeline enforcing `-movflags +faststart` (`SPEC.md` §8.5).
+#[derive(Clone, Debug)]
+pub struct FfmpegMediaPipeline {
+    ffmpeg_bin: String,
+    hasher: DefaultPerceptualHasher,
+}
+
+impl Default for FfmpegMediaPipeline {
+    fn default() -> Self {
+        Self::new("ffmpeg")
+    }
+}
+
+impl FfmpegMediaPipeline {
+    /// Construct a pipeline using the given `ffmpeg` binary name or absolute path.
+    pub fn new(ffmpeg_bin: impl Into<String>) -> Self {
+        Self {
+            ffmpeg_bin: ffmpeg_bin.into(),
+            hasher: DefaultPerceptualHasher,
+        }
+    }
+}
+
+impl MediaPipeline for FfmpegMediaPipeline {
+    async fn probe_encoders(&self) -> Result<Vec<HardwareEncoder>, MediaError> {
+        let output = Command::new(&self.ffmpeg_bin)
+            .args(["-hide_banner", "-encoders"])
+            .output()
+            .await
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    MediaError::FfmpegNotFound
+                } else {
+                    MediaError::Io(e)
+                }
+            })?;
+        if !output.status.success() {
+            return Err(MediaError::ProcessingFailed(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(parse_ffmpeg_encoders(&stdout))
+    }
+
+    async fn package_vod(
+        &self,
+        input: &Path,
+        output_dir: &Path,
+        profile: &EncodeProfile,
+    ) -> Result<PackagedMedia, MediaError> {
+        tokio::fs::create_dir_all(output_dir).await?;
+        let stem = input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("creation");
+        let output_path = output_dir.join(format!("{stem}-{}.mp4", profile.label));
+
+        let probed = self.probe_encoders().await?;
+        let encoder = probed
+            .first()
+            .copied()
+            .unwrap_or(HardwareEncoder::X264Software);
+
+        let mut cmd = Command::new(&self.ffmpeg_bin);
+        cmd.arg("-y").arg("-hide_banner").arg("-i").arg(input);
+
+        if profile.stream_copy {
+            cmd.args(["-c", "copy"]);
+        } else {
+            cmd.args(["-c:v", encoder.ffmpeg_name()]);
+            if profile.target_bitrate_bps > 0 {
+                cmd.args(["-b:v", &profile.target_bitrate_bps.to_string()]);
+            }
+            if let (Some(w), Some(h)) = (profile.max_width, profile.max_height) {
+                cmd.args([
+                    "-vf",
+                    &format!("scale=min(iw\\,{w}):min(ih\\,{h}):force_original_aspect_ratio=decrease"),
+                ]);
+            }
+            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        }
+
+        // Critical for P2P HTTP 206 seeking: places the MP4 `moov` atom at byte 0 so players
+        // never have to download tail chunks before playback starts (`SPEC.md` §8.5).
+        cmd.args(["-movflags", "+faststart"]).arg(&output_path);
+
+        let out = cmd.output().await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                MediaError::FfmpegNotFound
+            } else {
+                MediaError::Io(e)
+            }
+        })?;
+        if !out.status.success() {
+            return Err(MediaError::ProcessingFailed(
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ));
+        }
+
+        let perceptual_hash = self.hasher.compute_phash(&output_path).await?;
+        Ok(PackagedMedia {
+            output_path,
+            mime_type: "video/mp4".to_string(),
+            encoder_used: encoder,
+            duration_ms: None,
+            perceptual_hash,
+        })
+    }
+}
+
+/// Pure-Rust 128-bit structural difference perceptual hasher (dHash over 129 sample windows).
+///
+/// Why this algorithm for v0.1:
+/// Computes a deterministic 16-byte perceptual fingerprint without native C codec bindings.
+/// Identical files have Hamming distance `0`, and small localized mutations flip only a few
+/// bits — whereas unrelated files diverge by ~64 bits.
+/// TODO(M3): Add FFmpeg decoded 16x8 luma DCT + audio energy fingerprint mode for re-encoded rips.
+#[derive(Clone, Debug, Default)]
+pub struct DefaultPerceptualHasher;
+
+impl DefaultPerceptualHasher {
+    /// Compute the 16-byte structural dHash directly from an in-memory byte slice.
+    pub fn hash_bytes(bytes: &[u8]) -> PerceptualHash {
+        if bytes.is_empty() {
+            return PerceptualHash::from_bytes([0u8; 16]);
+        }
+
+        // Partition the payload into 129 even windows and compare adjacent window mean energies.
+        const WINDOWS: usize = 129;
+        let mut means = [0u64; WINDOWS];
+        for (i, slot) in means.iter_mut().enumerate() {
+            let start = i * bytes.len() / WINDOWS;
+            let end = ((i + 1) * bytes.len() / WINDOWS).max(start + 1).min(bytes.len());
+            let slice = &bytes[start..end];
+            let sum: u64 = slice.iter().map(|&b| b as u64).sum();
+            *slot = (sum * 1024) / (slice.len() as u64);
+        }
+
+        let mut digest = [0u8; 16];
+        for bit in 0..128 {
+            if means[bit] >= means[bit + 1] {
+                digest[bit / 8] |= 1u8 << (7 - (bit % 8));
+            }
+        }
+        PerceptualHash::from_bytes(digest)
+    }
+}
+
+impl PerceptualHasher for DefaultPerceptualHasher {
+    async fn compute_phash(&self, input: &Path) -> Result<PerceptualHash, MediaError> {
+        let data = tokio::fs::read(input).await?;
+        Ok(Self::hash_bytes(&data))
+    }
+}
