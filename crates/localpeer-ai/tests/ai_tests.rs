@@ -2,7 +2,7 @@
 
 use localpeer_ai::{
     AdvisoryLabeler, ChapterSuggester, HeuristicAdvisoryLabeler, HeuristicChapterSuggester,
-    SearchIndex, TantivySearchIndex,
+    SearchIndex, TantivySearchIndex, extract_plain_transcript, format_chapters_text,
 };
 use localpeer_proto::{
     BlobHash, CreationManifest, LicenseKind, MediaKind, SigningIdentity,
@@ -67,6 +67,13 @@ AV1 Encoding Speed vs Bitrate
     assert_eq!(chapters[0].start_ms, 0);
     assert_eq!(chapters[1].start_ms, 20_000);
     assert!(chapters[1].title.contains("AV1 Encoding"));
+
+    let plain = extract_plain_transcript(vtt);
+    assert!(plain.contains("Hardware Setup"));
+    assert!(!plain.contains("-->"));
+    let formatted = format_chapters_text(&chapters);
+    assert!(formatted.contains("00:00 Hardware Setup"));
+    assert!(formatted.contains("00:20 AV1 Encoding"));
 
     let labeler = HeuristicAdvisoryLabeler;
     let target = BlobHash::of_bytes(b"comment");

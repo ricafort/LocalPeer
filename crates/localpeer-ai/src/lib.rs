@@ -405,11 +405,118 @@ impl AdvisoryLabeler for HeuristicAdvisoryLabeler {
 
 // TODO(M4+): Add optional on-device ONNX Runtime sub-4B advisory labeler weights loader.
 
+/// Extracts clean spoken text from a WebVTT (`.vtt`) file (stripping `WEBVTT` headers and
+/// timestamp arrows) so `TantivySearchIndex` indexes spoken dialogue cleanly for local search.
+pub fn extract_plain_transcript(vtt: &str) -> String {
+    let cues = parse_vtt_cues(vtt);
+    cues.into_iter()
+        .map(|(_, _, text)| text)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Formats `ChapterSegment` markers into creator-friendly `MM:SS Title` lines for Studio editing.
+pub fn format_chapters_text(chapters: &[ChapterSegment]) -> String {
+    chapters
+        .iter()
+        .map(|c| {
+            let total_secs = c.start_ms / 1000;
+            let hrs = total_secs / 3600;
+            let mins = (total_secs % 3600) / 60;
+            let secs = total_secs % 60;
+            if hrs > 0 {
+                format!("{hrs:02}:{mins:02}:{secs:02} {}", c.title)
+            } else {
+                format!("{mins:02}:{secs:02} {}", c.title)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Local on-device Whisper availability report (100% offline — zero cloud endpoints).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LocalWhisperStatus {
+    /// True if a local Whisper binary + model (or Python `whisper` CLI) was detected.
+    pub available: bool,
+    /// Detected backend (`"whisper-cli"`, `"whisper"`, or `"none"`).
+    pub backend: String,
+    /// Path to detected local GGML model file if using `whisper-cli`.
+    pub model_path: Option<String>,
+    /// Recommended local directory where users can place `ggml-base.en.bin` weights.
+    pub models_dir: String,
+}
+
+/// Probes the local machine for `whisper-cli` (`whisper.cpp`) + a `.bin` GGML model inside
+/// `models_dir` (or `LOCALPEER_WHISPER_MODEL`), falling back to local Python `whisper` CLI.
+pub async fn probe_local_whisper(models_dir: &Path) -> LocalWhisperStatus {
+    let models_dir_str = models_dir.to_string_lossy().to_string();
+
+    // Check explicit env override first, then scan `<data_dir>/models/*.bin`.
+    let mut found_model: Option<std::path::PathBuf> = std::env::var("LOCALPEER_WHISPER_MODEL")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_file());
+
+    if found_model.is_none()
+        && let Ok(entries) = std::fs::read_dir(models_dir)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
+            {
+                found_model = Some(p);
+                break;
+            }
+        }
+    }
+
+    let has_whisper_cli = tokio::process::Command::new("whisper-cli")
+        .arg("--help")
+        .output()
+        .await
+        .is_ok();
+
+    if has_whisper_cli && let Some(model) = found_model {
+        return LocalWhisperStatus {
+            available: true,
+            backend: "whisper-cli".to_string(),
+            model_path: Some(model.to_string_lossy().to_string()),
+            models_dir: models_dir_str,
+        };
+    }
+
+    let has_py_whisper = tokio::process::Command::new("whisper")
+        .arg("--help")
+        .output()
+        .await
+        .is_ok();
+    if has_py_whisper {
+        return LocalWhisperStatus {
+            available: true,
+            backend: "whisper".to_string(),
+            model_path: None,
+            models_dir: models_dir_str,
+        };
+    }
+
+    LocalWhisperStatus {
+        available: false,
+        backend: "none".to_string(),
+        model_path: found_model.map(|p| p.to_string_lossy().to_string()),
+        models_dir: models_dir_str,
+    }
+}
+
 /// 100% offline local `whisper-cli` (`whisper.cpp`) WebVTT caption generator.
 ///
-/// Why a local CLI wrapper:
+/// Why a local CLI wrapper with automatic 16 kHz WAV extraction:
 /// Invokes the user's locally installed `whisper-cli` binary + GGML model file with zero
-/// outbound network traffic, keeping `localpeer-ai` strictly on-device (`SPEC.md` §8.4).
+/// outbound network traffic (`SPEC.md` §8.4), and automatically runs local `ffmpeg` to decode
+/// `.mp4`/`.mkv`/`.webm` inputs into 16 kHz mono PCM WAV required by `whisper.cpp`.
 #[derive(Clone, Debug)]
 pub struct WhisperCliCaptionGenerator {
     whisper_bin: String,
@@ -439,33 +546,77 @@ impl CaptionGenerator for WhisperCliCaptionGenerator {
             )));
         }
 
+        // Convert non-WAV media files to 16 kHz mono WAV via local FFmpeg for `whisper-cli`.
+        let is_wav = media_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        let mut temp_wav: Option<std::path::PathBuf> = None;
+        let input_for_whisper = if is_wav {
+            media_path.to_path_buf()
+        } else {
+            let wav_path = media_path.with_extension("whisper16k.wav");
+            let ff = tokio::process::Command::new("ffmpeg")
+                .args(["-y", "-hide_banner", "-i"])
+                .arg(media_path)
+                .args(["-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
+                .arg(&wav_path)
+                .output()
+                .await
+                .map_err(|e| AiError::Inference(format!("ffmpeg wav extraction failed: {e}")))?;
+            if !ff.status.success() || !wav_path.exists() {
+                return Err(AiError::Inference(format!(
+                    "ffmpeg audio extraction failed: {}",
+                    String::from_utf8_lossy(&ff.stderr)
+                )));
+            }
+            temp_wav = Some(wav_path.clone());
+            wav_path
+        };
+
+        let out_prefix = input_for_whisper.with_extension("lp_captions");
         let mut cmd = tokio::process::Command::new(&self.whisper_bin);
         cmd.arg("-m")
             .arg(&self.model_path)
             .arg("-f")
-            .arg(media_path)
+            .arg(&input_for_whisper)
             .arg("--output-vtt")
+            .arg("-of")
+            .arg(&out_prefix)
             .arg("--no-prints");
-        if let Some(lang) = language_hint {
-            cmd.arg("-l").arg(lang);
+        if let Some(lang) = language_hint
+            && !lang.trim().is_empty()
+        {
+            cmd.arg("-l").arg(lang.trim());
         }
 
         let output = cmd.output().await.map_err(|e| {
             AiError::Inference(format!("failed to invoke local whisper-cli: {e}"))
         })?;
+        if let Some(ref w) = temp_wav {
+            let _ = tokio::fs::remove_file(w).await;
+        }
         if !output.status.success() {
             return Err(AiError::Inference(
                 String::from_utf8_lossy(&output.stderr).into_owned(),
             ));
         }
 
-        let expected_vtt = media_path.with_extension("vtt");
-        if expected_vtt.exists() {
-            tokio::fs::read_to_string(&expected_vtt)
+        let expected_vtt = out_prefix.with_extension("vtt");
+        let fallback_vtt = media_path.with_extension("vtt");
+        let vtt_result = if expected_vtt.exists() {
+            let text = tokio::fs::read_to_string(&expected_vtt)
                 .await
-                .map_err(|e| AiError::Inference(format!("read generated .vtt: {e}")))
+                .map_err(|e| AiError::Inference(format!("read generated .vtt: {e}")))?;
+            let _ = tokio::fs::remove_file(&expected_vtt).await;
+            text
+        } else if fallback_vtt.exists() {
+            tokio::fs::read_to_string(&fallback_vtt)
+                .await
+                .map_err(|e| AiError::Inference(format!("read generated .vtt: {e}")))?
         } else {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        }
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        Ok(vtt_result)
     }
 }

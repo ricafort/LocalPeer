@@ -328,5 +328,67 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     .to_hex();
     assert_eq!(live_end["vod_blob"].as_str(), Some(expected_vod_hash.as_str()));
 
+    // 9. 100% Local AI Auto-Chapters & Full-Transcript Tantivy Search (zero cloud endpoints):
+    let ai_status: serde_json::Value = client
+        .get(format!("{base}/api/ai/status"))
+        .send()
+        .await
+        .expect("ai status")
+        .json()
+        .await
+        .expect("ai status json");
+    assert!(ai_status["models_dir"].as_str().is_some());
+
+    let sample_vtt = "WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nWelcome to quantum photonics calibration\n\n00:00:25.000 --> 00:00:32.000\nMeasuring laser interferometer drift\n";
+    let suggested: serde_json::Value = client
+        .post(format!("{base}/api/ai/suggest-chapters"))
+        .json(&serde_json::json!({ "vtt_text": sample_vtt }))
+        .send()
+        .await
+        .expect("suggest chapters")
+        .json()
+        .await
+        .expect("chapters json");
+    assert_eq!(suggested["chapters"].as_array().map(|a| a.len()), Some(2));
+    assert!(
+        suggested["chapters_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("00:25 Measuring laser")
+    );
+
+    // Publish a video with the `.vtt` file and verify full-text search matches spoken dialogue!
+    let cap_media = folder.path().join("captioned.mp4");
+    let cap_vtt = folder.path().join("captioned.vtt");
+    std::fs::write(&cap_media, b"FAKE-MP4-CAPTIONED-VIDEO").unwrap();
+    std::fs::write(&cap_vtt, sample_vtt).unwrap();
+    let pub_cap = client
+        .post(format!("{base}/api/publish"))
+        .json(&serde_json::json!({
+            "file_path": cap_media.to_string_lossy(),
+            "caption_vtt_path": cap_vtt.to_string_lossy(),
+            "title": "Lab Notebook Entry",
+            "description_md": "Daily experiment log",
+            "tags": ["science"]
+        }))
+        .send()
+        .await
+        .expect("publish captioned");
+    assert_eq!(pub_cap.status(), reqwest::StatusCode::OK);
+
+    let search_spoken: serde_json::Value = client
+        .get(format!("{base}/api/discover?q=interferometer"))
+        .send()
+        .await
+        .expect("search transcript")
+        .json()
+        .await
+        .expect("search json");
+    assert_eq!(
+        search_spoken["items"].as_array().map(|a| a.len()),
+        Some(1),
+        "tantivy must match spoken words inside uploaded .vtt captions"
+    );
+
     handle.abort();
 }

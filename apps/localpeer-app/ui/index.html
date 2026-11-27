@@ -591,9 +591,14 @@
             </div>
 
             <div class="card" style="margin-top:16px">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
                 <h3>Comments</h3>
-                <button class="btn secondary sm" id="btn-toggle-hidden" style="display:none"></button>
+                <div class="row" style="margin-top:0;gap:8px">
+                  <label class="pill" style="cursor:pointer" title="Local client-side advisory spam shield — never bans accounts or affects subscriptions">
+                    <input type="checkbox" id="chk-advisory-shield" checked style="width:auto" /> Local Spam Shield
+                  </label>
+                  <button class="btn secondary sm" id="btn-toggle-hidden" style="display:none"></button>
+                </div>
               </div>
               <div class="row">
                 <input id="comment-input" placeholder="Add a comment (supports clickable 02:15 timestamps · zero channel bans)..." style="flex:1" />
@@ -1061,12 +1066,19 @@
               <!-- Step 2 -->
               <div id="upload-step-2" style="display:none">
                 <div class="field">
-                  <label>Timeline Chapters (one per line, e.g. <code>00:00 Intro</code>)</label>
-                  <textarea id="pub-chapters" rows="6" placeholder="00:00 Intro&#10;01:30 Architecture Walkthrough&#10;04:45 Live Benchmark"></textarea>
+                  <label>Subtitles / Closed Captions (.vtt WebVTT file, optional — spoken words become searchable!)</label>
+                  <div class="row" style="margin-top:4px">
+                    <input type="file" id="pub-vtt-file" accept=".vtt,text/vtt" style="flex:1" />
+                    <button type="button" class="btn secondary sm" id="btn-ai-suggest-chapters">Auto-Chapters from .vtt</button>
+                  </div>
+                  <div class="row" style="margin-top:8px">
+                    <button type="button" class="btn secondary sm" id="btn-ai-auto-caption">Generate Captions &amp; Chapters (100% Local Whisper AI)</button>
+                    <span class="muted" id="ai-caption-status"></span>
+                  </div>
                 </div>
                 <div class="field">
-                  <label>Subtitles / Closed Captions (.vtt WebVTT file, optional)</label>
-                  <input type="file" id="pub-vtt-file" accept=".vtt,text/vtt" />
+                  <label>Timeline Chapters (one per line, e.g. <code>00:00 Intro</code>)</label>
+                  <textarea id="pub-chapters" rows="6" placeholder="00:00 Intro&#10;01:30 Architecture Walkthrough&#10;04:45 Live Benchmark"></textarea>
                 </div>
                 <div class="field">
                   <label>Mirrored YouTube Video URL or ID (optional — enables 1-click Lifeboat Companion match)</label>
@@ -1140,6 +1152,7 @@
     let selectedFile = null;
     let manualFilePath = null;
     let selectedThumbBlob = null;
+    let generatedVttPath = null;
     let detectedDurationMs = null;
     let editorTags = [];
     let historyTimer = null;
@@ -1735,7 +1748,7 @@
           serverThumbPath = tRes.path;
         }
 
-        let serverVttPath = null;
+        let serverVttPath = generatedVttPath;
         if (vttFile) {
           fill.style.width = "86%";
           const vRes = await uploadBinaryWithProgress(`/api/upload-caption?filename=${encodeURIComponent(vttFile.name)}`, vttFile);
@@ -1776,6 +1789,57 @@
         out.textContent = "Publish error: " + err.message;
       } finally {
         btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-ai-suggest-chapters").addEventListener("click", async () => {
+      const vttFile = document.getElementById("pub-vtt-file").files?.[0];
+      const out = document.getElementById("ai-caption-status");
+      if (!vttFile) { out.textContent = "Choose a .vtt subtitle file first."; return; }
+      out.textContent = "Analyzing .vtt transcript locally...";
+      const vtt_text = await vttFile.text();
+      const res = await fetch("/api/ai/suggest-chapters", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vtt_text }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        document.getElementById("pub-chapters").value = info.chapters_text || "";
+        out.textContent = `Suggested ${(info.chapters || []).length} chapter(s) from ${info.transcript_words || 0} spoken words!`;
+      } else {
+        out.textContent = "Chapter suggest error: " + (await res.text());
+      }
+    });
+
+    document.getElementById("btn-ai-auto-caption").addEventListener("click", async () => {
+      const out = document.getElementById("ai-caption-status");
+      if (!selectedFile && !manualFilePath) { out.textContent = "Select a media file first."; return; }
+      out.textContent = "Preparing local Whisper AI (0 cloud calls)...";
+      try {
+        let targetPath = manualFilePath;
+        if (!targetPath && selectedFile) {
+          const up = await uploadBinaryWithProgress(`/api/upload-file?filename=${encodeURIComponent(selectedFile.name)}`, selectedFile);
+          targetPath = up.path;
+          manualFilePath = targetPath;
+          selectedFile = null;
+        }
+        out.textContent = "Transcribing locally on your device...";
+        const res = await fetch("/api/ai/auto-caption", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ file_path: targetPath }),
+        });
+        if (!res.ok) {
+          out.textContent = await res.text();
+          return;
+        }
+        const info = await res.json();
+        generatedVttPath = info.vtt_path;
+        if (info.chapters_text) document.getElementById("pub-chapters").value = info.chapters_text;
+        out.textContent = `Generated local Whisper .vtt + ${info.chapter_count || 0} smart chapter(s)!`;
+      } catch (err) {
+        out.textContent = "Local AI error: " + err.message;
       }
     });
 
@@ -2243,6 +2307,7 @@
         c.pinned ? '<span class="badge pin">Pinned</span>' : "",
         c.hearted ? '<span class="badge heart">♥ Creator</span>' : "",
         c.hidden ? '<span class="badge hide">Hidden by creator</span>' : "",
+        ...(c.advisory_labels || []).map((l) => `<span class="badge hide">Advisory: ${escapeHtml(l)}</span>`),
       ].join("");
       const ownerControls = currentSocial?.is_owner
         ? `<button class="btn secondary sm" data-mod="pin">${c.pinned ? "Unpin" : "Pin"}</button>
@@ -2298,9 +2363,21 @@
         toggleBtn.style.display = "none";
       }
 
-      const visible = showHiddenComments ? all : all.filter((c) => !c.hidden);
+      const shieldOn = document.getElementById("chk-advisory-shield")?.checked;
+      const visible = (showHiddenComments ? all : all.filter((c) => !c.hidden)).filter((c) => {
+        if (!shieldOn) return true;
+        return !(c.advisory_labels && c.advisory_labels.length > 0);
+      });
+      const shieldedCount = all.filter((c) => c.advisory_labels && c.advisory_labels.length > 0).length;
+      if (shieldOn && shieldedCount > 0) {
+        const note = document.createElement("div");
+        note.className = "muted";
+        note.style.marginBottom = "8px";
+        note.textContent = `Local Spam Shield tucked ${shieldedCount} advisory-flagged comment(s). Uncheck "Local Spam Shield" above to inspect.`;
+        list.appendChild(note);
+      }
       if (!visible.length) {
-        list.innerHTML = '<div class="muted">No comments yet. Be the first to comment!</div>';
+        list.innerHTML += '<div class="muted">No comments yet. Be the first to comment!</div>';
         return;
       }
       const repliesByParent = new Map();
@@ -2325,6 +2402,7 @@
       }
     }
     document.getElementById("btn-toggle-hidden").addEventListener("click", () => { showHiddenComments = !showHiddenComments; renderCommentsList(); });
+    document.getElementById("chk-advisory-shield").addEventListener("change", () => renderCommentsList());
 
     async function loadSocial() {
       if (!currentCreation) return;

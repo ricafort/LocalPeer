@@ -25,7 +25,11 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use futures_util::StreamExt;
-use localpeer_ai::{SearchIndex, TantivySearchIndex};
+use localpeer_ai::{
+    AdvisoryLabeler, CaptionGenerator, ChapterSuggester, HeuristicAdvisoryLabeler,
+    HeuristicChapterSuggester, SearchIndex, TantivySearchIndex, WhisperCliCaptionGenerator,
+    extract_plain_transcript, format_chapters_text, probe_local_whisper,
+};
 use localpeer_bridge::{
     ImportedSubscription, SubscriptionImporter, TakeoutImporter, UniversalSubscriptionImporter,
     ZipTakeoutImporter,
@@ -289,6 +293,9 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
         .route("/api/live/segments/{creator}/{slug}", get(api_live_segments))
         .route("/api/live/segment/{creator}/{blob}", get(api_live_segment_bytes))
         .route("/api/live/boost", post(api_live_boost))
+        .route("/api/ai/status", get(api_ai_status))
+        .route("/api/ai/suggest-chapters", post(api_ai_suggest_chapters))
+        .route("/api/ai/auto-caption", post(api_ai_auto_caption))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -1868,6 +1875,16 @@ async fn api_publish(
         )
         .await;
 
+    let transcript_for_search = if let Some(ref vp) = vtt_buf {
+        tokio::fs::read_to_string(vp)
+            .await
+            .ok()
+            .map(|raw| extract_plain_transcript(&raw))
+            .filter(|t| !t.trim().is_empty())
+    } else {
+        None
+    };
+
     cleanup_staged_upload(&state, &orig_media_path).await;
     if let Some(ref opt) = opt_temp {
         cleanup_staged_upload(&state, opt).await;
@@ -1895,7 +1912,7 @@ async fn api_publish(
             }
             let _ = state
                 .search
-                .index_creation(env.author, &env.payload, None)
+                .index_creation(env.author, &env.payload, transcript_for_search.as_deref())
                 .await;
             (
                 StatusCode::OK,
@@ -2394,35 +2411,60 @@ async fn api_social(
         .map(|m| m.hidden_comments.clone())
         .unwrap_or_default();
 
-    let mut comments: Vec<_> = state
+    let self_ch = state.daemon.node().channel_id();
+    let subs: HashSet<ChannelId> = state
+        .daemon
+        .node()
+        .store()
+        .list_subscriptions()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let labeler = HeuristicAdvisoryLabeler;
+
+    let raw_comments = state
         .daemon
         .node()
         .store()
         .list_comments(&channel, &slug)
         .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| {
-            let cid = c.payload.comment_id;
-            let author_hex = c.author.to_hex();
-            let (author_handle, author_avatar_url) = match meta_map.get(&c.author) {
-                Some(m) => (m.handle.clone(), m.avatar_url.clone()),
-                None => (format!("{}…", &author_hex[..12]), None),
+        .unwrap_or_default();
+    let mut comments = Vec::with_capacity(raw_comments.len());
+    for c in raw_comments {
+        let cid = c.payload.comment_id;
+        let author_hex = c.author.to_hex();
+        let (author_handle, author_avatar_url) = match meta_map.get(&c.author) {
+            Some(m) => (m.handle.clone(), m.avatar_url.clone()),
+            None => (format!("{}…", &author_hex[..12]), None),
+        };
+        // Non-ban invariant: direct subscriptions & channel owner ALWAYS bypass heuristic spam filters.
+        let advisory_labels: Vec<String> =
+            if c.author == channel || c.author == self_ch || subs.contains(&c.author) {
+                vec![]
+            } else {
+                labeler
+                    .classify(cid, &c.payload.body_md)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|l| l.label)
+                    .collect()
             };
-            serde_json::json!({
-                "comment_id": cid.to_hex(),
-                "parent_id": c.payload.parent_id.map(|p| p.to_hex()),
-                "author": author_hex,
-                "author_handle": author_handle,
-                "author_avatar_url": author_avatar_url,
-                "body_md": c.payload.body_md,
-                "created_at": c.created_at,
-                "pinned": pinned_id == Some(cid),
-                "hearted": hearted.contains(&cid),
-                "hidden": hidden.contains(&cid),
-            })
-        })
-        .collect();
+        comments.push(serde_json::json!({
+            "comment_id": cid.to_hex(),
+            "parent_id": c.payload.parent_id.map(|p| p.to_hex()),
+            "author": author_hex,
+            "author_handle": author_handle,
+            "author_avatar_url": author_avatar_url,
+            "body_md": c.payload.body_md,
+            "created_at": c.created_at,
+            "pinned": pinned_id == Some(cid),
+            "hearted": hearted.contains(&cid),
+            "hidden": hidden.contains(&cid),
+            "advisory_labels": advisory_labels,
+        }));
+    }
 
     comments.sort_by(|a, b| {
         let pa = a["pinned"].as_bool().unwrap_or(false);
@@ -3189,6 +3231,162 @@ async fn api_live_boost(
             .into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
+}
+
+/// Reports local on-device Whisper availability (`SPEC.md` §8.4 — zero cloud AI endpoints).
+async fn api_ai_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let models_dir = state.daemon.node().data_dir().join("models");
+    let status = probe_local_whisper(&models_dir).await;
+    Json(status)
+}
+
+#[derive(Deserialize)]
+struct SuggestChaptersBody {
+    vtt_text: String,
+}
+
+/// Suggests timestamped chapters from a WebVTT transcript 100% locally & offline.
+async fn api_ai_suggest_chapters(Json(body): Json<SuggestChaptersBody>) -> impl IntoResponse {
+    if body.vtt_text.len() > MAX_CAPTION_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "VTT exceeds 2 MiB limit").into_response();
+    }
+    let suggester = HeuristicChapterSuggester;
+    match suggester.suggest_chapters(&body.vtt_text).await {
+        Ok(chapters) => {
+            let chapters_text = format_chapters_text(&chapters);
+            let transcript = extract_plain_transcript(&body.vtt_text);
+            let dtos: Vec<ChapterDto> = chapters
+                .into_iter()
+                .map(|c| ChapterDto {
+                    start_ms: c.start_ms,
+                    end_ms: c.end_ms,
+                    title: c.title,
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "chapters": dtos,
+                    "chapters_text": chapters_text,
+                    "transcript_words": transcript.split_whitespace().count(),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct AutoCaptionBody {
+    file_path: String,
+    #[serde(default)]
+    language: Option<String>,
+}
+
+/// Runs 100% on-device Whisper speech-to-text on a local media file, saves the `.vtt` into
+/// staging, and auto-suggests chapters via `HeuristicChapterSuggester`.
+async fn api_ai_auto_caption(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<AutoCaptionBody>,
+) -> impl IntoResponse {
+    let media_path = PathBuf::from(body.file_path.trim());
+    if !media_path.is_file() {
+        return (StatusCode::BAD_REQUEST, "media file not found").into_response();
+    }
+
+    let models_dir = state.daemon.node().data_dir().join("models");
+    let status = probe_local_whisper(&models_dir).await;
+    if !status.available {
+        return (
+            StatusCode::PRECONDITION_FAILED,
+            format!(
+                "Local Whisper not detected yet. Install whisper.cpp (`whisper-cli`) and drop a free GGML model (e.g. ggml-base.en.bin) into: {}",
+                status.models_dir
+            ),
+        )
+            .into_response();
+    }
+
+    let vtt_text = if status.backend == "whisper-cli"
+        && let Some(ref model_path) = status.model_path
+    {
+        let captioner = WhisperCliCaptionGenerator::new("whisper-cli", model_path);
+        match captioner
+            .generate_vtt(&media_path, body.language.as_deref())
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        }
+    } else {
+        // Fallback: local Python `whisper` CLI (100% on-device).
+        let out_dir = state.daemon.node().data_dir().join("uploads");
+        let _ = tokio::fs::create_dir_all(&out_dir).await;
+        let mut cmd = tokio::process::Command::new("whisper");
+        cmd.arg(&media_path)
+            .args(["--output_format", "vtt", "--output_dir"])
+            .arg(&out_dir);
+        if let Some(ref lang) = body.language
+            && !lang.trim().is_empty()
+        {
+            cmd.args(["--language", lang.trim()]);
+        }
+        match cmd.output().await {
+            Ok(o) if o.status.success() => {
+                let stem = media_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("audio");
+                let generated = out_dir.join(format!("{stem}.vtt"));
+                match tokio::fs::read_to_string(&generated).await {
+                    Ok(t) => {
+                        let _ = tokio::fs::remove_file(&generated).await;
+                        t
+                    }
+                    Err(e) => {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, format!("read vtt: {e}"))
+                            .into_response();
+                    }
+                }
+            }
+            Ok(o) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    String::from_utf8_lossy(&o.stderr).into_owned(),
+                )
+                    .into_response();
+            }
+            Err(e) => {
+                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            }
+        }
+    };
+
+    let uploads_dir = state.daemon.node().data_dir().join("uploads");
+    let _ = tokio::fs::create_dir_all(&uploads_dir).await;
+    let vtt_dest = uploads_dir.join(format!("{}-whisper.vtt", unix_now()));
+    if let Err(e) = tokio::fs::write(&vtt_dest, &vtt_text).await {
+        return (StatusCode::INTERNAL_SERVER_ERROR, format!("save vtt: {e}")).into_response();
+    }
+    let abs_vtt = std::path::absolute(&vtt_dest).unwrap_or(vtt_dest);
+
+    let chapters = HeuristicChapterSuggester
+        .suggest_chapters(&vtt_text)
+        .await
+        .unwrap_or_default();
+    let chapters_text = format_chapters_text(&chapters);
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "vtt_path": abs_vtt.to_string_lossy(),
+            "vtt_text": vtt_text,
+            "chapters_text": chapters_text,
+            "chapter_count": chapters.len(),
+        })),
+    )
+        .into_response()
 }
 
 fn unix_now() -> u64 {
