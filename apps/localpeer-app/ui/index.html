@@ -22,7 +22,7 @@
       background: var(--bg);
       color: var(--text);
       display: grid;
-      grid-template-columns: 240px 1fr;
+      grid-template-columns: 244px 1fr;
       min-height: 100vh;
     }
     aside {
@@ -34,12 +34,8 @@
       gap: 6px;
     }
     .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 6px 8px 16px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 10px;
+      display: flex; align-items: center; gap: 10px;
+      padding: 6px 8px 16px; border-bottom: 1px solid var(--border); margin-bottom: 10px;
     }
     .brand-dot {
       width: 12px; height: 12px; border-radius: 50%;
@@ -73,13 +69,30 @@
       background: var(--surface); border: 1px solid var(--border); color: var(--muted);
     }
     .pill.online { color: var(--emerald); border-color: rgba(16, 185, 129, 0.4); }
+    .topic-pill {
+      cursor: pointer; background: var(--surface-2); color: var(--muted);
+      border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; font-size: 12px;
+    }
+    .topic-pill.active {
+      background: rgba(34, 211, 238, 0.15); color: var(--cyan); border-color: var(--cyan);
+    }
     .panel { display: none; }
     .panel.active { display: block; }
     .card {
       background: var(--surface); border: 1px solid var(--border);
       border-radius: 12px; padding: 18px; margin-bottom: 16px;
     }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+    .media-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+    }
+    .media-thumb {
+      height: 120px; border-radius: 8px;
+      background: linear-gradient(135deg, #0b192f, #112a36);
+      border: 1px solid var(--border); display: flex; align-items: center; justify-content: center;
+      color: var(--cyan); font-weight: 700; font-size: 13px; letter-spacing: 0.04em;
+    }
     .stat-num { font-size: 24px; font-weight: 700; color: var(--cyan); margin-top: 6px; }
     video {
       width: 100%; max-height: 480px; background: #000; border-radius: 10px;
@@ -109,6 +122,10 @@
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
     th { color: var(--muted); font-weight: 600; }
     .muted { color: var(--muted); font-size: 13px; }
+    .tag {
+      display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 999px;
+      background: rgba(34, 211, 238, 0.12); color: var(--cyan); margin-right: 4px;
+    }
   </style>
 </head>
 <body>
@@ -118,7 +135,9 @@
       <strong>LocalPeer</strong>
     </div>
     <div class="nav-group">Viewer</div>
-    <button class="nav-btn active" data-tab="viewer">Cinema Player</button>
+    <button class="nav-btn active" data-tab="discover">Discover &amp; Search</button>
+    <button class="nav-btn" data-tab="subscriptions">Subscriptions &amp; Import</button>
+    <button class="nav-btn" data-tab="viewer">Cinema Player</button>
     <div class="nav-group">LocalPeer Studio</div>
     <button class="nav-btn" data-tab="dashboard">1. Dashboard</button>
     <button class="nav-btn" data-tab="content">2. Content &amp; Publish</button>
@@ -131,7 +150,7 @@
   <main>
     <div class="topbar">
       <div>
-        <h2 id="page-title">Cinema Player</h2>
+        <h2 id="page-title">Discover &amp; Search</h2>
         <div class="muted mono" id="handle-line">Loading localpeerd status...</div>
       </div>
       <div class="row" style="margin-top:0">
@@ -141,16 +160,72 @@
       </div>
     </div>
 
-    <!-- Cinema Player -->
-    <section id="tab-viewer" class="panel active">
+    <!-- Viewer 1: Discover & Local Tantivy Search -->
+    <section id="tab-discover" class="panel active">
+      <div class="card">
+        <div class="row" style="margin-top:0">
+          <input id="discover-query" placeholder="Search local tantivy index by title, topic tag, description, or transcript..." style="flex:1;min-width:240px" />
+          <button class="btn" id="btn-search">Search Locally</button>
+        </div>
+        <div class="row" id="topic-bar">
+          <button class="topic-pill active" data-topic="all">All Topics</button>
+          <button class="topic-pill" data-topic="local-ai">#local-ai</button>
+          <button class="topic-pill" data-topic="hardware">#hardware</button>
+          <button class="topic-pill" data-topic="opensource">#opensource</button>
+          <button class="topic-pill" data-topic="gamedev">#gamedev</button>
+          <button class="topic-pill" data-topic="music">#music</button>
+          <button class="topic-pill" data-topic="3d-art">#3d-art</button>
+        </div>
+      </div>
+      <div id="discover-grid" class="grid"></div>
+    </section>
+
+    <!-- Viewer 2: Subscriptions, Peer Ticket Connect & Day-1 Import -->
+    <section id="tab-subscriptions" class="panel">
+      <div class="card">
+        <h3>Subscribe &amp; Auto-Pin a Creator Over P2P (iroh 1.5)</h3>
+        <p class="muted" style="margin-top:6px">
+          Paste a creator's Peer Ticket JSON (found in their <em>Channel &amp; Vault</em> tab) to connect directly over QUIC,
+          sync their catalog, and auto-pin their newest uploads locally.
+        </p>
+        <div class="row">
+          <textarea id="sub-ticket" rows="2" placeholder='Paste Peer Ticket JSON {"id":"...","addrs":[...]}'></textarea>
+          <label class="pill" style="cursor:pointer">
+            <input type="checkbox" id="sub-autopin" checked style="width:auto" /> Auto-Pin &amp; Co-Seed
+          </label>
+          <button class="btn" id="btn-subscribe">Subscribe &amp; Sync</button>
+        </div>
+        <div class="muted" id="sub-status" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card">
+        <h3>Day-1 Import: YouTube Takeout CSV / FreeTube / NewPipe / OPML</h3>
+        <p class="muted" style="margin-top:6px">
+          100% offline import (zero Google login). Channels that publish a verified <code>localpeer:@handle</code> Lifeboat Link switch automatically to P2P swarming.
+        </p>
+        <div class="row">
+          <input type="file" id="sub-file" accept=".csv,.json,.db,.ndjson,.opml,.xml" />
+          <button class="btn secondary" id="btn-import-subs">Import Subscriptions File</button>
+        </div>
+        <div class="muted" id="import-status" style="margin-top:8px"></div>
+        <table>
+          <thead><tr><th>Channel</th><th>Legacy ID / Feed</th><th>Routing Mode</th></tr></thead>
+          <tbody id="imported-subs-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Viewer 3: Cinema Player -->
+    <section id="tab-viewer" class="panel">
       <div class="card">
         <video id="player" controls playsinline></video>
         <div class="row" style="justify-content:space-between">
           <div>
-            <strong id="now-playing-title">Select a creation from Content to play</strong>
+            <strong id="now-playing-title">Select a creation from Discover or Content to play</strong>
             <div class="muted">Hotkeys: J (-10s) · K/Space (Play/Pause) · L (+10s) · M (Mute) · F (Fullscreen) · 0–9 (Seek) · ,/. (Frame)</div>
           </div>
           <div class="row" style="margin-top:0">
+            <button class="btn secondary" id="btn-share">Copy #watch Share Link</button>
             <button class="btn secondary" id="btn-like">Like (<span id="like-count">0</span>)</button>
             <button class="btn secondary" id="btn-dislike">Dislike (<span id="dislike-count">0</span>)</button>
             <label class="pill" style="cursor:pointer">
@@ -181,19 +256,21 @@
     <section id="tab-dashboard" class="panel">
       <div class="grid">
         <div class="card"><div class="muted">Local Creations Seeded</div><div class="stat-num" id="stat-creations">0</div></div>
+        <div class="card"><div class="muted">P2P Channels Followed</div><div class="stat-num" id="stat-p2p-subs">0</div></div>
         <div class="card"><div class="muted">Active Sponsor Campaigns</div><div class="stat-num" id="stat-sponsors">0</div></div>
         <div class="card"><div class="muted">Auto-Pin Disk Budget</div><div class="stat-num" id="stat-budget">10 GiB</div></div>
-        <div class="card"><div class="muted">Loopback HTTP 206</div><div class="mono" style="margin-top:10px" id="stat-gateway">—</div></div>
       </div>
     </section>
 
     <!-- Studio Tab 2: Content & Publish -->
     <section id="tab-content" class="panel">
       <div class="card">
-        <h3>Publish Local Media File to P2P Vault</h3>
+        <h3>Publish Local Media File to P2P Vault &amp; Discover Index</h3>
         <div class="row">
           <input id="pub-path" placeholder="Absolute path to local .mp4 / .flac / .md / .zip file" />
           <input id="pub-title" placeholder="Creation title" />
+          <input id="pub-tags" placeholder="Topic tags (comma-separated, e.g. local-ai, hardware, opensource)" />
+          <textarea id="pub-desc" rows="2" placeholder="Description (Markdown)"></textarea>
           <button class="btn" id="btn-publish">Hash, Sign &amp; Seed</button>
         </div>
         <div class="muted" id="pub-status" style="margin-top:8px"></div>
@@ -201,7 +278,7 @@
       <div class="card">
         <h3>Channel Vault Catalog</h3>
         <table>
-          <thead><tr><th>Title</th><th>Slug</th><th>BLAKE3 Blob</th><th>Action</th></tr></thead>
+          <thead><tr><th>Title</th><th>Tags</th><th>BLAKE3 Blob</th><th>Action</th></tr></thead>
           <tbody id="catalog-rows"></tbody>
         </table>
       </div>
@@ -248,6 +325,20 @@
     <!-- Studio Tab 6: Channel & Vault Settings -->
     <section id="tab-settings" class="panel">
       <div class="card">
+        <h3>Your YouTube "Lifeboat Link" (Paste Into Your YouTube About Bio Before Any Ban)</h3>
+        <div class="row">
+          <input id="lifeboat-snippet" class="mono" readonly />
+          <button class="btn secondary" id="btn-copy-lifeboat">Copy Lifeboat Tag</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Direct P2P Peer Ticket (Share With Another LocalPeer Node to Connect &amp; Co-Seed)</h3>
+        <div class="row">
+          <textarea id="peer-ticket-box" class="mono" rows="3" readonly></textarea>
+          <button class="btn secondary" id="btn-copy-ticket">Copy Peer Ticket</button>
+        </div>
+      </div>
+      <div class="card">
         <h3>Channel Identity &amp; OBS SuperChat Alerts</h3>
         <div class="mono" style="margin-top:10px" id="settings-identity"></div>
         <div class="mono" style="margin-top:8px" id="settings-obs"></div>
@@ -256,9 +347,9 @@
   </main>
 
   <script>
-    let currentSlug = null;
-    let currentChannelHex = null;
+    let currentCreation = null;
     let statusData = null;
+    let activeTopic = "all";
 
     // Runtime WebView AV1 check (SPEC.md §8.5).
     const av1Ok = typeof MediaSource !== "undefined" && MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"');
@@ -293,16 +384,67 @@
       else if (k >= "0" && k <= "9" && video.duration) video.currentTime = (Number(k) / 10) * video.duration;
     });
 
+    async function refreshDiscover() {
+      const q = document.getElementById("discover-query").value.trim();
+      const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      const grid = document.getElementById("discover-grid");
+      grid.innerHTML = "";
+      if (!data.items || data.items.length === 0) {
+        grid.innerHTML = `<div class="card" style="grid-column:1/-1"><strong>No indexed creations match yet.</strong><p class="muted" style="margin-top:6px">Publish your first local video in <em>2. Content &amp; Publish</em>, or paste a creator's Peer Ticket in <em>Subscriptions &amp; Import</em> to populate your P2P feed.</p></div>`;
+        return;
+      }
+      for (const item of data.items) {
+        const card = document.createElement("div");
+        card.className = "media-card";
+        const tagsHtml = (item.tags || []).map((t) => `<span class="tag">#${t}</span>`).join("");
+        card.innerHTML = `
+          <div class="media-thumb">BLAKE3 · ${item.blob.slice(0, 12)}…</div>
+          <div>
+            <strong>${item.title}</strong>
+            <div class="muted" style="margin-top:4px">${item.description_md || "Seeded locally via iroh-blobs"}</div>
+            <div style="margin-top:6px">${tagsHtml}</div>
+          </div>
+          <div class="row" style="margin-top:4px">
+            <button class="btn" data-act="watch">Watch</button>
+            <button class="btn secondary" data-act="share">Copy Link</button>
+          </div>
+        `;
+        card.querySelector('[data-act="watch"]').addEventListener("click", () => loadCreation(item));
+        card.querySelector('[data-act="share"]').addEventListener("click", (e) => {
+          navigator.clipboard?.writeText(item.share_url);
+          e.target.textContent = "Copied!";
+          setTimeout(() => (e.target.textContent = "Copy Link"), 1400);
+        });
+        grid.appendChild(card);
+      }
+    }
+
+    document.getElementById("btn-search").addEventListener("click", refreshDiscover);
+    document.getElementById("discover-query").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") refreshDiscover();
+    });
+    document.querySelectorAll(".topic-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        document.querySelectorAll(".topic-pill").forEach((p) => p.classList.remove("active"));
+        pill.classList.add("active");
+        activeTopic = pill.dataset.topic;
+        refreshDiscover();
+      });
+    });
+
     async function refresh() {
       const res = await fetch("/api/status");
       statusData = await res.json();
-      currentChannelHex = statusData.channel_id;
       document.getElementById("handle-line").textContent = `${statusData.handle} · ${statusData.channel_id}`;
       document.getElementById("stat-creations").textContent = statusData.creations.length;
+      document.getElementById("stat-p2p-subs").textContent = statusData.p2p_subscriptions.length;
       document.getElementById("stat-sponsors").textContent = statusData.active_sponsors.length;
       document.getElementById("stat-budget").textContent = (statusData.auto_pin_budget_bytes / (1024 ** 3)).toFixed(0) + " GiB";
-      document.getElementById("stat-gateway").textContent = statusData.http_gateway_url;
       document.getElementById("encoder-pill").textContent = "HW: " + (statusData.top_encoder || "CPU");
+      document.getElementById("lifeboat-snippet").value = statusData.lifeboat_bio_snippet;
+      document.getElementById("peer-ticket-box").value = statusData.peer_ticket;
       document.getElementById("settings-identity").textContent = "ChannelId: " + statusData.channel_id;
       document.getElementById("settings-obs").textContent = "OBS Browser Source: " + statusData.http_gateway_url + "/obs-alerts";
 
@@ -310,15 +452,23 @@
       tbody.innerHTML = "";
       for (const c of statusData.creations) {
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td>${c.title}</td><td class="mono">${c.slug}</td><td class="mono">${c.blob.slice(0, 16)}…</td><td><button class="btn secondary">Watch</button></td>`;
+        const tagsHtml = (c.tags || []).map((t) => `<span class="tag">#${t}</span>`).join("") || '<span class="muted">—</span>';
+        tr.innerHTML = `<td>${c.title}</td><td>${tagsHtml}</td><td class="mono">${c.blob.slice(0, 16)}…</td><td><button class="btn secondary">Watch</button></td>`;
         tr.querySelector("button").addEventListener("click", () => loadCreation(c));
         tbody.appendChild(tr);
       }
 
-      if (!currentSlug && statusData.creations.length > 0) {
-        loadCreation(statusData.creations[0]);
+      const subsBody = document.getElementById("imported-subs-rows");
+      subsBody.innerHTML = "";
+      for (const s of statusData.imported_subscriptions || []) {
+        const tr = document.createElement("tr");
+        const mode = s.linked_localpeer_channel ? "Native LocalPeer P2P" : "Local Atom RSS (Auto-upgrades on Lifeboat)";
+        tr.innerHTML = `<td>${s.title}</td><td class="mono">${s.external_channel_id}</td><td><span class="pill">${mode}</span></td>`;
+        subsBody.appendChild(tr);
       }
+
       renderSponsor();
+      await refreshDiscover();
     }
 
     function renderSponsor() {
@@ -338,16 +488,33 @@
     document.getElementById("support-mode").addEventListener("change", renderSponsor);
 
     async function loadCreation(c) {
-      currentSlug = c.slug;
+      currentCreation = c;
       document.getElementById("now-playing-title").textContent = c.title;
       video.src = c.stream_url;
       document.querySelector('[data-tab="viewer"]').click();
       await loadSocial();
     }
 
+    document.getElementById("btn-share").addEventListener("click", (e) => {
+      if (!currentCreation) return;
+      navigator.clipboard?.writeText(currentCreation.share_url);
+      e.target.textContent = "Copied #watch Link!";
+      setTimeout(() => (e.target.textContent = "Copy #watch Share Link"), 1500);
+    });
+    document.getElementById("btn-copy-lifeboat").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("lifeboat-snippet").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Lifeboat Tag"), 1500);
+    });
+    document.getElementById("btn-copy-ticket").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("peer-ticket-box").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Peer Ticket"), 1500);
+    });
+
     async function loadSocial() {
-      if (!currentSlug) return;
-      const res = await fetch("/api/social/" + encodeURIComponent(currentSlug));
+      if (!currentCreation) return;
+      const res = await fetch(`/api/social/${encodeURIComponent(currentCreation.creator)}/${encodeURIComponent(currentCreation.slug)}`);
       const data = await res.json();
       document.getElementById("like-count").textContent = data.likes;
       document.getElementById("dislike-count").textContent = data.dislikes;
@@ -360,35 +527,65 @@
     document.getElementById("btn-publish").addEventListener("click", async () => {
       const file_path = document.getElementById("pub-path").value.trim();
       const title = document.getElementById("pub-title").value.trim();
+      const description_md = document.getElementById("pub-desc").value.trim();
+      const tags = document.getElementById("pub-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
       const out = document.getElementById("pub-status");
       const res = await fetch("/api/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ file_path, title }),
+        body: JSON.stringify({ file_path, title, description_md, tags }),
       });
-      out.textContent = res.ok ? "Published & seeded!" : "Error: " + (await res.text());
+      out.textContent = res.ok ? "Published, seeded & indexed in Discover!" : "Error: " + (await res.text());
+      await refresh();
+    });
+
+    document.getElementById("btn-subscribe").addEventListener("click", async () => {
+      const peer_ticket = document.getElementById("sub-ticket").value.trim();
+      const auto_pin = document.getElementById("sub-autopin").checked;
+      const out = document.getElementById("sub-status");
+      out.textContent = "Connecting over iroh 1.5 QUIC...";
+      const res = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peer_ticket, auto_pin }),
+      });
+      out.textContent = res.ok ? "Synced & auto-pinned! " + (await res.text()) : "Error: " + (await res.text());
+      await refresh();
+    });
+
+    document.getElementById("btn-import-subs").addEventListener("click", async () => {
+      const file = document.getElementById("sub-file").files?.[0];
+      const out = document.getElementById("import-status");
+      if (!file) { out.textContent = "Choose a .csv, .json, .db, or .opml file first."; return; }
+      const content = await file.text();
+      const res = await fetch("/api/import-subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content }),
+      });
+      out.textContent = res.ok ? "Imported! " + (await res.text()) : "Error: " + (await res.text());
       await refresh();
     });
 
     document.getElementById("btn-comment").addEventListener("click", async () => {
-      if (!currentSlug) return;
+      if (!currentCreation) return;
       const body_md = document.getElementById("comment-input").value.trim();
       if (!body_md) return;
       await fetch("/api/comment", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug: currentSlug, body_md }),
+        body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, body_md }),
       });
       document.getElementById("comment-input").value = "";
       await loadSocial();
     });
 
     async function react(vote) {
-      if (!currentSlug) return;
+      if (!currentCreation) return;
       await fetch("/api/react", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slug: currentSlug, vote }),
+        body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, vote }),
       });
       await loadSocial();
     }

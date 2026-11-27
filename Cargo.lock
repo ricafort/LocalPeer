@@ -2524,12 +2524,16 @@ name = "localpeer-app"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "iroh",
+ "localpeer-ai",
+ "localpeer-bridge",
  "localpeer-media",
  "localpeer-node",
  "localpeer-proto",
  "localpeerd",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

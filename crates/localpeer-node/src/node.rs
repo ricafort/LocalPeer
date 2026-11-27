@@ -185,6 +185,20 @@ impl LocalPeerNode {
         kind: MediaKind,
         slug_override: Option<String>,
     ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        self.publish_file_with_tags(file_path, title, description_md, kind, slug_override, vec![])
+            .await
+    }
+
+    /// Import a local file with normalized discovery topic `tags`, sign `CreationManifest`, and persist.
+    pub async fn publish_file_with_tags(
+        &self,
+        file_path: &Path,
+        title: String,
+        description_md: String,
+        kind: MediaKind,
+        slug_override: Option<String>,
+        tags: Vec<String>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
         let meta = tokio::fs::metadata(file_path)
             .await
             .map_err(|e| NodeError::Storage(format!("stat publish file: {e}")))?;
@@ -226,7 +240,7 @@ impl LocalPeerNode {
             thumbnail_blob: None,
             captions: vec![],
             chapters: vec![],
-            tags: vec![],
+            tags,
             license: LicenseKind::AllRightsReserved,
             provenance_phash: None,
             remixed_from: vec![],
