@@ -263,6 +263,30 @@ pub struct DisputeNotice {
     pub claim_summary: String,
     pub evidence_url: Option<String>,
 }
+
+/// Signed cryptographic "Lifeboat Claim" anchoring a legacy YouTube `UC...` Channel ID
+/// to a permanent `ChannelId` over deterministic Mainline DHT keys (wrapped in `SignedEnvelope`).
+///
+/// Why this survives a YouTube ban:
+/// Even after YouTube deletes a channel page (404), subscribers' Takeout `subscriptions.csv`,
+/// FreeTube `.db`, and NewPipe `.json` backups still hold the `UC...` ID, allowing automatic
+/// recovery via Tier 1 (pre-ban bio witness) or Tier 2 (verified `@domain` + `pHash` proof)
+/// while blocking unverified Tier-3 hijackers from auto-redirecting traffic.
+pub struct LifeboatClaim {
+    pub youtube_channel_id: String,          // e.g. "UC29czJJhZSwKqMWJceoVOiA"
+    pub verified_vanity_domain: Option<String>, // e.g. "ricafort.github.io" for Tier-2 post-ban proof
+    pub seq: u64,
+}
+
+/// Per-channel viewer routing preference when a creator exists on both YouTube and LocalPeer.
+pub enum ChannelRoutingMode {
+    /// Default: stream native LocalPeer P2P whenever mirrored; fall back to public RSS for older videos.
+    PreferLocalPeer,
+    /// Watch via YouTube normally; auto-switch to LocalPeer on block, takedown, age-gate, or channel ban.
+    FailoverOnly,
+    /// Silently co-seed newest LocalPeer releases in background as off-site insurance regardless of player.
+    VaultCoSeed,
+}
 ```
 
 ---
@@ -311,7 +335,7 @@ All VOD outputs include `-movflags +faststart` (or fragmented CMAF) for instant 
 
 - **1-Click Google Takeout Vault Importer:** Parses local Google Takeout `.zip` archives (`videos/`, metadata JSON, playlists, `.vtt` captions, `subscriptions.csv`) completely offline into signed BLAKE3 `CreationManifest`s.
 - **Single-Folder Dual Publishing (`SyndicationTarget` trait):** Watches a creator's local export folder, hashes and seeds the master to P2P immediately, and optionally forwards a copy via a creator-supplied `SyndicationTarget` implementation (tested 100% offline against `crates/mock-youtube`; zero Google OAuth secrets in repo).
-- **Cryptographic "Lifeboat Link" & Unified Viewer Subscriptions:** Imports `subscriptions.csv`, FreeTube `.db`/`.ndjson`, NewPipe `.json`, and **OPML** feeds. Polls unauthenticated public YouTube Atom XML RSS feeds locally for creators not yet on P2P; when a YouTube channel bio lists a `localpeer:` handle verified over the DHT, maps the `UC...` Channel ID to the creator's `ChannelId` and switches automatically to native P2P swarming so followers never lose access if YouTube terminates the channel.
+- **Cryptographic "Lifeboat Link", Deterministic DHT Rescue & Routing Modes:** Imports `subscriptions.csv`, FreeTube `.db`/`.ndjson`, NewPipe `.json`, and **OPML** feeds. Supports per-channel `ChannelRoutingMode` (`PreferLocalPeer`, `FailoverOnly`, `VaultCoSeed`). Creators and co-seeders announce signed `LifeboatClaim`s under deterministic Mainline DHT keys (`SHA1("localpeer:yt-channel:" + uc_id)` and `SHA1("localpeer:yt-video:" + video_id)`) so dead `UC...` subscriptions and broken links heal even *after* a YouTube ban. Clients enforce 3-tier anti-hijack verification (Tier 1 pre-ban witness -> auto-redirect; Tier 2 verified `@domain` + `pHash` match -> auto-redirect with Verified Recovery badge; Tier 3 unverified claim -> block auto-redirect + warning banner). Optional `extensions/browser-companion/` Manifest V3 extension queries loopback `127.0.0.1` `localpeerd` to offer 1-click P2P switching or automatic dead-page recovery (tested offline against `mock-youtube`).
 - **Single-Encode OBS Simulcast (`LiveTransport` trait) & Auto-VOD:**
   - Accepts one local OBS hardware encode on `127.0.0.1:19350` (zero double GPU encoding).
   - Optionally forwards raw RTMP packets to a creator-configured upstream (`mock-youtube` / local `MediaMTX` in dev/CI).
@@ -365,7 +389,7 @@ Clean-room dark obsidian/slate surfaces with cyan/emerald swarm badges (`Lucide`
 | Milestone | Status | Scope | Exit Gate |
 | :--- | :--- | :--- | :--- |
 | **M1A — Workspace & Protocol Core** | **Done** | 8-crate Cargo workspace (`edition = "2024"`, MSRV `1.91`) + full `localpeer-proto` (`wasm32`-pure Ed25519, canonical CBOR `SignedEnvelope<T>`, 3-layer handles, BLAKE3 PoW, all schemas) + locked trait stubs + 3-OS GitHub Actions CI. | `wasm32`, `cargo check`, `clippy -D warnings`, `cargo test` green; single `iroh v1.5.0`, `irpc v1.0.0`, `ed25519-dalek v3.0.0`, `blake3 v1.8.8` in `cargo tree`. |
-| **M1B — Headless Two-Node P2P Core** | **In Progress** | `localpeer-node` (`iroh 1.5` Router, `iroh-blobs 0.105`, `iroh-gossip 0.103`, `irpc 1.0` `SyncRecordsSince`, `SqliteReplicaStore`, auto-pinning LRU, loopback HTTP `206` gateway + `/obs-alerts` SSE) + `localpeerd` CLI. | Automated two-node integration test: Node A publishes a video + `SponsorSlotManifest`; Node B subscribes, auto-pins, streams via HTTP `206` byte ranges, and posts a PoW-verified comment + Like/Dislike synced back to Node A. |
+| **M1B — Headless Two-Node P2P Core** | **Done** | `localpeer-node` (`iroh 1.5` Router, `iroh-blobs 0.105`, `iroh-gossip 0.103`, `irpc 1.0` `SyncRecordsSince`, `SqliteReplicaStore`, auto-pinning LRU, loopback HTTP `206` gateway + `/obs-alerts` SSE) + `localpeerd` CLI. | Automated two-node integration test: Node A publishes a video + `SponsorSlotManifest`; Node B subscribes, auto-pins, streams via HTTP `206` byte ranges, and posts a PoW-verified comment + Like/Dislike synced back to Node A. |
 | **M2 — Studio & Viewer Desktop MVP** | Planned | `localpeer-media` (FFmpeg HW probe + `-movflags +faststart` AV1/H.264) + `localpeer-bridge` (Takeout `.zip`, FreeTube/NewPipe/OPML/CSV import, offline Atom RSS & resumable upload via `mock-youtube`) + `apps/localpeer-app` (Tauri v2 Viewer + 6-tab Studio) + `docs/index.html` (`#watch/<hash>`). | Single-player Day-1 value: creator imports Takeout or encodes local video with GPU, publishes to `localpeerd`, watches with `J/K/L` + `SponsorSlot` card + comments. |
 | **M3 — Discovery, Provenance & Monetization** | Planned | `localpeer-ai` (`tantivy` search + local advisory labels) + Pkarr/DNS `@domain` verification + Lookalike shield + `pHash` anti-freebooter + `SignedBoost` OBS alerts + `MembershipPass` encryption + `localpeerd mcp`. | End-to-end test verifying Lookalike detection, encrypted member blob playback, and countersigned SuperChat OBS alert. |
 | **M4 — Live, Edge AI & Sovereign Distribution** | Planned | `LiveTransport` (`ChunkedBlobLive` + `iroh-live` MoQ) + local Whisper `.vtt` + ONNX advisory labels + Android APK + Ed25519 dual-rail updater. | Complete multi-platform release on `github.com/ricafort/LocalPeer` + `ricafort.github.io/LocalPeer` with zero cloud bills. |

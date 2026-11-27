@@ -1,14 +1,14 @@
 //! Comprehensive deterministic tests for `localpeer-proto`.
 
 use localpeer_proto::{
-    AdvisoryLabel, BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment,
-    CommentEntry, CreationManifest, CreationRef, DisputeNotice, LicenseKind,
-    LiveSegmentAnnouncement, LookalikeAssessment, LookalikeInput, MediaKind, MediaRendition,
-    MembershipPass, PaymentMethod, PerceptualHash, ProtoError, ReactionEntry, SignedBoost,
-    SignedEnvelope, SigningIdentity, SponsorSlotManifest, SponsorTarget, ThreadModerationList,
-    VanityDomainProof, assess_lookalike, canonical_cbor_bytes, compute_pow, derive_tag,
-    format_dns_txt_record, format_handle, leading_zero_bits, parse_dns_txt_record, parse_handle,
-    verify_handle_matches, verify_pow,
+    AdvisoryLabel, BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChannelRoutingMode,
+    ChapterSegment, CommentEntry, CreationManifest, CreationRef, DisputeNotice, LicenseKind,
+    LifeboatClaim, LifeboatVerificationTier, LiveSegmentAnnouncement, LookalikeAssessment,
+    LookalikeInput, MediaKind, MediaRendition, MembershipPass, PaymentMethod, PerceptualHash,
+    ProtoError, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity, SponsorSlotManifest,
+    SponsorTarget, ThreadModerationList, VanityDomainProof, assess_lookalike, canonical_cbor_bytes,
+    compute_pow, derive_tag, format_dns_txt_record, format_handle, leading_zero_bits,
+    parse_dns_txt_record, parse_handle, verify_handle_matches, verify_pow,
 };
 
 fn test_identity(seed_byte: u8) -> SigningIdentity {
@@ -354,4 +354,15 @@ fn remaining_wire_schemas_sign_and_verify() {
         is_final: false,
     };
     assert!(SignedEnvelope::sign(&creator, 14, seg).unwrap().verify().is_ok());
+
+    let lifeboat = LifeboatClaim {
+        youtube_channel_id: "UC29czJJhZSwKqMWJceoVOiA".to_string(),
+        verified_vanity_domain: Some("ricafort.github.io".to_string()),
+        seq: 1,
+    };
+    assert!(SignedEnvelope::sign(&creator, 15, lifeboat).unwrap().verify().is_ok());
+    assert_eq!(ChannelRoutingMode::default(), ChannelRoutingMode::PreferLocalPeer);
+    assert!(LifeboatVerificationTier::Tier1PreBanWitness.allows_auto_redirect());
+    assert!(LifeboatVerificationTier::Tier2PostBanDomainAndArchiveProof.allows_auto_redirect());
+    assert!(!LifeboatVerificationTier::Tier3Unverified.allows_auto_redirect());
 }

@@ -1,10 +1,14 @@
-//! Headless 24/7 `localpeerd` CLI entrypoint.
-//!
-//! Matches the canonical command surface specified in `SPEC.md` §5.
+//! Headless 24/7 `localpeerd` CLI entrypoint (`SPEC.md` §5).
 
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
+use localpeer_node::{NodeConfig, RelaySetting};
+use localpeer_proto::{
+    ChannelId, MediaKind, SponsorSlotManifest, SponsorTarget, format_handle, normalize_slug,
+};
+use localpeerd::{DaemonRpc, LocalDaemon, PublishRequest, load_or_create_identity};
 
 /// LocalPeer headless 24/7 seedbox, edge-AI indexer, `irpc 1.0` server, and MCP daemon.
 #[derive(Debug, Parser)]
@@ -14,19 +18,19 @@ struct Cli {
     #[arg(long, default_value = ".localpeer")]
     vault: PathBuf,
 
+    /// Channel slug used when formatting your Layer-1 `@slug#tag` handle.
+    #[arg(long, default_value = "creator")]
+    slug: String,
+
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Generate an Ed25519 channel identity and print its deterministic `@slug#tag` handle.
-    Init {
-        /// Desired channel slug (`[a-z0-9_-]{3,32}`).
-        #[arg(long, default_value = "creator")]
-        slug: String,
-    },
-    /// Start the 24/7 P2P seedbox, loopback HTTP 206 streaming gateway, and `irpc 1.0` server.
+    /// Generate (or load) an Ed25519 channel identity and print its deterministic `@slug#tag` handle.
+    Init,
+    /// Start the 24/7 P2P seedbox, loopback HTTP 206 streaming gateway, and wait for Ctrl-C.
     Start {
         /// Subscriber auto-pin storage budget in GiB.
         #[arg(long, default_value_t = 10)]
@@ -34,22 +38,28 @@ enum Command {
         /// Loopback HTTP 206 gateway port (`0` selects an ephemeral port).
         #[arg(long, default_value_t = 0)]
         http_port: u16,
+        /// Run strictly offline (no public relays or DHT).
+        #[arg(long, default_value_t = false)]
+        offline: bool,
     },
-    /// Hash, sign, and seed a local file onto the LocalPeer network.
+    /// Hash, sign, and seed a local file into the vault.
     Publish {
         /// Path to the media or bundle file to publish.
         file: PathBuf,
         /// Creation title.
         #[arg(long)]
         title: String,
+        /// Optional Markdown description.
+        #[arg(long, default_value = "")]
+        description: String,
         /// Media kind: video | clip | audio | article | bundle.
         #[arg(long, default_value = "video")]
         kind: String,
     },
-    /// Subscribe to a creator `ChannelId` (hex) or `@slug#tag` handle.
+    /// Subscribe to a creator `ChannelId` (64-char hex).
     Subscribe {
-        /// Target channel ID or handle.
-        channel: String,
+        /// Target channel ID in hex.
+        channel_hex: String,
         /// Automatically pin and co-seed newest uploads within the configured disk budget.
         #[arg(long, default_value_t = true)]
         auto_pin: bool,
@@ -67,7 +77,7 @@ enum Command {
         #[command(subcommand)]
         action: SponsorCommand,
     },
-    /// Run the Model Context Protocol (`stdio`) server so coding/creator agents can drive `localpeerd`.
+    /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
 }
 
@@ -75,18 +85,24 @@ enum Command {
 enum SponsorCommand {
     /// Sign and publish a dynamic sponsor slot manifest across all or selected creations.
     Set {
+        /// Campaign identifier.
+        #[arg(long, default_value = "default-campaign")]
+        campaign_id: String,
+        /// Sponsor brand name.
+        #[arg(long, default_value = "Sponsor")]
+        sponsor_name: String,
         /// Target `"all"` or comma-separated creation slugs.
         #[arg(long, default_value = "all")]
         target: String,
-        /// Optional path to a short sponsor clip file.
-        #[arg(long)]
-        clip: Option<PathBuf>,
         /// Call-to-action card headline.
         #[arg(long)]
         cta_title: String,
         /// Call-to-action destination URL.
         #[arg(long)]
         cta_url: String,
+        /// Optional promo code.
+        #[arg(long)]
+        promo_code: Option<String>,
         /// Campaign expiry as Unix timestamp (seconds).
         #[arg(long)]
         expires: u64,
@@ -95,23 +111,183 @@ enum SponsorCommand {
 
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse();
+    if let Err(err) = run().await {
+        eprintln!("localpeerd error: {err}");
+        std::process::exit(1);
+    }
+}
 
-    // TODO(M1B): Wire CLI subcommands to `LocalPeerNode`, `SqliteReplicaStore`, and `DaemonRpc`.
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    let slug = normalize_slug(&cli.slug)?;
+
     match cli.command {
-        Command::Init { slug } => {
-            println!(
-                "localpeerd init stub (vault={}, slug={}) — full identity initialization lands in M1B",
-                cli.vault.display(),
-                slug
-            );
+        Command::Init => {
+            let id = load_or_create_identity(&cli.vault)?;
+            let handle = format_handle(&slug, &id.channel_id())?;
+            println!("Vault:      {}", cli.vault.display());
+            println!("ChannelId:  {}", id.channel_id());
+            println!("Handle:     {handle}");
         }
-        other => {
-            println!(
-                "localpeerd stub (vault={}): {:?} — runtime wiring lands in M1B",
-                cli.vault.display(),
-                other
-            );
+        Command::Start {
+            pin_budget_gb,
+            http_port,
+            offline,
+        } => {
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                auto_pin_budget_bytes: pin_budget_gb * 1024 * 1024 * 1024,
+                http_gateway_port: http_port,
+                relay: if offline {
+                    RelaySetting::Disabled
+                } else {
+                    RelaySetting::Default
+                },
+                enable_mdns: !offline,
+                enable_mainline_dht: !offline,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let status = daemon.status().await?;
+            println!("localpeerd online");
+            println!("  Handle:      {}", status.handle);
+            println!("  ChannelId:   {}", status.channel_id);
+            println!("  HTTP 206:    {}/blob/<hash>", status.http_gateway_url);
+            println!("  OBS Alerts:  {}/obs-alerts", status.http_gateway_url);
+            println!("Press Ctrl+C to shut down cleanly.");
+            tokio::signal::ctrl_c().await?;
+            daemon.shutdown().await?;
+        }
+        Command::Publish {
+            file,
+            title,
+            description,
+            kind,
+        } => {
+            let media_kind = match kind.to_ascii_lowercase().as_str() {
+                "video" => MediaKind::Video,
+                "clip" => MediaKind::ShortClip,
+                "audio" => MediaKind::Audio,
+                "article" => MediaKind::Article,
+                "bundle" => MediaKind::AssetBundle,
+                other => return Err(format!("unsupported media kind: {other}").into()),
+            };
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let env = daemon
+                .publish(PublishRequest {
+                    file_path: file,
+                    title,
+                    description_md: description,
+                    kind: media_kind,
+                    slug: None,
+                })
+                .await?;
+            let blob = env.payload.renditions[0].blob;
+            println!("Published creation:");
+            println!("  Slug: {}", env.payload.slug);
+            println!("  Blob: {blob}");
+            daemon.shutdown().await?;
+        }
+        Command::Subscribe {
+            channel_hex,
+            auto_pin,
+        } => {
+            let channel = ChannelId::from_hex(&channel_hex)?;
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            daemon.subscribe(channel, auto_pin).await?;
+            println!("Subscribed to {channel} (auto_pin={auto_pin})");
+            daemon.shutdown().await?;
+        }
+        Command::Comment { target, body } => {
+            let (chan_hex, creation_slug) = target
+                .split_once('/')
+                .ok_or("target must be '<channel_hex>/<slug>'")?;
+            let channel = ChannelId::from_hex(chan_hex)?;
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let env = daemon
+                .post_comment(channel, creation_slug.to_string(), body)
+                .await?;
+            println!("Signed & stored comment {}", env.payload.comment_id);
+            daemon.shutdown().await?;
+        }
+        Command::Sponsor { action } => match action {
+            SponsorCommand::Set {
+                campaign_id,
+                sponsor_name,
+                target,
+                cta_title,
+                cta_url,
+                promo_code,
+                expires,
+            } => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+                let target_spec = if target.eq_ignore_ascii_case("all") {
+                    SponsorTarget::AllCatalog
+                } else {
+                    SponsorTarget::Slugs(
+                        target
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                    )
+                };
+                let cfg = NodeConfig {
+                    data_dir: cli.vault,
+                    relay: RelaySetting::Disabled,
+                    enable_mdns: false,
+                    enable_mainline_dht: false,
+                    ..NodeConfig::default()
+                };
+                let daemon = LocalDaemon::start(slug, cfg).await?;
+                let env = daemon
+                    .set_sponsor_slot(SponsorSlotManifest {
+                        campaign_id,
+                        target: target_spec,
+                        sponsor_name,
+                        clip_blob: None,
+                        insert_at_chapter_index: None,
+                        insert_at_ms: None,
+                        cta_title,
+                        cta_url,
+                        promo_code,
+                        active_from: now,
+                        expires_at: expires,
+                        seq: now,
+                    })
+                    .await?;
+                println!(
+                    "Published SponsorSlotManifest '{}' (expires_at={})",
+                    env.payload.campaign_id, env.payload.expires_at
+                );
+                daemon.shutdown().await?;
+            }
+        },
+        Command::Mcp => {
+            println!("localpeerd mcp stdio server is scheduled for Milestone 3 (SPEC.md §7).");
         }
     }
+
+    Ok(())
 }

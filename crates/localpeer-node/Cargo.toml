@@ -10,6 +10,9 @@ description = "iroh 1.5 P2P router, iroh-blobs streaming, iroh-gossip sync, Repl
 localpeer-proto.workspace = true
 axum.workspace = true
 blake3.workspace = true
+bytes = "1.12"
+ciborium.workspace = true
+futures-util = "0.3"
 iroh.workspace = true
 iroh-blobs.workspace = true
 iroh-gossip.workspace = true
@@ -22,4 +25,9 @@ rusqlite.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
 tracing.workspace = true
+
+[dev-dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["http2"] }
+tempfile = "3.27"

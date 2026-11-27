@@ -1,4 +1,4 @@
-//! Library interface and `DaemonRpc` contract for `localpeerd`.
+//! Headless `localpeerd` daemon library, identity persistence, and `DaemonRpc` implementation.
 //!
 //! Why CLI / `irpc` / MCP come first:
 //! Following the headless-first invariant in `AGENTS.md`, every Studio and Viewer
@@ -6,12 +6,12 @@
 //! any UI controls.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use localpeer_node::{NodeError, SwarmStats};
+use localpeer_node::{LocalPeerNode, NodeConfig, NodeError, ReplicaStore, SwarmStats};
 use localpeer_proto::{
     BlobHash, ChannelId, CommentEntry, CreationManifest, MediaKind, SignedEnvelope,
-    SponsorSlotManifest,
+    SigningIdentity, SponsorSlotManifest, format_handle,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,4 +84,126 @@ pub trait DaemonRpc: Send + Sync {
     ) -> impl Future<Output = Result<String, NodeError>> + Send;
 }
 
-// TODO(M1B): Bind `DaemonRpc` to `irpc 1.0` endpoints and implement `localpeerd mcp` stdio server.
+/// Load an existing 32-byte Ed25519 seed from `<vault>/identity.key`, or generate and save a new one.
+///
+/// TODO(M2): Store the 32-byte seed inside OS secure storage (Windows Credential Manager /
+/// macOS Keychain / Linux Secret Service) with optional 12-word BIP-39 recovery phrase export.
+pub fn load_or_create_identity(vault_dir: &Path) -> Result<SigningIdentity, NodeError> {
+    std::fs::create_dir_all(vault_dir)
+        .map_err(|e| NodeError::Storage(format!("create vault dir: {e}")))?;
+    let key_path = vault_dir.join("identity.key");
+    if key_path.exists() {
+        let raw = std::fs::read(&key_path)
+            .map_err(|e| NodeError::Storage(format!("read identity.key: {e}")))?;
+        let seed: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| NodeError::Storage("identity.key must be exactly 32 bytes".to_string()))?;
+        return Ok(SigningIdentity::from_seed(seed));
+    }
+
+    // Derive OS-CSPRNG seed via `iroh::SecretKey::generate` (no duplicate `rand` crate needed).
+    let mut rng = rand_seed_bytes();
+    let identity = SigningIdentity::from_seed(rng);
+    std::fs::write(&key_path, identity.to_seed_bytes())
+        .map_err(|e| NodeError::Storage(format!("write identity.key: {e}")))?;
+    // Zeroize stack copy.
+    rng.fill(0);
+    Ok(identity)
+}
+
+/// Generates 32 OS-random bytes via `getrandom`-backed `blake3` keyed with `iroh::SecretKey`.
+fn rand_seed_bytes() -> [u8; 32] {
+    // Use `iroh`'s own OS-CSPRNG-backed SecretKey generator to avoid extra RNG crate versions.
+    localpeer_node::iroh_secret_key_random()
+}
+
+/// In-process `LocalDaemon` backing `DaemonRpc` on top of `LocalPeerNode`.
+pub struct LocalDaemon {
+    node: LocalPeerNode,
+    slug: String,
+    pin_budget_bytes: u64,
+    pow_bits: u8,
+}
+
+impl LocalDaemon {
+    /// Start a `LocalDaemon` from `config`, loading or creating the vault's `SigningIdentity`.
+    pub async fn start(slug: String, config: NodeConfig) -> Result<Self, NodeError> {
+        let identity = load_or_create_identity(&config.data_dir)?;
+        let pin_budget_bytes = config.auto_pin_budget_bytes;
+        let pow_bits = config.unknown_key_pow_bits;
+        let node = LocalPeerNode::start(identity, config).await?;
+        Ok(Self {
+            node,
+            slug,
+            pin_budget_bytes,
+            pow_bits,
+        })
+    }
+
+    /// Borrow the underlying running `LocalPeerNode`.
+    pub fn node(&self) -> &LocalPeerNode {
+        &self.node
+    }
+
+    /// Gracefully shut down the daemon.
+    pub async fn shutdown(self) -> Result<(), NodeError> {
+        self.node.shutdown().await
+    }
+}
+
+impl DaemonRpc for LocalDaemon {
+    async fn status(&self) -> Result<DaemonStatus, NodeError> {
+        let channel_id = self.node.channel_id();
+        let handle = format_handle(&self.slug, &channel_id)?;
+        Ok(DaemonStatus {
+            channel_id,
+            handle,
+            http_gateway_url: self.node.http_gateway_base_url(),
+            auto_pin_budget_bytes: self.pin_budget_bytes,
+            swarm: SwarmStats::default(),
+        })
+    }
+
+    async fn publish(
+        &self,
+        req: PublishRequest,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        self.node
+            .publish_file(
+                &req.file_path,
+                req.title,
+                req.description_md,
+                req.kind,
+                req.slug,
+            )
+            .await
+    }
+
+    async fn subscribe(&self, channel: ChannelId, auto_pin: bool) -> Result<(), NodeError> {
+        self.node.store().subscribe(channel, auto_pin).await
+    }
+
+    async fn post_comment(
+        &self,
+        creation_author: ChannelId,
+        creation_slug: String,
+        body_md: String,
+    ) -> Result<SignedEnvelope<CommentEntry>, NodeError> {
+        self.node
+            .post_comment(creation_author, creation_slug, body_md, self.pow_bits, None)
+            .await
+    }
+
+    async fn set_sponsor_slot(
+        &self,
+        manifest: SponsorSlotManifest,
+    ) -> Result<SignedEnvelope<SponsorSlotManifest>, NodeError> {
+        self.node.publish_sponsor_slot(manifest).await
+    }
+
+    async fn local_stream_url(&self, blob: &BlobHash) -> Result<String, NodeError> {
+        Ok(self.node.http_blob_url(blob))
+    }
+}
+
+// TODO(M3): Expose `DaemonRpc` over `irpc 1.0` (`LOCALPEER_RPC_ALPN`) and `localpeerd mcp` stdio server.

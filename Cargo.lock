@@ -2494,6 +2494,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "blake3",
+ "bytes",
+ "ciborium",
+ "futures-util",
  "iroh",
  "iroh-blobs",
  "iroh-gossip",
@@ -2503,10 +2506,13 @@ dependencies = [
  "irpc",
  "localpeer-proto",
  "pkarr",
+ "reqwest",
  "rusqlite",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -3789,6 +3795,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

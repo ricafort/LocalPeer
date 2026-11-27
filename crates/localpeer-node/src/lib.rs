@@ -6,6 +6,11 @@
 //! loopback HTTP `206 Partial Content` streaming, and the pluggable `LiveTransport`
 //! abstraction so `localpeerd` and `localpeer-app` share one tested P2P engine.
 
+pub mod gateway;
+pub mod node;
+pub mod store;
+pub mod sync;
+
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -15,6 +20,20 @@ use localpeer_proto::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use gateway::HttpRangeGateway;
+pub use node::{LocalPeerNode, SubscribeSyncSummary};
+pub use store::SqliteReplicaStore;
+pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
+
+/// Generate 32 OS-CSPRNG random seed bytes using `iroh::SecretKey::generate`.
+///
+/// Why this helper lives in `localpeer-node`:
+/// Keeps `localpeer-proto` 100% RNG-free (WASM-pure) while letting `localpeerd` generate
+/// cryptographically secure Ed25519 seeds without pulling an extra `rand` crate version.
+pub fn iroh_secret_key_random() -> [u8; 32] {
+    iroh::SecretKey::generate().to_bytes()
+}
 
 /// ALPN identifier for LocalPeer catch-up metadata/social state synchronization.
 pub const LOCALPEER_SYNC_ALPN: &[u8] = b"localpeer/sync/1";
@@ -46,6 +65,18 @@ pub enum NodeError {
     NotFound(String),
 }
 
+/// Relay transport selection for `LocalPeerNode` (`SPEC.md` §8).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub enum RelaySetting {
+    /// Disable external relays (100% offline local tests and air-gapped LANs).
+    Disabled,
+    /// Use creator/community-operated custom relays (`RelayMode::Custom`).
+    Custom(Vec<String>),
+    /// Use iroh's default public relay map.
+    #[default]
+    Default,
+}
+
 /// Configuration for a local or 24/7 headless `LocalPeer` node.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeConfig {
@@ -59,6 +90,12 @@ pub struct NodeConfig {
     pub http_gateway_port: u16,
     /// Whether this node volunteers to co-seed subscribed channels automatically.
     pub auto_pin_enabled: bool,
+    /// Relay configuration (`Disabled` in offline tests, `Custom` or `Default` in production).
+    pub relay: RelaySetting,
+    /// Enable LAN mDNS peer discovery (`iroh-mdns-address-lookup`).
+    pub enable_mdns: bool,
+    /// Enable serverless BitTorrent Mainline DHT lookup (`iroh-mainline-address-lookup`).
+    pub enable_mainline_dht: bool,
 }
 
 impl Default for NodeConfig {
@@ -71,6 +108,9 @@ impl Default for NodeConfig {
             unknown_key_pow_bits: 18,
             http_gateway_port: 0,
             auto_pin_enabled: true,
+            relay: RelaySetting::Default,
+            enable_mdns: true,
+            enable_mainline_dht: true,
         }
     }
 }

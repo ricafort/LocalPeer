@@ -542,3 +542,58 @@ pub struct LiveSegmentAnnouncement {
 impl SignablePayload for LiveSegmentAnnouncement {
     const TYPE_TAG: &'static str = "live_segment_announcement";
 }
+
+/// Signed cryptographic "Lifeboat Claim" binding a legacy YouTube `UC...` Channel ID
+/// to a permanent `ChannelId` over deterministic Mainline DHT keys.
+///
+/// Why this survives a YouTube ban:
+/// Even after YouTube deletes a channel page (404), subscribers' Takeout `subscriptions.csv`,
+/// FreeTube `.db`, and NewPipe `.json` exports retain the `UC...` ID, allowing automatic
+/// channel recovery when verified via Tier 1 (pre-ban bio witness) or Tier 2 (verified
+/// `@domain` + original `pHash` proof) while blocking Tier-3 hijackers from auto-redirecting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LifeboatClaim {
+    /// Permanent legacy YouTube Channel ID (e.g., `"UC29czJJhZSwKqMWJceoVOiA"`).
+    pub youtube_channel_id: String,
+    /// Optional Layer-2 verified vanity domain (`"ricafort.github.io"`) for Tier-2 post-ban proof.
+    pub verified_vanity_domain: Option<String>,
+    /// Monotonic sequence number for claim updates.
+    pub seq: u64,
+}
+
+impl SignablePayload for LifeboatClaim {
+    const TYPE_TAG: &'static str = "lifeboat_claim";
+}
+
+/// Per-channel viewer routing preference when a creator exists on both YouTube and LocalPeer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelRoutingMode {
+    /// Default: stream native LocalPeer P2P whenever mirrored; fall back to public RSS for older videos.
+    #[default]
+    PreferLocalPeer,
+    /// Watch via YouTube normally; auto-switch to LocalPeer on block, takedown, age-gate, or ban.
+    FailoverOnly,
+    /// Quietly co-seed newest LocalPeer releases in the background regardless of player used.
+    VaultCoSeed,
+}
+
+/// Client-side anti-hijack verification tier for a `LifeboatClaim` discovered over the DHT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifeboatVerificationTier {
+    /// Pre-ban witness cached while the YouTube bio listed the creator's LocalPeer handle -> silent auto-redirect.
+    Tier1PreBanWitness,
+    /// Post-ban verified `@domain` / GitHub proof + original master `pHash` match -> auto-redirect with Verified Recovery badge.
+    Tier2PostBanDomainAndArchiveProof,
+    /// Unverified DHT claim -> block automatic redirect and show a manual warning banner.
+    Tier3Unverified,
+}
+
+impl LifeboatVerificationTier {
+    /// Returns `true` ONLY when automatic traffic redirection is cryptographically safe.
+    pub const fn allows_auto_redirect(self) -> bool {
+        matches!(
+            self,
+            Self::Tier1PreBanWitness | Self::Tier2PostBanDomainAndArchiveProof
+        )
+    }
+}

@@ -77,8 +77,9 @@ pub use handle::{
 pub use identity::{SigningIdentity, verify_raw};
 pub use pow::{PowStamp, compute_pow, leading_zero_bits, pow_digest, verify_pow};
 pub use schema::{
-    AdvisoryLabel, CaptionTrack, ChannelProfile, ChapterSegment, CommentEntry, CreationManifest,
-    CreationRef, DisputeNotice, LicenseKind, LiveSegmentAnnouncement, MediaKind, MediaRendition,
-    MembershipPass, PaymentMethod, ReactionEntry, SignedBoost, SponsorSlotManifest, SponsorTarget,
+    AdvisoryLabel, CaptionTrack, ChannelProfile, ChannelRoutingMode, ChapterSegment, CommentEntry,
+    CreationManifest, CreationRef, DisputeNotice, LicenseKind, LifeboatClaim,
+    LifeboatVerificationTier, LiveSegmentAnnouncement, MediaKind, MediaRendition, MembershipPass,
+    PaymentMethod, ReactionEntry, SignedBoost, SponsorSlotManifest, SponsorTarget,
     ThreadModerationList,
 };
