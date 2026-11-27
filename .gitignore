@@ -6,10 +6,13 @@
 
 # LocalPeer runtime & vault data
 .localpeer/
+.localpeer*/
 *.db
 *.db-shm
 *.db-wal
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
 *.redb
 
 # Frontend / Tauri (apps/localpeer-app, apps/localpeer-wasm)
