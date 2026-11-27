@@ -41,6 +41,9 @@ enum Command {
         /// Run strictly offline (no public relays or DHT).
         #[arg(long, default_value_t = false)]
         offline: bool,
+        /// Optional creator `ChannelId`(s) to continuously mirror & auto-pin 24/7.
+        #[arg(long = "mirror")]
+        mirror_channels: Vec<String>,
     },
     /// Hash, sign, and seed a local file into the vault.
     Publish {
@@ -133,6 +136,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             pin_budget_gb,
             http_port,
             offline,
+            mirror_channels,
         } => {
             let cfg = NodeConfig {
                 data_dir: cli.vault,
@@ -145,6 +149,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 enable_mdns: !offline,
                 enable_mainline_dht: !offline,
+                bootstrap_peers: mirror_channels.clone(),
                 ..NodeConfig::default()
             };
             let daemon = LocalDaemon::start(slug, cfg).await?;
@@ -154,8 +159,35 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("  ChannelId:   {}", status.channel_id);
             println!("  HTTP 206:    {}/blob/<hash>", status.http_gateway_url);
             println!("  OBS Alerts:  {}/obs-alerts", status.http_gateway_url);
+
+            // Auto-pin any configured `--mirror <channel_id>` targets immediately and refresh
+            // every 60s so newly published creator uploads stay co-seeded 24/7.
+            let mut mirror_targets = Vec::new();
+            for raw in &mirror_channels {
+                if let Ok((ch, addr)) = localpeer_node::node::parse_peer_target(raw) {
+                    println!("  Mirroring:   {ch} (auto-pin enabled)");
+                    mirror_targets.push((ch, addr));
+                }
+            }
+            if !mirror_targets.is_empty() {
+                for (ch, addr) in &mirror_targets {
+                    let _ = daemon.node().subscribe_and_sync(*ch, addr.clone(), true).await;
+                }
+            }
+
             println!("Press Ctrl+C to shut down cleanly.");
-            tokio::signal::ctrl_c().await?;
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = ticker.tick(), if !mirror_targets.is_empty() => {
+                        for (ch, addr) in &mirror_targets {
+                            let _ = daemon.node().subscribe_and_sync(*ch, addr.clone(), true).await;
+                        }
+                    }
+                }
+            }
             daemon.shutdown().await?;
         }
         Command::Publish {

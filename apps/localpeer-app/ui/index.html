@@ -421,6 +421,21 @@
     <main>
       <!-- Viewer 1: Home & Discover -->
       <section id="tab-discover" class="panel active">
+        <div id="welcome-card" class="card" style="display:none;border-color:rgba(34,211,238,0.45);background:linear-gradient(135deg,#0d1d34,#0d2732)">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+            <div>
+              <h3 style="font-size:17px">Welcome to LocalPeer — Insure Your Channel in 60 Seconds</h3>
+              <p class="muted" style="margin-top:5px">Zero servers, zero platform cuts, zero sudden account bans. Run alongside YouTube today.</p>
+            </div>
+            <button class="btn secondary sm" id="btn-dismiss-welcome">Dismiss</button>
+          </div>
+          <div class="row" style="margin-top:14px">
+            <button class="btn sm" id="btn-welcome-name">1. Name Your Channel</button>
+            <button class="btn secondary sm" id="btn-welcome-import">2. Upload or Import Takeout .zip</button>
+            <button class="btn secondary sm" id="btn-welcome-lifeboat">3. Copy YouTube Lifeboat Link</button>
+          </div>
+        </div>
+
         <div class="chip-bar" id="topic-bar">
           <button class="topic-pill active" data-topic="all">All</button>
           <button class="topic-pill" data-topic="local-ai">#local-ai</button>
@@ -819,6 +834,17 @@
             </div>
             <div class="muted" id="recovery-status" style="margin-top:8px"></div>
           </details>
+        </div>
+
+        <div class="card">
+          <h3>Keep Your Channel Online 24/7 (Mini-PC / Raspberry Pi / NAS / VPS Seedbox)</h3>
+          <p class="muted" style="margin-top:4px">
+            Run this single command on any always-on machine or cheap VPS to automatically mirror &amp; co-seed your channel 24/7 even when your main PC is asleep.
+          </p>
+          <div class="row">
+            <input id="seedbox-cmd-box" class="mono" readonly style="flex:1;min-width:260px" />
+            <button class="btn secondary" id="btn-copy-seedbox">Copy Command</button>
+          </div>
         </div>
 
         <details class="advanced">
@@ -1781,7 +1807,13 @@
       document.getElementById("channel-id-box").value = statusData.channel_id;
       document.getElementById("lifeboat-snippet").value = statusData.lifeboat_bio_snippet;
       document.getElementById("peer-ticket-box").value = statusData.peer_ticket;
+      document.getElementById("seedbox-cmd-box").value = `MIRROR_CHANNEL=${statusData.channel_id} docker compose up -d   # or: localpeerd start --pin-budget-gb 50 --mirror ${statusData.channel_id}`;
       document.getElementById("settings-obs").textContent = "OBS Browser Source: " + statusData.http_gateway_url + "/obs-alerts";
+
+      // Show 60-second creator onboarding card only for brand-new channels until dismissed.
+      const welcomeCard = document.getElementById("welcome-card");
+      const dismissed = localStorage.getItem("lp_welcome_dismissed") === "1";
+      welcomeCard.style.display = (!dismissed && statusData.creations.length === 0) ? "block" : "none";
 
       const tbody = document.getElementById("catalog-rows");
       tbody.innerHTML = "";
@@ -2049,6 +2081,23 @@
       navigator.clipboard?.writeText(document.getElementById("peer-ticket-box").value);
       e.target.textContent = "Copied!";
       setTimeout(() => (e.target.textContent = "Copy"), 1400);
+    });
+    document.getElementById("btn-copy-seedbox").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("seedbox-cmd-box").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Command"), 1400);
+    });
+    document.getElementById("btn-dismiss-welcome").addEventListener("click", () => {
+      localStorage.setItem("lp_welcome_dismissed", "1");
+      document.getElementById("welcome-card").style.display = "none";
+    });
+    document.getElementById("btn-welcome-name").addEventListener("click", () => { setMode(true); switchTab("settings"); });
+    document.getElementById("btn-welcome-import").addEventListener("click", () => { setMode(true); switchTab("content"); });
+    document.getElementById("btn-welcome-lifeboat").addEventListener("click", (e) => {
+      if (!statusData) return;
+      navigator.clipboard?.writeText(statusData.lifeboat_bio_snippet);
+      e.target.textContent = "Copied " + statusData.lifeboat_bio_snippet + "!";
+      setTimeout(() => (e.target.textContent = "3. Copy YouTube Lifeboat Link"), 2000);
     });
 
     function buildCommentRow(c, isReply) {

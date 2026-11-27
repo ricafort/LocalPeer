@@ -1,0 +1,19 @@
+# LocalPeer 24/7 Always-Online Creator Seedbox (NAS / Raspberry Pi / VPS)
+# Usage:
+#   MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> docker compose up -d
+services:
+  localpeerd:
+    build: .
+    container_name: localpeer-seedbox
+    restart: unless-stopped
+    volumes:
+      - localpeer_vault:/data
+    command:
+      - "start"
+      - "--pin-budget-gb"
+      - "${PIN_BUDGET_GB:-50}"
+      - "--mirror"
+      - "${MIRROR_CHANNEL:?Set MIRROR_CHANNEL to your 64-hex LocalPeer ChannelId}"
+
+volumes:
+  localpeer_vault:
