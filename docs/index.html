@@ -28,7 +28,7 @@
       padding: 24px;
     }
     .card {
-      max-width: 720px;
+      max-width: 740px;
       width: 100%;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -72,9 +72,15 @@
       font-size: 13px;
       word-break: break-all;
       color: var(--cyan);
-      margin: 8px 0 14px;
+      margin: 8px 0 12px;
     }
-    .actions { display: flex; gap: 12px; flex-wrap: wrap; }
+    .local-status {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    .local-status.ready { color: var(--emerald); font-weight: 600; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
     .btn {
       display: inline-flex;
       align-items: center;
@@ -139,13 +145,15 @@
       hardware—with zero central servers and zero AI account bans.
     </p>
 
-    <!-- Privacy-preserving #watch/<blake3> deep-link box (fragment never leaves the browser) -->
+    <!-- Privacy-preserving #watch/<creator>/<blake3> deep-link box (fragment never leaves the browser) -->
     <section id="watch-box" class="watch-box">
-      <strong>Detected LocalPeer Creation Link (Private Fragment)</strong>
+      <strong>Detected LocalPeer P2P Creation Link (Private Fragment)</strong>
       <div id="watch-hash" class="hash"></div>
+      <div id="local-node-status" class="local-status">Checking for LocalPeer running on this device...</div>
       <div class="actions">
-        <a id="open-native-btn" class="btn btn-primary" href="#">Open in LocalPeer App</a>
-        <button id="copy-hash-btn" class="btn btn-secondary" type="button">Copy BLAKE3 Hash</button>
+        <a id="open-local-btn" class="btn btn-primary" href="#">Open in Running LocalPeer</a>
+        <a id="open-native-btn" class="btn btn-secondary" href="#">Launch Native URI (localpeer://)</a>
+        <button id="copy-hash-btn" class="btn btn-secondary" type="button">Copy Share Target</button>
       </div>
     </section>
 
@@ -160,8 +168,8 @@
         <p>Channels bind permanently to your Ed25519 keypair. Direct subscriptions never pass through a central kill switch.</p>
       </div>
       <div class="tile">
-        <h3>Subscriber Auto-Pinning</h3>
-        <p>Fans allocate a local cache slider to co-seed creators automatically over BLAKE3-verified QUIC swarms.</p>
+        <h3>Progressive P2P Streaming</h3>
+        <p>4K videos stream over BLAKE3-verified QUIC byte ranges in ~1 second—and fans co-seed automatically.</p>
       </div>
       <div class="tile">
         <h3>0%-Cut Monetization</h3>
@@ -170,7 +178,7 @@
     </section>
 
     <footer>
-      <span>Privacy note: <code>#watch/&lt;hash&gt;</code> fragments are never sent to GitHub Pages servers.</span>
+      <span>Privacy note: <code>#watch/...</code> fragments stay 100% in your browser and are never sent to GitHub Pages servers.</span>
       <a href="https://github.com/ricafort/LocalPeer/blob/main/SPEC.md">Read SPEC.md</a>
     </footer>
   </main>
@@ -185,25 +193,59 @@
       badge.textContent = av1Supported ? "AV1 Ready" : "H.264 Fallback Ready";
       if (av1Supported) badge.classList.add("ok");
 
-      // Parse privacy-preserving `#watch/<64-hex-blake3>` fragment purely client-side.
+      // Parse privacy-preserving `#watch/<creator_hex>/<blake3_hex>` or legacy `#watch/<blake3_hex>`.
       const hash = window.location.hash || "";
-      const match = hash.match(/^#watch\/([0-9a-fA-F]{64})$/);
-      if (match) {
-        const blake3 = match[1].toLowerCase();
+      const fullMatch = hash.match(/^#watch\/([0-9a-fA-F]{64})\/([0-9a-fA-F]{64})$/);
+      const legacyMatch = hash.match(/^#watch\/([0-9a-fA-F]{64})$/);
+
+      if (fullMatch || legacyMatch) {
+        const target = fullMatch
+          ? `${fullMatch[1].toLowerCase()}/${fullMatch[2].toLowerCase()}`
+          : legacyMatch[1].toLowerCase();
+        const displayLabel = fullMatch
+          ? `Creator: ${fullMatch[1].toLowerCase().slice(0, 16)}… · BLAKE3: ${fullMatch[2].toLowerCase()}`
+          : `BLAKE3: ${legacyMatch[1].toLowerCase()}`;
+
         const box = document.getElementById("watch-box");
         const hashEl = document.getElementById("watch-hash");
-        const openBtn = document.getElementById("open-native-btn");
+        const statusEl = document.getElementById("local-node-status");
+        const openLocalBtn = document.getElementById("open-local-btn");
+        const openNativeBtn = document.getElementById("open-native-btn");
         const copyBtn = document.getElementById("copy-hash-btn");
 
         box.classList.add("active");
-        hashEl.textContent = blake3;
-        openBtn.href = "localpeer://watch/" + blake3;
+        hashEl.textContent = displayLabel;
+        openLocalBtn.href = `http://127.0.0.1:4780/?watch=${encodeURIComponent(target)}`;
+        openNativeBtn.href = `localpeer://watch/${target}`;
 
         copyBtn.addEventListener("click", () => {
-          navigator.clipboard?.writeText(blake3);
+          navigator.clipboard?.writeText(target);
           copyBtn.textContent = "Copied!";
-          setTimeout(() => (copyBtn.textContent = "Copy BLAKE3 Hash"), 1500);
+          setTimeout(() => (copyBtn.textContent = "Copy Share Target"), 1500);
         });
+
+        // Probe local loopback ports (4780..4783) read-only so users with LocalPeer open can jump in 1 click.
+        (async function probeLocalNode() {
+          for (const port of [4780, 4781, 4782, 4783]) {
+            try {
+              const ctrl = new AbortController();
+              const timer = setTimeout(() => ctrl.abort(), 900);
+              const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: ctrl.signal });
+              clearTimeout(timer);
+              if (res.ok) {
+                const info = await res.json();
+                openLocalBtn.href = `http://127.0.0.1:${port}/?watch=${encodeURIComponent(target)}`;
+                openLocalBtn.textContent = `Play Instantly in LocalPeer (:${port})`;
+                statusEl.textContent = `LocalPeer detected on this PC (${info.handle || "ready"}) — click to stream over P2P!`;
+                statusEl.classList.add("ready");
+                return;
+              }
+            } catch {
+              // Port not listening; try next port silently.
+            }
+          }
+          statusEl.textContent = "Start LocalPeer on your PC, then click 'Open in Running LocalPeer' (or download below).";
+        })();
       }
     })();
   </script>

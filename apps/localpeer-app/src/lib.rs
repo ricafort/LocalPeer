@@ -111,14 +111,33 @@ struct UiState {
 }
 
 /// Strict same-origin CSRF guard + security headers applied to every response.
+///
+/// Exception: Strictly read-only `GET /api/health` and `GET /api/resolve-youtube` allow
+/// read-only probes from the GitHub Pages `#watch` launcher and the MV3 Companion extension
+/// (`Origin` allowlisted), while ALL mutating routes and sensitive reads remain 100% locked
+/// down to loopback same-origin.
 async fn security_middleware(req: Request, next: Next) -> Response {
     let is_mutating = !matches!(
         *req.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     );
-    let is_api = req.uri().path().starts_with("/api/");
+    let path = req.uri().path();
+    let is_api = path.starts_with("/api/");
+    let is_public_companion_read = *req.method() == Method::GET
+        && matches!(path, "/api/health" | "/api/resolve-youtube");
+    let req_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
 
-    if is_mutating || is_api {
+    if is_public_companion_read {
+        if let Some(ref origin) = req_origin
+            && !is_allowed_companion_origin(origin)
+        {
+            return (StatusCode::FORBIDDEN, "companion Origin rejected").into_response();
+        }
+    } else if is_mutating || is_api {
         if let Some(sfs) = req
             .headers()
             .get("sec-fetch-site")
@@ -127,10 +146,7 @@ async fn security_middleware(req: Request, next: Next) -> Response {
         {
             return (StatusCode::FORBIDDEN, "cross-site request blocked").into_response();
         }
-        if let Some(origin) = req
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
+        if let Some(ref origin) = req_origin
             && !is_allowed_loopback_origin(origin)
         {
             return (StatusCode::FORBIDDEN, "non-loopback Origin rejected").into_response();
@@ -139,6 +155,14 @@ async fn security_middleware(req: Request, next: Next) -> Response {
 
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
+    if is_public_companion_read
+        && let Some(ref origin) = req_origin
+        && is_allowed_companion_origin(origin)
+        && let Ok(val) = HeaderValue::from_str(origin)
+    {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+    }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -155,6 +179,17 @@ async fn security_middleware(req: Request, next: Next) -> Response {
         ),
     );
     resp
+}
+
+/// Allowlist strictly for read-only Companion / GitHub Pages `#watch` launcher probes.
+fn is_allowed_companion_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    is_allowed_loopback_origin(trimmed)
+        || trimmed == "https://ricafort.github.io"
+        || trimmed == "https://www.youtube.com"
+        || trimmed == "https://youtube.com"
+        || trimmed.starts_with("chrome-extension://")
+        || trimmed.starts_with("moz-extension://")
 }
 
 /// Returns `true` strictly for loopback `http://127.0.0.1[:port]` or `http://localhost[:port]` origins.
@@ -234,6 +269,9 @@ pub async fn build_studio_router(daemon: LocalDaemon) -> Router {
 
     Router::new()
         .route("/", get(|| async { Html(STUDIO_INDEX_HTML) }))
+        .route("/api/health", get(api_health))
+        .route("/api/resolve-watch", get(api_resolve_watch))
+        .route("/api/resolve-youtube", get(api_resolve_youtube))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -313,6 +351,7 @@ struct CreationDto {
     share_url: String,
     published_at: u64,
     in_watch_later: bool,
+    youtube_mirror_video_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -449,6 +488,7 @@ fn manifest_to_dto(
     let in_watch_later = wl_set.contains(&(creator_hex.clone(), env.payload.slug.clone()));
 
     Some(CreationDto {
+        share_url: format!("{SHARE_LINK_BASE}{creator_hex}/{blob_hex}"),
         creator: creator_hex,
         creator_handle,
         creator_avatar_url,
@@ -464,10 +504,10 @@ fn manifest_to_dto(
         caption_url,
         chapters,
         stream_url: state.daemon.node().http_blob_url(&first.blob),
-        share_url: format!("{SHARE_LINK_BASE}{blob_hex}"),
         blob: blob_hex,
         published_at: env.payload.published_at,
         in_watch_later,
+        youtube_mirror_video_id: env.payload.youtube_mirror_video_id,
     })
 }
 
@@ -1393,10 +1433,245 @@ async fn api_discovery_settings(
     }
 }
 
+/// Extracts a clean YouTube video ID from either a full YouTube URL (`watch?v=`, `youtu.be/`,
+/// `shorts/`) or a bare 11-character ID. Strictly local string parsing — zero network calls.
+pub fn normalize_youtube_video_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if let Some(after_v) = trimmed.split("v=").nth(1) {
+        after_v.split(&['&', '#', '?'][..]).next().unwrap_or("")
+    } else if let Some(after_short) = trimmed.split("youtu.be/").nth(1) {
+        after_short.split(&['&', '#', '?', '/'][..]).next().unwrap_or("")
+    } else if let Some(after_shorts) = trimmed.split("/shorts/").nth(1) {
+        after_shorts.split(&['&', '#', '?', '/'][..]).next().unwrap_or("")
+    } else {
+        trimmed
+    };
+    let clean = candidate.trim();
+    if clean.len() >= 6
+        && clean.len() <= 24
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(clean.to_string())
+    } else {
+        None
+    }
+}
+
+/// Lightweight read-only liveness check used by the static `#watch` launcher & MV3 extension.
+async fn api_health(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let (handle, display_name, _, _, _, _) = current_local_profile(&state).await;
+    Json(serde_json::json!({
+        "ok": true,
+        "handle": handle,
+        "display_name": display_name,
+        "channel_id": state.daemon.node().channel_id().to_hex(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct ResolveWatchQuery {
+    target: String,
+}
+
+/// Resolves a `#watch/<creator>/<blob>` or legacy `#watch/<blob>` deep-link target into a
+/// playable `CreationDto`, automatically dialing `<creator>` over P2P/DHT if not yet cached.
+async fn api_resolve_watch(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<ResolveWatchQuery>,
+) -> impl IntoResponse {
+    let raw = q.target.trim().trim_start_matches("#watch/").trim_start_matches('/');
+    let (creator_opt, blob_hex) = if let Some((c, b)) = raw.split_once('/') {
+        (Some(c.trim().to_ascii_lowercase()), b.trim().to_ascii_lowercase())
+    } else {
+        (None, raw.to_ascii_lowercase())
+    };
+
+    let Ok(blob) = BlobHash::from_hex(&blob_hex) else {
+        return (StatusCode::BAD_REQUEST, "invalid watch blob hash").into_response();
+    };
+    let creator_parsed = match creator_opt {
+        Some(ref c) => match ChannelId::from_hex(c) {
+            Ok(ch) => Some(ch),
+            Err(_) => return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response(),
+        },
+        None => None,
+    };
+
+    let mut known = collect_all_known_creations(&state).await;
+    if let Some(found) = known.values().find(|dto| {
+        dto.blob == blob_hex
+            && creator_parsed
+                .as_ref()
+                .is_none_or(|ch| dto.creator == ch.to_hex())
+    }) {
+        return (StatusCode::OK, Json(found.clone())).into_response();
+    }
+
+    // If creator was provided and not yet discovered locally, dial them over P2P/DHT (5s bound).
+    if let Some(ch) = creator_parsed {
+        let ch_hex = ch.to_hex();
+        if ch != state.daemon.node().channel_id() {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                state.daemon.node().connect_and_discover_peer(&ch_hex),
+            )
+            .await;
+            known = collect_all_known_creations(&state).await;
+            if let Some(found) = known
+                .values()
+                .find(|dto| dto.blob == blob_hex && dto.creator == ch_hex)
+            {
+                return (StatusCode::OK, Json(found.clone())).into_response();
+            }
+        }
+
+        // Synthesize a minimal playable DTO so direct creator/blob links still stream over P2P.
+        let synthetic = CreationDto {
+            share_url: format!("{SHARE_LINK_BASE}{ch_hex}/{blob_hex}"),
+            creator: ch_hex.clone(),
+            creator_handle: format!("{}…", &ch_hex[..12]),
+            creator_avatar_url: None,
+            origin: "network".to_string(),
+            kind: "video".to_string(),
+            slug: format!("p2p-{}", &blob_hex[..8]),
+            title: format!("P2P Shared Media ({}…)", &blob_hex[..12]),
+            description_md: "Opened directly via privacy-preserving LocalPeer #watch link.".to_string(),
+            tags: vec![],
+            blob: blob_hex,
+            byte_len: 0,
+            duration_ms: None,
+            thumbnail_url: None,
+            caption_url: None,
+            chapters: vec![],
+            stream_url: state.daemon.node().http_blob_url(&blob),
+            published_at: unix_now(),
+            in_watch_later: false,
+            youtube_mirror_video_id: None,
+        };
+        return (StatusCode::OK, Json(synthetic)).into_response();
+    }
+
+    (
+        StatusCode::NOT_FOUND,
+        "blob not found in local or discovered catalogs; share links with #watch/<creator>/<blob> enable global DHT lookup",
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct ResolveYouTubeQuery {
+    #[serde(default)]
+    v: String,
+    #[serde(default)]
+    channel: String,
+    #[serde(default)]
+    handle: String,
+    #[serde(default)]
+    t: u64,
+}
+
+/// Read-only loopback bridge for the MV3 LocalPeer Companion extension: matches a YouTube video ID,
+/// `UC...` channel ID, or `@handle` strictly against this node's local + discovered P2P catalog
+/// (100% offline — zero requests to YouTube or any central server).
+async fn api_resolve_youtube(
+    State(state): State<Arc<UiState>>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<ResolveYouTubeQuery>,
+) -> impl IntoResponse {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|h| h.starts_with("127.0.0.1") || h.starts_with("localhost"))
+        .unwrap_or("127.0.0.1:4780");
+    let app_base = format!("http://{host}");
+
+    let known = collect_all_known_creations(&state).await;
+    let video_id = normalize_youtube_video_id(&q.v);
+
+    // 1. Exact video match by `youtube_mirror_video_id` (best experience: preserves timestamp `t`).
+    if let Some(ref vid) = video_id
+        && let Some(dto) = known.values().find(|c| {
+            c.youtube_mirror_video_id
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case(vid))
+        })
+    {
+        let t_suffix = if q.t > 0 { format!("&t={}", q.t) } else { String::new() };
+        return Json(serde_json::json!({
+            "matched": true,
+            "match_kind": "video",
+            "title": dto.title,
+            "creator_handle": dto.creator_handle,
+            "watch_url": format!("{app_base}/?watch={}/{}{t_suffix}", dto.creator, dto.blob),
+            "channel_url": format!("{app_base}/?channel={}", dto.creator),
+            "app_url": format!("{app_base}/"),
+        }))
+        .into_response();
+    }
+
+    // 2. Match by imported YouTube `UC...` channel ID that has been Lifeboat-linked to LocalPeer.
+    let yt_chan = q.channel.trim();
+    if !yt_chan.is_empty() {
+        let imported = state.imported_subs.read().await;
+        if let Some(sub) = imported.iter().find(|s| {
+            s.external_channel_id.eq_ignore_ascii_case(yt_chan)
+                && s.linked_localpeer_channel.is_some()
+        }) && let Some(ch) = sub.linked_localpeer_channel
+        {
+            let ch_hex = ch.to_hex();
+            return Json(serde_json::json!({
+                "matched": true,
+                "match_kind": "channel",
+                "creator_handle": sub.title,
+                "channel_url": format!("{app_base}/?channel={ch_hex}"),
+                "app_url": format!("{app_base}/"),
+            }))
+            .into_response();
+        }
+    }
+
+    // 3. Match by `@handle` slug against local + discovered LocalPeer creators.
+    let yt_handle = q.handle.trim().trim_start_matches('@').to_ascii_lowercase();
+    if !yt_handle.is_empty() {
+        let meta = build_visual_meta_map(&state).await;
+        if let Some((ch, info)) = meta.iter().find(|(_, m)| {
+            let slug = m
+                .handle
+                .trim_start_matches('@')
+                .split('#')
+                .next()
+                .unwrap_or("");
+            slug.eq_ignore_ascii_case(&yt_handle)
+        }) {
+            return Json(serde_json::json!({
+                "matched": true,
+                "match_kind": "channel",
+                "creator_handle": info.handle,
+                "channel_url": format!("{app_base}/?channel={}", ch.to_hex()),
+                "app_url": format!("{app_base}/"),
+            }))
+            .into_response();
+        }
+    }
+
+    Json(serde_json::json!({
+        "matched": false,
+        "app_url": format!("{app_base}/"),
+    }))
+    .into_response()
+}
+
 #[derive(Deserialize)]
 struct WatchBody {
     creator: String,
     blob: String,
+    #[serde(default)]
+    byte_len: u64,
 }
 
 async fn api_watch(
@@ -1410,12 +1685,28 @@ async fn api_watch(
         return (StatusCode::BAD_REQUEST, "invalid blob hex").into_response();
     };
 
-    match state.daemon.node().ensure_blob_available(creator, blob).await {
+    // Look up known byte length if the caller did not include it, enabling progressive streaming.
+    let mut total_size = body.byte_len;
+    if total_size == 0 {
+        let known = collect_all_known_creations(&state).await;
+        let blob_hex = blob.to_hex();
+        if let Some(found) = known.values().find(|c| c.blob == blob_hex) {
+            total_size = found.byte_len;
+        }
+    }
+
+    match state
+        .daemon
+        .node()
+        .prepare_progressive_stream(creator, blob, total_size)
+        .await
+    {
         Ok(fetched_from_network) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "stream_url": state.daemon.node().http_blob_url(&blob),
                 "fetched_from_network": fetched_from_network,
+                "progressive": total_size > 0,
             })),
         )
             .into_response(),
@@ -1451,6 +1742,8 @@ struct PublishBody {
     duration_ms: Option<u64>,
     #[serde(default)]
     chapters: Vec<ChapterInput>,
+    #[serde(default)]
+    youtube_mirror_video_id: Option<String>,
 }
 
 /// Optional local GPU / `-movflags +faststart` packaging before importing into `iroh-blobs`.
@@ -1570,7 +1863,19 @@ async fn api_publish(
     }
 
     match res {
-        Ok(env) => {
+        Ok(mut env) => {
+            if let Some(yt_id) = body
+                .youtube_mirror_video_id
+                .as_deref()
+                .and_then(normalize_youtube_video_id)
+                && let Ok(updated) = state
+                    .daemon
+                    .node()
+                    .set_creation_youtube_mirror_id(&env.payload.slug, Some(yt_id))
+                    .await
+            {
+                env = updated;
+            }
             let _ = state
                 .search
                 .index_creation(env.author, &env.payload, None)
@@ -1582,6 +1887,7 @@ async fn api_publish(
                     "blob": env.payload.renditions[0].blob.to_hex(),
                     "has_thumbnail": env.payload.thumbnail_blob.is_some(),
                     "encoder_used": encoder_used,
+                    "youtube_mirror_video_id": env.payload.youtube_mirror_video_id,
                 })),
             )
                 .into_response()
@@ -1879,6 +2185,8 @@ struct UpdateCreationBody {
     tags: Vec<String>,
     #[serde(default)]
     thumbnail_path: Option<String>,
+    #[serde(default)]
+    youtube_mirror_video_id: Option<String>,
 }
 
 async fn api_update_creation(
@@ -1917,7 +2225,18 @@ async fn api_update_creation(
     }
 
     match res {
-        Ok(env) => {
+        Ok(mut env) => {
+            if let Some(raw_yt) = body.youtube_mirror_video_id.as_deref() {
+                let normalized = normalize_youtube_video_id(raw_yt);
+                if let Ok(updated) = state
+                    .daemon
+                    .node()
+                    .set_creation_youtube_mirror_id(&env.payload.slug, normalized)
+                    .await
+                {
+                    env = updated;
+                }
+            }
             let _ = state
                 .search
                 .index_creation(env.author, &env.payload, None)

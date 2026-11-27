@@ -14,7 +14,7 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey};
 use iroh_blobs::api::Store;
-use iroh_blobs::protocol::GetRequest;
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::{BlobsProtocol, HashAndFormat};
 use iroh_gossip::{Event as GossipEvent, Gossip, GossipSender};
@@ -34,7 +34,7 @@ use crate::discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
     MAX_DISCOVERY_GOSSIP_BYTES, NetworkDiscoveryState, global_directory_topic_id,
 };
-use crate::gateway::HttpRangeGateway;
+use crate::gateway::{HttpRangeGateway, RemoteBlobHint};
 use crate::store::SqliteReplicaStore;
 use crate::sync::{LocalPeerSyncHandler, SyncRecord, fetch_records_since, push_records};
 use crate::{LOCALPEER_SYNC_ALPN, NodeConfig, NodeError, RelaySetting, ReplicaStore};
@@ -151,13 +151,22 @@ impl LocalPeerNode {
             .accept(LOCALPEER_SYNC_ALPN, sync_handler)
             .spawn();
 
-        let blob_store_api: Store = blobs.clone().into();
-        let gateway =
-            HttpRangeGateway::start(config.http_gateway_port, blob_store_api, boost_tx.clone())
-                .await?;
-
         let local_channel = identity.channel_id();
         let discovery = NetworkDiscoveryState::new(local_channel, config.public_discovery);
+        let bytes_fetched = Arc::new(AtomicU64::new(0));
+        let blobs_fetched = Arc::new(AtomicU64::new(0));
+
+        let blob_store_api: Store = blobs.clone().into();
+        let gateway = HttpRangeGateway::start(
+            config.http_gateway_port,
+            blob_store_api,
+            boost_tx.clone(),
+            endpoint.clone(),
+            discovery.clone(),
+            bytes_fetched.clone(),
+        )
+        .await?;
+
         let mut bg_tasks = Vec::new();
 
         // Join the global LocalPeer discovery `iroh-gossip` mesh so online peers exchange
@@ -397,8 +406,8 @@ impl LocalPeerNode {
             discovery,
             memory_lookup,
             dht_dir,
-            bytes_fetched: Arc::new(AtomicU64::new(0)),
-            blobs_fetched: Arc::new(AtomicU64::new(0)),
+            bytes_fetched,
+            blobs_fetched,
             bg_tasks,
         })
     }
@@ -717,6 +726,73 @@ impl LocalPeerNode {
             handle,
             creations_discovered: count,
         })
+    }
+
+    /// Register a remote blob source with the local HTTP `206` gateway so any subsequent
+    /// byte-range requests (`Range: bytes=start-end`) lazily fetch only the needed Bao chunks
+    /// over QUIC without downloading the full multi-GB file upfront.
+    pub async fn register_remote_stream(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        total_size: u64,
+    ) {
+        self.gateway
+            .register_remote_hint(blob, RemoteBlobHint { creator, total_size })
+            .await;
+    }
+
+    /// Prepare instant progressive P2P playback for a remote video without waiting for a full
+    /// download. Registers the creator & `total_size` with `HttpRangeGateway` and prefetches only
+    /// the initial faststart header window (`<= 256 KiB`) so `<video>` metadata loads immediately.
+    ///
+    /// Returns `Ok(true)` if remote chunks were prepared over P2P, `Ok(false)` if already complete.
+    pub async fn prepare_progressive_stream(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        total_size: u64,
+    ) -> Result<bool, NodeError> {
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let already_complete = self
+            .blobs
+            .blobs()
+            .has(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("check blob presence: {e}")))?;
+        if already_complete {
+            return Ok(false);
+        }
+
+        if total_size == 0 {
+            return self.ensure_blob_available(creator, blob).await;
+        }
+
+        self.register_remote_stream(creator, blob, total_size).await;
+
+        // Prefetch only the first 256 KiB faststart header (`moov` atom) over QUIC so playback
+        // starts immediately; all remaining ranges stream lazily on demand via `HttpRangeGateway`.
+        let prefetch_end = total_size.min(256 * 1024);
+        let peer_addr = self.resolve_peer_addr(creator)?;
+
+        let conn = self
+            .endpoint
+            .connect(peer_addr, iroh_blobs::ALPN)
+            .await
+            .map_err(|e| NodeError::Transport(format!("dial creator for progressive header: {e}")))?;
+        let req = GetRequest::blob_ranges(iroh_hash, ChunkRanges::bytes(0..prefetch_end));
+        let res = self
+            .blobs
+            .remote()
+            .execute_get(conn.clone(), req)
+            .complete()
+            .await;
+        conn.close(0u32.into(), b"progressive-header-done");
+        res.map_err(|e| NodeError::Transport(format!("prefetch faststart header {blob}: {e}")))?;
+
+        self.bytes_fetched.fetch_add(prefetch_end, Ordering::Relaxed);
+        self.blobs_fetched.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
     }
 
     /// Ensure `blob` exists in the local `iroh-blobs` vault; if missing, stream it on demand from
@@ -1275,6 +1351,33 @@ impl LocalPeerNode {
                     dir_c.announce_slots(slots, local_ch).await;
                 });
             }
+        }
+        Ok(env)
+    }
+
+    /// Attach or clear an optional mirrored YouTube video ID on an owned creation so the
+    /// LocalPeer Companion extension can auto-match active or terminated YouTube URLs offline.
+    pub async fn set_creation_youtube_mirror_id(
+        &self,
+        slug: &str,
+        youtube_video_id: Option<String>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let local_ch = self.identity.channel_id();
+        let existing = self
+            .store
+            .get_creation(&local_ch, slug)?
+            .ok_or_else(|| NodeError::NotFound(format!("creation '{slug}' not found")))?;
+
+        let mut manifest = existing.payload;
+        manifest.youtube_mirror_video_id = youtube_video_id;
+        manifest.updated_at = unix_now().max(manifest.updated_at.saturating_add(1));
+
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
         }
         Ok(env)
     }

@@ -400,3 +400,116 @@ async fn cross_peer_social_sync_thread_moderation_analytics_and_edit_delete() {
     node_b.shutdown().await.expect("shutdown b");
     node_a.shutdown().await.expect("shutdown a");
 }
+
+#[tokio::test]
+async fn progressive_p2p_byte_range_streaming_seeks_midfile_without_full_download() {
+    let dir_a = TempDir::new().expect("tempdir a");
+    let dir_b = TempDir::new().expect("tempdir b");
+
+    let node_a = LocalPeerNode::start(
+        SigningIdentity::from_seed([0x61; 32]),
+        NodeConfig {
+            data_dir: dir_a.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start node a");
+
+    let node_b = LocalPeerNode::start(
+        SigningIdentity::from_seed([0x62; 32]),
+        NodeConfig {
+            data_dir: dir_b.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start node b");
+
+    // Create a deterministic 512 KiB media payload so every byte offset is uniquely verifiable.
+    let total_len: usize = 512 * 1024;
+    let payload: Vec<u8> = (0..total_len).map(|i| ((i * 7 + 13) % 251) as u8).collect();
+    let media_path = dir_a.path().join("4k-sample.mp4");
+    std::fs::write(&media_path, &payload).expect("write 512KiB media");
+
+    let env = node_a
+        .publish_file(
+            &media_path,
+            "4K Progressive Seek Test".to_string(),
+            "Tests Bao byte-range seeking".to_string(),
+            MediaKind::Video,
+            Some("progressive-seek".to_string()),
+        )
+        .await
+        .expect("publish 512KiB media");
+    let blob = env.payload.renditions[0].blob;
+    let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+
+    let ticket_a = serde_json::to_string(&node_a.endpoint_addr()).expect("ticket a");
+    node_b
+        .connect_and_discover_peer(&ticket_a)
+        .await
+        .expect("discover a");
+
+    // Prepare progressive stream: prefetches ONLY the first 256 KiB faststart header.
+    let fetched = node_b
+        .prepare_progressive_stream(node_a.channel_id(), blob, total_len as u64)
+        .await
+        .expect("prepare progressive stream");
+    assert!(fetched);
+
+    // Blob MUST still be Partial (not fully downloaded) after faststart header prefetch.
+    let status_after_header = node_b
+        .blobs()
+        .blobs()
+        .status(iroh_hash)
+        .await
+        .expect("status after header");
+    assert!(
+        matches!(status_after_header, iroh_blobs::api::blobs::BlobStatus::Partial { .. }),
+        "expected Partial blob after 256 KiB header prefetch, got {status_after_header:?}"
+    );
+
+    // Seek directly to 75% into the file (bytes 393216..=458751) via Node B's HTTP 206 gateway.
+    let start = 393_216usize;
+    let end = 458_751usize;
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(node_b.http_blob_url(&blob))
+        .header("Range", format!("bytes={start}-{end}"))
+        .send()
+        .await
+        .expect("http 206 seek");
+
+    assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        resp.headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok()),
+        Some(format!("bytes {start}-{end}/{total_len}").as_str())
+    );
+    let body = resp.bytes().await.expect("read seek bytes");
+    assert_eq!(body.len(), end - start + 1);
+    assert_eq!(body.as_ref(), &payload[start..=end]);
+
+    // Still Partial because bytes 262144..393216 and 458752..524288 were never needed!
+    let status_after_seek = node_b
+        .blobs()
+        .blobs()
+        .status(iroh_hash)
+        .await
+        .expect("status after seek");
+    assert!(
+        matches!(status_after_seek, iroh_blobs::api::blobs::BlobStatus::Partial { .. }),
+        "expected blob to remain Partial after single mid-file seek, got {status_after_seek:?}"
+    );
+
+    node_b.shutdown().await.expect("shutdown b");
+    node_a.shutdown().await.expect("shutdown a");
+}

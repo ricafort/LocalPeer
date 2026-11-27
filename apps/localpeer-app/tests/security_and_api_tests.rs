@@ -146,5 +146,92 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         .expect("batch json");
     assert_eq!(batch["videos_published"].as_u64(), Some(1));
 
+    // 7. End-to-end `#watch` deep-link + Lifeboat `/api/resolve-youtube` handoff (100% offline):
+    //    Attach a mirrored YouTube URL to the published video, verify Companion extension probe
+    //    with `Origin: https://www.youtube.com` resolves exact `watch_url` + `&t=42`, and verify
+    //    `/api/resolve-watch` resolves `<creator>/<blob>` while mutating POST stays CSRF-blocked!
+    let status_json: serde_json::Value = client
+        .get(format!("{base}/api/status"))
+        .send()
+        .await
+        .expect("status")
+        .json()
+        .await
+        .expect("status json");
+    let created = &status_json["creations"][0];
+    let slug = created["slug"].as_str().expect("slug");
+    let creator = created["creator"].as_str().expect("creator");
+    let blob = created["blob"].as_str().expect("blob");
+    let share_url = created["share_url"].as_str().expect("share_url");
+    assert!(share_url.ends_with(&format!("#watch/{creator}/{blob}")));
+
+    let upd = client
+        .post(format!("{base}/api/creations/update"))
+        .json(&serde_json::json!({
+            "slug": slug,
+            "title": "RTX 5090 Demo",
+            "description_md": "Mirrored video",
+            "tags": ["local-ai"],
+            "youtube_mirror_video_id": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        }))
+        .send()
+        .await
+        .expect("update yt mirror");
+    assert_eq!(upd.status(), reqwest::StatusCode::OK);
+
+    let yt_match_resp = client
+        .get(format!("{base}/api/resolve-youtube?v=dQw4w9WgXcQ&t=42"))
+        .header("Origin", "https://www.youtube.com")
+        .header("Sec-Fetch-Site", "cross-site")
+        .send()
+        .await
+        .expect("resolve youtube");
+    assert_eq!(yt_match_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        yt_match_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://www.youtube.com")
+    );
+    let yt_json: serde_json::Value = yt_match_resp.json().await.expect("yt json");
+    assert_eq!(yt_json["matched"].as_bool(), Some(true));
+    assert_eq!(yt_json["match_kind"].as_str(), Some("video"));
+    assert!(
+        yt_json["watch_url"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&format!("?watch={creator}/{blob}&t=42"))
+    );
+
+    // Health check allows GitHub Pages launcher origin, but rejects untrusted websites.
+    let gh_health = client
+        .get(format!("{base}/api/health"))
+        .header("Origin", "https://ricafort.github.io")
+        .send()
+        .await
+        .expect("gh health");
+    assert_eq!(gh_health.status(), reqwest::StatusCode::OK);
+
+    let evil_health = client
+        .get(format!("{base}/api/health"))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .expect("evil health");
+    assert_eq!(evil_health.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // `/api/resolve-watch` resolves `<creator>/<blob>` deep links into the exact playable CreationDto.
+    let resolved: serde_json::Value = client
+        .get(format!("{base}/api/resolve-watch?target={creator}/{blob}"))
+        .send()
+        .await
+        .expect("resolve watch")
+        .json()
+        .await
+        .expect("resolve json");
+    assert_eq!(resolved["slug"].as_str(), Some(slug));
+    assert_eq!(resolved["blob"].as_str(), Some(blob));
+
     handle.abort();
 }

@@ -1,14 +1,21 @@
 //! Loopback-only HTTP `206 Partial Content` streaming gateway and `/obs-alerts` SSE endpoint.
 //!
-//! Why a local `127.0.0.1` HTTP `206` gateway:
+//! Why a local `127.0.0.1` HTTP `206` gateway with progressive P2P range fetching:
 //! Standard OS `<video>` / `<audio>` elements and Tauri webviews stream multi-gigabyte
-//! faststart MP4/AV1 files natively using HTTP byte-range requests. Backing `/blob/{hash}`
-//! directly with `iroh_blobs::api::Store::blobs().reader(hash)` + `AsyncSeekExt` + 64 KiB
-//! chunked `ReaderStream` achieves instant seeking with near-zero RAM overhead.
+//! faststart MP4/AV1 files natively using HTTP byte-range requests.
+//! - For complete local blobs, `/blob/{hash}` streams directly from `iroh_blobs::api::Store`
+//!   via `AsyncSeekExt` + 64 KiB `ReaderStream` with near-zero RAM overhead.
+//! - For remote blobs registered via `register_remote_hint`, missing byte ranges are fetched
+//!   lazily on demand over QUIC using `GetRequest::blob_ranges(hash, ChunkRanges::bytes(..))`
+//!   in bounded 2 MiB windows, verifying every Bao chunk with BLAKE3 so 4K playback and
+//!   timeline seeking start in ~1 second without waiting for a full multi-GB download.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::SeekFrom;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -17,38 +24,62 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
+use iroh::{Endpoint, EndpointAddr, EndpointId};
 use iroh_blobs::api::Store;
 use iroh_blobs::api::blobs::BlobStatus;
-use localpeer_proto::{BlobHash, SignedBoost};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
+use localpeer_proto::{BlobHash, ChannelId, SignedBoost};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 use tokio_util::io::ReaderStream;
 
 use crate::NodeError;
+use crate::discovery::NetworkDiscoveryState;
 
 /// Chunk size (64 KiB) used when streaming byte ranges to keep RAM usage tiny.
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Maximum byte window (2 MiB) fetched on a single progressive P2P range request.
+/// Capping open-ended `Range: bytes=start-` requests lets browsers start 4K playback
+/// and scrub anywhere on the timeline immediately instead of waiting for the entire file.
+const PROGRESSIVE_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Source hint enabling on-demand Bao chunk-range streaming for a remote blob.
+#[derive(Clone, Copy, Debug)]
+pub struct RemoteBlobHint {
+    pub creator: ChannelId,
+    pub total_size: u64,
+}
 
 #[derive(Clone)]
 struct GatewayState {
     blobs: Store,
     boost_tx: broadcast::Sender<SignedBoost>,
+    endpoint: Endpoint,
+    discovery: Arc<NetworkDiscoveryState>,
+    remote_hints: Arc<RwLock<HashMap<BlobHash, RemoteBlobHint>>>,
+    inflight_locks: Arc<Mutex<HashMap<BlobHash, Arc<Mutex<()>>>>>,
+    bytes_fetched: Arc<AtomicU64>,
 }
 
 /// Handle to a running loopback HTTP `206` gateway.
 pub struct HttpRangeGateway {
     addr: SocketAddr,
+    remote_hints: Arc<RwLock<HashMap<BlobHash, RemoteBlobHint>>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
 impl HttpRangeGateway {
     /// Start the loopback HTTP gateway on `127.0.0.1:<port>` (`0` selects an ephemeral port).
-    pub async fn start(
+    pub(crate) async fn start(
         port: u16,
         blobs: Store,
         boost_tx: broadcast::Sender<SignedBoost>,
+        endpoint: Endpoint,
+        discovery: Arc<NetworkDiscoveryState>,
+        bytes_fetched: Arc<AtomicU64>,
     ) -> Result<Self, NodeError> {
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
         let listener = TcpListener::bind(bind_addr)
@@ -58,7 +89,16 @@ impl HttpRangeGateway {
             .local_addr()
             .map_err(|e| NodeError::Transport(format!("gateway local_addr: {e}")))?;
 
-        let state = GatewayState { blobs, boost_tx };
+        let remote_hints = Arc::new(RwLock::new(HashMap::new()));
+        let state = GatewayState {
+            blobs,
+            boost_tx,
+            endpoint,
+            discovery,
+            remote_hints: remote_hints.clone(),
+            inflight_locks: Arc::new(Mutex::new(HashMap::new())),
+            bytes_fetched,
+        };
         let app = Router::new()
             .route("/blob/{hash}", get(serve_blob_range))
             .route("/obs-alerts", get(serve_obs_alerts))
@@ -74,8 +114,15 @@ impl HttpRangeGateway {
 
         Ok(Self {
             addr: local_addr,
+            remote_hints,
             shutdown_tx: Some(shutdown_tx),
         })
+    }
+
+    /// Register a remote creator & expected byte size so `GET /blob/{hash}` can fetch
+    /// missing Bao chunk ranges lazily on demand over QUIC without downloading the whole file.
+    pub async fn register_remote_hint(&self, hash: BlobHash, hint: RemoteBlobHint) {
+        self.remote_hints.write().await.insert(hash, hint);
     }
 
     /// Loopback socket address (`127.0.0.1:<port>`).
@@ -107,7 +154,81 @@ impl Drop for HttpRangeGateway {
     }
 }
 
-/// Serves `GET /blob/{hash}` with RFC 9110 `Accept-Ranges: bytes` and `206 Partial Content`.
+/// Fetches only the missing Bao chunks covering `start..=end` from `hint.creator` into `FsStore`.
+///
+/// Tricky concurrency detail:
+/// Browsers frequently issue overlapping HTTP byte-range requests during seeks. Serializing
+/// remote fetches per `BlobHash` prevents duplicate QUIC downloads and concurrent partial writes,
+/// while checking `observe(hash)` inside the lock immediately short-circuits already-cached ranges.
+async fn ensure_range_present(
+    state: &GatewayState,
+    blob_hash: BlobHash,
+    iroh_hash: iroh_blobs::Hash,
+    hint: RemoteBlobHint,
+    start: u64,
+    end: u64,
+) -> Result<(), String> {
+    let blob_lock = {
+        let mut guard = state.inflight_locks.lock().await;
+        guard
+            .entry(blob_hash)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _per_blob_guard = blob_lock.lock().await;
+
+    let end_exclusive = end.saturating_add(1);
+    let needed = ChunkRanges::bytes(start..end_exclusive);
+
+    // Fast path: check if the local partial/complete blob already contains every needed Bao chunk.
+    match state.blobs.blobs().status(iroh_hash).await {
+        Ok(BlobStatus::Complete { .. }) => return Ok(()),
+        Ok(BlobStatus::Partial { .. }) => {
+            if let Ok(stream) = state.blobs.blobs().observe(iroh_hash).stream().await {
+                let mut stream = std::pin::pin!(stream);
+                if let Some(bitfield) = stream.next().await
+                    && bitfield.ranges.is_superset(&needed)
+                {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(BlobStatus::NotFound) | Err(_) => {}
+    }
+
+    let peer_addr = match state.discovery.known_peer_addr(&hint.creator) {
+        Some(addr) => addr,
+        None => {
+            let ep_id = EndpointId::from_bytes(hint.creator.as_bytes())
+                .map_err(|e| format!("invalid creator EndpointId: {e}"))?;
+            EndpointAddr::from(ep_id)
+        }
+    };
+
+    let conn = state
+        .endpoint
+        .connect(peer_addr, iroh_blobs::ALPN)
+        .await
+        .map_err(|e| format!("dial creator for progressive range: {e}"))?;
+
+    let req = GetRequest::blob_ranges(iroh_hash, needed);
+    let res = state
+        .blobs
+        .remote()
+        .execute_get(conn.clone(), req)
+        .complete()
+        .await;
+    conn.close(0u32.into(), b"range-done");
+
+    res.map_err(|e| format!("fetch progressive range {start}..={end}: {e}"))?;
+    state
+        .bytes_fetched
+        .fetch_add(end - start + 1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Serves `GET /blob/{hash}` with RFC 9110 `Accept-Ranges: bytes`, `206 Partial Content`,
+/// and lazy BLAKE3-verified P2P Bao chunk fetching for remote videos.
 async fn serve_blob_range(
     State(state): State<GatewayState>,
     Path(hash_hex): Path<String>,
@@ -118,9 +239,19 @@ async fn serve_blob_range(
     };
     let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
 
-    let total_size = match state.blobs.blobs().status(iroh_hash).await {
-        Ok(BlobStatus::Complete { size }) => size,
-        Ok(_) => return (StatusCode::NOT_FOUND, "blob not complete locally").into_response(),
+    let remote_hint = state.remote_hints.read().await.get(&blob_hash).copied();
+    let (is_complete, total_size) = match state.blobs.blobs().status(iroh_hash).await {
+        Ok(BlobStatus::Complete { size }) => (true, size),
+        Ok(BlobStatus::Partial { size }) => {
+            match size.or_else(|| remote_hint.map(|h| h.total_size)) {
+                Some(sz) => (false, sz),
+                None => return (StatusCode::NOT_FOUND, "blob size unknown").into_response(),
+            }
+        }
+        Ok(BlobStatus::NotFound) => match remote_hint {
+            Some(h) if h.total_size > 0 => (false, h.total_size),
+            _ => return (StatusCode::NOT_FOUND, "blob not complete locally").into_response(),
+        },
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -144,7 +275,7 @@ async fn serve_blob_range(
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
 
-    let (status, start, end) = match range_header {
+    let (mut status, start, mut end) = match range_header {
         Some(raw) => match parse_single_byte_range(raw, total_size) {
             Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e),
             None => {
@@ -157,6 +288,22 @@ async fn serve_blob_range(
         },
         None => (StatusCode::OK, 0, total_size - 1),
     };
+
+    if !is_complete {
+        // Clamp progressive P2P fetches to a 2 MiB window so seeking/startup stays instant.
+        let window_end = start
+            .saturating_add(PROGRESSIVE_WINDOW_BYTES - 1)
+            .min(total_size - 1);
+        if end > window_end {
+            end = window_end;
+            status = StatusCode::PARTIAL_CONTENT;
+        }
+        if let Some(hint) = remote_hint
+            && let Err(e) = ensure_range_present(&state, blob_hash, iroh_hash, hint, start, end).await
+        {
+            return (StatusCode::BAD_GATEWAY, e).into_response();
+        }
+    }
 
     let content_len = end - start + 1;
     let mut reader = state.blobs.blobs().reader(iroh_hash);

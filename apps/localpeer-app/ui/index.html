@@ -698,6 +698,7 @@
           <div class="field" style="margin-top:12px"><label>Title</label><input id="edit-title" /></div>
           <div class="field"><label>Description</label><textarea id="edit-desc" rows="3"></textarea></div>
           <div class="field"><label>Tags (comma-separated)</label><input id="edit-tags" /></div>
+          <div class="field"><label>Mirrored YouTube Video URL or ID (optional — for Lifeboat Auto-Rescue)</label><input id="edit-yt-id" placeholder="e.g. https://www.youtube.com/watch?v=dQw4w9WgXcQ or dQw4w9WgXcQ" /></div>
           <div class="field"><label>Replace Thumbnail (optional)</label><input type="file" id="edit-thumb-file" accept="image/jpeg,image/png,image/webp" style="max-width:340px" /></div>
           <div class="row">
             <button class="btn" id="btn-save-edit">Save Changes</button>
@@ -945,6 +946,10 @@
                 <div class="field">
                   <label>Subtitles / Closed Captions (.vtt WebVTT file, optional)</label>
                   <input type="file" id="pub-vtt-file" accept=".vtt,text/vtt" />
+                </div>
+                <div class="field">
+                  <label>Mirrored YouTube Video URL or ID (optional — enables 1-click Lifeboat Companion match)</label>
+                  <input id="pub-yt-id" placeholder="e.g. https://www.youtube.com/watch?v=... or 11-char ID" />
                 </div>
               </div>
 
@@ -1633,6 +1638,7 @@
             tags: editorTags,
             duration_ms: detectedDurationMs,
             chapters,
+            youtube_mirror_video_id: document.getElementById("pub-yt-id").value.trim() || null,
           }),
         });
         if (!res.ok) throw new Error(await res.text());
@@ -1653,6 +1659,7 @@
       document.getElementById("edit-title").value = c.title;
       document.getElementById("edit-desc").value = c.description_md || "";
       document.getElementById("edit-tags").value = (c.tags || []).join(", ");
+      document.getElementById("edit-yt-id").value = c.youtube_mirror_video_id || "";
       document.getElementById("edit-thumb-file").value = "";
       document.getElementById("edit-status").textContent = "";
       document.getElementById("edit-creation-card").style.display = "block";
@@ -1663,6 +1670,7 @@
       const title = document.getElementById("edit-title").value.trim();
       const description_md = document.getElementById("edit-desc").value.trim();
       const tags = document.getElementById("edit-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      const youtube_mirror_video_id = document.getElementById("edit-yt-id").value.trim();
       const thumbFile = document.getElementById("edit-thumb-file").files?.[0];
       const out = document.getElementById("edit-status");
       out.textContent = "Saving & re-signing...";
@@ -1675,7 +1683,7 @@
         const res = await fetch("/api/creations/update", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ slug, title, description_md, tags, thumbnail_path }),
+          body: JSON.stringify({ slug, title, description_md, tags, thumbnail_path, youtube_mirror_video_id }),
         });
         if (!res.ok) throw new Error(await res.text());
         out.textContent = "Saved!";
@@ -1955,7 +1963,7 @@
       const res = await fetch("/api/watch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ creator: c.creator, blob: c.blob }),
+        body: JSON.stringify({ creator: c.creator, blob: c.blob, byte_len: c.byte_len || 0 }),
       });
       if (res.ok) {
         const info = await res.json();
@@ -1972,7 +1980,9 @@
         if (resumeSec > 3) {
           video.onloadedmetadata = () => { video.currentTime = resumeSec; video.onloadedmetadata = null; };
         }
-        pStatus.textContent = info.fetched_from_network ? "Streamed & verified over P2P swarm" : "Playing from local vault";
+        pStatus.textContent = info.fetched_from_network
+          ? (info.progressive ? "Progressive P2P stream ready (instant seek)" : "Streamed & verified over P2P swarm")
+          : "Playing from local vault";
 
         // Record Watch History immediately & periodically save playback position.
         fetch("/api/history", {
@@ -2401,7 +2411,35 @@
       }
     });
 
-    refresh().then(() => refreshDiscover(true));
+    // Auto-handle deep links from GitHub Pages `#watch/<creator>/<blob>` or MV3 Companion (`?watch=...&t=...` / `?channel=...`).
+    async function handleInitialDeepLink() {
+      const qs = new URLSearchParams(window.location.search);
+      const hashWatch = window.location.hash?.startsWith("#watch/")
+        ? window.location.hash.slice("#watch/".length)
+        : "";
+      const watchTarget = (qs.get("watch") || hashWatch || "").trim();
+      const channelTarget = (qs.get("channel") || "").trim();
+      const tSec = Math.max(0, parseInt(qs.get("t") || "0", 10) || 0);
+
+      if (watchTarget) {
+        try {
+          const res = await fetch(`/api/resolve-watch?target=${encodeURIComponent(watchTarget)}`);
+          if (res.ok) {
+            const dto = await res.json();
+            await loadCreation(dto, tSec);
+            return;
+          }
+        } catch {}
+      }
+      if (channelTarget) {
+        await openChannelPage(channelTarget);
+      }
+    }
+
+    refresh().then(async () => {
+      await handleInitialDeepLink();
+      refreshDiscover(true);
+    });
     setInterval(() => {
       if (document.getElementById("tab-discover").classList.contains("active")) refreshDiscover(false);
     }, 5000);
