@@ -639,5 +639,185 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     assert_eq!(nip71["nip71_event"]["kind"].as_u64(), Some(21));
     assert_eq!(nip71["sha256"].as_str().map(|s| s.len()), Some(64));
 
+    // 17. Community Posts / Markdown Devlogs (`MediaKind::Article` + full-text search):
+    let post_pub: serde_json::Value = client
+        .post(format!("{base}/api/posts/publish"))
+        .json(&serde_json::json!({
+            "title": "LocalPeer v0.4 Architecture Devlog",
+            "body_md": "# Welcome\nCommunity posts stream as signed BLAKE3 Markdown blobs with zero servers.",
+            "tags": ["devlog", "architecture"]
+        }))
+        .send()
+        .await
+        .expect("publish post")
+        .json()
+        .await
+        .expect("post json");
+    assert_eq!(post_pub["kind"].as_str(), Some("article"));
+    let post_blob = post_pub["blob"].as_str().expect("post blob");
+    let article_body: serde_json::Value = client
+        .get(format!("{base}/api/article/{creator}/{post_blob}"))
+        .send()
+        .await
+        .expect("get article")
+        .json()
+        .await
+        .expect("article json");
+    assert!(
+        article_body["body_md"]
+            .as_str()
+            .unwrap_or("")
+            .contains("signed BLAKE3 Markdown")
+    );
+
+    // 18. Signed Asset Drop (`MediaKind::AssetBundle`) + Verified Download with BLAKE3 Header:
+    let drop_bytes = b"PK\x03\x04LOCALPEER-INDIE-GAME-BUILD-V04";
+    let drop_file = folder.path().join("indie-demo.zip");
+    std::fs::write(&drop_file, drop_bytes).unwrap();
+    let drop_pub: serde_json::Value = client
+        .post(format!("{base}/api/publish"))
+        .json(&serde_json::json!({
+            "file_path": drop_file.to_string_lossy(),
+            "kind": "bundle",
+            "title": "Indie Game Demo v0.4",
+            "description_md": "Signed asset drop with 0% store cut",
+            "tags": ["gamedev"]
+        }))
+        .send()
+        .await
+        .expect("publish drop")
+        .json()
+        .await
+        .expect("drop json");
+    let drop_blob = drop_pub["blob"].as_str().expect("drop blob");
+    let dl_resp = client
+        .get(format!("{base}/api/download/{creator}/{drop_blob}/indie-demo.zip"))
+        .send()
+        .await
+        .expect("download drop");
+    assert_eq!(dl_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        dl_resp
+            .headers()
+            .get("x-localpeer-blake3")
+            .and_then(|v| v.to_str().ok()),
+        Some(drop_blob)
+    );
+    assert_eq!(dl_resp.bytes().await.unwrap().as_ref(), drop_bytes);
+
+    // 19. Multi-Rendition Quality Switcher (`POST /api/creations/add-rendition`):
+    let rend_720 = folder.path().join("demo-720p.mp4");
+    std::fs::write(&rend_720, b"720p-stream-rendition-bytes").unwrap();
+    let add_rend: serde_json::Value = client
+        .post(format!("{base}/api/creations/add-rendition"))
+        .json(&serde_json::json!({
+            "slug": slug,
+            "label": "720p",
+            "file_path": rend_720.to_string_lossy(),
+            "width": 1280,
+            "height": 720
+        }))
+        .send()
+        .await
+        .expect("add rendition")
+        .json()
+        .await
+        .expect("add rendition json");
+    assert_eq!(add_rend["rendition_count"].as_u64(), Some(2));
+    let disc_after: serde_json::Value = client
+        .get(format!("{base}/api/discover"))
+        .send()
+        .await
+        .expect("discover after rendition")
+        .json()
+        .await
+        .expect("disc json");
+    let matched_video = disc_after["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["slug"].as_str() == Some(slug))
+        .expect("matched video");
+    assert_eq!(
+        matched_video["renditions"].as_array().map(|a| a.len()),
+        Some(2),
+        "CreationDto must expose both original and 720p renditions for the Quality Switcher"
+    );
+
+    // 20. Human-to-Human Copyright Dispute Inbox (`DisputeNotice` submit, list, resolve + XSS URL block):
+    let bad_disp = client
+        .post(format!("{base}/api/disputes/submit"))
+        .json(&serde_json::json!({
+            "target_creator": creator,
+            "target_blob": blob,
+            "target_slug": slug,
+            "claimant_name": "Evil",
+            "claimant_contact": "evil@example.org",
+            "claim_summary": "XSS test",
+            "evidence_url": "javascript:alert(1)"
+        }))
+        .send()
+        .await
+        .expect("bad dispute");
+    assert_eq!(bad_disp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let ok_disp: serde_json::Value = client
+        .post(format!("{base}/api/disputes/submit"))
+        .json(&serde_json::json!({
+            "target_creator": creator,
+            "target_blob": blob,
+            "target_slug": slug,
+            "claimant_name": "Original Studio",
+            "claimant_contact": "legal@original.example",
+            "claim_summary": "Please add attribution credit for sample clip.",
+            "evidence_url": "https://original.example/proof"
+        }))
+        .send()
+        .await
+        .expect("submit dispute")
+        .json()
+        .await
+        .expect("disp json");
+    let dispute_id = ok_disp["dispute_id"].as_str().expect("dispute_id");
+
+    let disputes_list: serde_json::Value = client
+        .get(format!("{base}/api/disputes"))
+        .send()
+        .await
+        .expect("list disputes")
+        .json()
+        .await
+        .expect("disputes json");
+    assert_eq!(disputes_list["disputes"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(disputes_list["disputes"][0]["resolved"].as_bool(), Some(false));
+
+    let resolve_disp: serde_json::Value = client
+        .post(format!("{base}/api/disputes/resolve"))
+        .json(&serde_json::json!({ "dispute_id": dispute_id, "resolved": true }))
+        .send()
+        .await
+        .expect("resolve dispute")
+        .json()
+        .await
+        .expect("resolve json");
+    assert_eq!(resolve_disp["resolved"].as_bool(), Some(true));
+
+    // 21. Live Swarm Health Diagnostics in `/api/analytics`:
+    let analytics: serde_json::Value = client
+        .get(format!("{base}/api/analytics"))
+        .send()
+        .await
+        .expect("get analytics")
+        .json()
+        .await
+        .expect("analytics json");
+    assert!(
+        analytics["swarm_health"]["endpoint_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "analytics must include swarm_health diagnostics"
+    );
+    assert!(analytics["swarm_health"]["peers_by_source"]["lan_mdns"].is_u64());
+
     handle.abort();
 }

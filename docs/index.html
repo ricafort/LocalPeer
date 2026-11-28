@@ -3,68 +3,115 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LocalPeer — Sovereign P2P Media App &amp; Studio</title>
+  <title>LocalPeer — Insure Your Channel Before an AI Bot Wipes It Out</title>
+  <meta name="description" content="100% open-source, zero-server peer-to-peer creator media app, local-GPU Studio, Live Streaming control room, and 24/7 home seedbox built in Rust on iroh 1.5." />
   <style>
     :root {
       --bg: #070b14;
       --surface: #0f172a;
       --surface-2: #162033;
+      --surface-3: #1d2a42;
       --border: #24324a;
       --text: #e2e8f0;
       --muted: #94a3b8;
       --cyan: #22d3ee;
       --emerald: #10b981;
       --amber: #f59e0b;
+      --rose: #fb7185;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      background: radial-gradient(circle at 20% 0%, #0e1d35 0%, var(--bg) 60%);
+      background:
+        radial-gradient(ellipse at 18% 0%, rgba(34, 211, 238, 0.14) 0%, transparent 55%),
+        radial-gradient(ellipse at 85% 15%, rgba(16, 185, 129, 0.10) 0%, transparent 50%),
+        var(--bg);
       color: var(--text);
       min-height: 100vh;
+      line-height: 1.55;
+      padding: 24px 16px 56px;
+    }
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+    }
+    header.nav {
       display: flex;
       align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding: 10px 0 28px;
+      border-bottom: 1px solid rgba(36, 50, 74, 0.7);
+      margin-bottom: 28px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 800;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      display: inline-flex;
+      align-items: center;
       justify-content: center;
-      padding: 24px;
+      color: #041019;
+      font-weight: 900;
+      font-size: 14px;
+      box-shadow: 0 0 20px rgba(34, 211, 238, 0.35);
     }
-    .card {
-      max-width: 740px;
-      width: 100%;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 32px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 13px;
     }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .nav-links a:hover { color: var(--cyan); }
+
     .badge-row {
       display: flex;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
     .badge {
       font-size: 12px;
       font-weight: 600;
-      padding: 4px 10px;
+      padding: 4px 11px;
       border-radius: 999px;
       background: rgba(34, 211, 238, 0.12);
       color: var(--cyan);
-      border: 1px solid rgba(34, 211, 238, 0.3);
+      border: 1px solid rgba(34, 211, 238, 0.30);
     }
     .badge.ok {
       background: rgba(16, 185, 129, 0.12);
       color: var(--emerald);
       border-color: rgba(16, 185, 129, 0.35);
     }
-    h1 { font-size: 28px; margin-bottom: 8px; letter-spacing: -0.02em; }
-    .subtitle { color: var(--muted); line-height: 1.55; margin-bottom: 24px; }
+
+    /* Privacy-preserving #watch/<creator>/<blake3> deep-link launcher box */
     .watch-box {
       display: none;
-      background: var(--surface-2);
-      border: 1px solid rgba(34, 211, 238, 0.35);
-      border-radius: 12px;
-      padding: 18px;
-      margin-bottom: 24px;
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.10), rgba(16, 185, 129, 0.08));
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      border-radius: 16px;
+      padding: 22px;
+      margin-bottom: 28px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
     }
     .watch-box.active { display: block; }
     .hash {
@@ -73,26 +120,54 @@
       word-break: break-all;
       color: var(--cyan);
       margin: 8px 0 12px;
+      background: rgba(7, 11, 20, 0.6);
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
     }
-    .local-status {
-      font-size: 13px;
-      color: var(--muted);
+    .local-status { font-size: 13px; color: var(--muted); margin-bottom: 14px; }
+    .local-status.ready { color: var(--emerald); font-weight: 600; }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 36px 32px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      margin-bottom: 28px;
+    }
+    .hero h1 {
+      font-size: clamp(28px, 4.5vw, 44px);
+      line-height: 1.12;
+      letter-spacing: -0.03em;
       margin-bottom: 14px;
     }
-    .local-status.ready { color: var(--emerald); font-weight: 600; }
-    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .hero h1 span {
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 16px;
+      max-width: 760px;
+      margin-bottom: 24px;
+    }
+    .actions { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
     .btn {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 11px 18px;
-      border-radius: 10px;
-      font-weight: 600;
+      padding: 12px 20px;
+      border-radius: 11px;
+      font-weight: 700;
       font-size: 14px;
       text-decoration: none;
       cursor: pointer;
       border: 1px solid transparent;
+      transition: transform 0.12s ease, opacity 0.12s ease;
     }
+    .btn:hover { transform: translateY(-1px); }
     .btn-primary {
       background: linear-gradient(135deg, var(--cyan), var(--emerald));
       color: #041019;
@@ -102,52 +177,129 @@
       color: var(--text);
       border-color: var(--border);
     }
-    .grid {
+    .hero-note {
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    section.block {
+      margin-bottom: 28px;
+    }
+    h2 {
+      font-size: 21px;
+      letter-spacing: -0.02em;
+      margin-bottom: 14px;
+    }
+    .grid-3 {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 12px;
-      margin-top: 24px;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
     }
     .tile {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .tile h3 { font-size: 15px; color: var(--cyan); margin-bottom: 6px; }
+    .tile p { font-size: 13.5px; color: var(--muted); }
+
+    .table-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      min-width: 620px;
+    }
+    th, td {
+      text-align: left;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
       background: var(--surface-2);
+      color: var(--muted);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    tr:last-child td { border-bottom: none; }
+    .col-lp { color: var(--emerald); font-weight: 700; }
+    .col-bad { color: var(--rose); }
+    .col-warn { color: var(--amber); }
+
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .step-num {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--emerald);
+      margin-bottom: 8px;
+    }
+    pre {
+      background: #050912;
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 14px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      color: var(--cyan);
+      margin-top: 10px;
     }
-    .tile h3 { font-size: 14px; color: var(--cyan); margin-bottom: 6px; }
-    .tile p { font-size: 13px; color: var(--muted); line-height: 1.45; }
+
     footer {
-      margin-top: 24px;
-      padding-top: 16px;
+      margin-top: 32px;
+      padding-top: 18px;
       border-top: 1px solid var(--border);
-      font-size: 12px;
+      font-size: 12.5px;
       color: var(--muted);
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 10px;
     }
     footer a { color: var(--cyan); text-decoration: none; }
   </style>
 </head>
 <body>
-  <main class="card">
-    <div class="badge-row">
-      <span class="badge">Local-First, Global P2P</span>
-      <span class="badge ok">Zero Servers · MIT OR Apache-2.0</span>
-      <span class="badge" id="codec-badge">Checking codecs...</span>
-    </div>
+  <div class="wrap">
+    <header class="nav">
+      <a class="brand" href="#">
+        <span class="brand-mark">LP</span>
+        <span>LocalPeer</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#compare">Compare</a>
+        <a href="#quickstart">60s Setup</a>
+        <a href="https://github.com/ricafort/LocalPeer/releases/latest">Releases</a>
+        <a href="https://github.com/ricafort/LocalPeer/blob/main/SPEC.md">SPEC.md</a>
+        <a href="https://github.com/ricafort/LocalPeer">GitHub</a>
+      </nav>
+    </header>
 
-    <h1>LocalPeer</h1>
-    <p class="subtitle">
-      Sovereign peer-to-peer creator media app, local-GPU Studio, and 24/7 home seedbox built in Rust on
-      <strong>iroh 1.5</strong>. Share 4K videos, audio, Markdown devlogs, and builds directly from your own
-      hardware—with zero central servers and zero AI account bans.
-    </p>
-
-    <!-- Privacy-preserving #watch/<creator>/<blake3> deep-link box (fragment never leaves the browser) -->
+    <!-- Privacy-preserving #watch/<creator>/<blake3> deep-link launcher (fragment NEVER leaves the browser) -->
     <section id="watch-box" class="watch-box">
-      <strong>Detected LocalPeer P2P Creation Link (Private Fragment)</strong>
+      <strong>Detected LocalPeer P2P Creation Link (Private Browser Fragment)</strong>
       <div id="watch-hash" class="hash"></div>
       <div id="local-node-status" class="local-status">Checking for LocalPeer running on this device...</div>
       <div class="actions">
@@ -157,31 +309,148 @@
       </div>
     </section>
 
-    <div class="actions">
-      <a class="btn btn-primary" href="https://github.com/ricafort/LocalPeer/releases">Download for Windows / macOS / Linux</a>
-      <a class="btn btn-secondary" href="https://github.com/ricafort/LocalPeer">View Source on GitHub</a>
-    </div>
+    <section class="hero">
+      <div class="badge-row">
+        <span class="badge">Local-First · Global P2P (iroh 1.5)</span>
+        <span class="badge ok">Zero Central Servers · MIT OR Apache-2.0</span>
+        <span class="badge" id="codec-badge">Checking codecs...</span>
+      </div>
 
-    <section class="grid">
-      <div class="tile">
-        <h3>Unbannable Identity</h3>
-        <p>Channels bind permanently to your Ed25519 keypair. Direct subscriptions never pass through a central kill switch.</p>
+      <h1>Insure Your YouTube Channel Before an <span>AI Bot Wipes It Out</span>.</h1>
+      <p class="subtitle">
+        LocalPeer is a 100% open-source, sovereign peer-to-peer creator app, local-GPU Studio, OBS Live
+        control room, and 24/7 home seedbox built in Rust. Keep your YouTube audience today while owning
+        an unbannable Ed25519 channel for 4K videos, devlogs, signed asset drops, and 0%-cut memberships.
+      </p>
+
+      <div class="actions">
+        <a class="btn btn-primary" href="https://github.com/ricafort/LocalPeer/releases/latest">Download Latest Release (Windows x64)</a>
+        <a class="btn btn-secondary" href="https://github.com/ricafort/LocalPeer">Browse Source on GitHub</a>
       </div>
-      <div class="tile">
-        <h3>Progressive P2P Streaming</h3>
-        <p>4K videos stream over BLAKE3-verified QUIC byte ranges in ~1 second—and fans co-seed automatically.</p>
+      <p class="hero-note">
+        No account signup · No cloud fees · Verified <code>SHA256SUMS.txt</code> included · Portable or 1-click Start Menu installer.
+      </p>
+    </section>
+
+    <section class="block">
+      <h2>Everything a Sovereign Creator Needs in One App</h2>
+      <div class="grid-3">
+        <div class="tile">
+          <h3>YouTube Lifeboat &amp; Takeout Import</h3>
+          <p>Drop a <code>localpeer:@handle#tag</code> link in your YouTube bio and import your Google Takeout <code>.zip</code>, FreeTube, or NewPipe subscriptions in 60 seconds.</p>
+        </div>
+        <div class="tile">
+          <h3>Progressive 4K P2P + Quality Switcher</h3>
+          <p>Videos stream over BLAKE3-verified QUIC byte ranges in ~1 second with multi-rendition switching—and subscribed fans co-seed automatically inside a disk budget they choose.</p>
+        </div>
+        <div class="tile">
+          <h3>0%-Cut Memberships &amp; Asset Drops</h3>
+          <p>Gate supporter videos or downloadable <code>.zip</code> / <code>.blend</code> / game builds using <code>XChaCha20-Poly1305</code> passes, hot-swappable sponsor cards, and direct Stripe/Ko-fi/BOLT 12 links.</p>
+        </div>
+        <div class="tile">
+          <h3>OBS Live + Zero-Latency Simulcast</h3>
+          <p>Stream to local RTMP with single-encode <code>tee</code> simulcasting, transparent OBS SuperChat overlay, auto-archived VOD replays, and zero platform cut.</p>
+        </div>
+        <div class="tile">
+          <h3>100% On-Device AI Studio</h3>
+          <p>Generate local Whisper <code>.vtt</code> captions, auto-chapters, full-transcript instant search, and non-destructive Local Spam Shield with zero cloud AI costs.</p>
+        </div>
+        <div class="tile">
+          <h3>Anti-Freebooter pHash &amp; 24/7 Seedbox</h3>
+          <p>Cryptographic first-seen perceptual provenance badges, Nostr NIP-71 + Blossom export, read-only mobile LAN companion, and one-command Raspberry Pi / VPS <code>localpeerd</code>.</p>
+        </div>
       </div>
-      <div class="tile">
-        <h3>0%-Cut Monetization</h3>
-        <p>Hot-swappable sponsor slots, direct Stripe/Ko-fi &amp; BOLT 12 links, and creator-countersigned SuperChats.</p>
+    </section>
+
+    <section id="compare" class="block">
+      <h2>LocalPeer vs. Centralized Platforms</h2>
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>LocalPeer (v0.4)</th>
+              <th>YouTube</th>
+              <th>Patreon / Gumroad</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Platform Revenue Cut</td>
+              <td class="col-lp">0% Forever</td>
+              <td class="col-bad">30% – 45%</td>
+              <td class="col-bad">8% – 12% + fees</td>
+            </tr>
+            <tr>
+              <td>AI Account Terminations</td>
+              <td class="col-lp">Impossible (Ed25519 keys)</td>
+              <td class="col-bad">Automated channel wipes</td>
+              <td class="col-warn">Central account holds</td>
+            </tr>
+            <tr>
+              <td>4K Video + Asset Drops + Devlogs</td>
+              <td class="col-lp">All unified in one vault</td>
+              <td class="col-warn">Video only (re-compressed)</td>
+              <td class="col-warn">Limited video hosting</td>
+            </tr>
+            <tr>
+              <td>Dynamic Sponsor Swaps on Old Videos</td>
+              <td class="col-lp">1-click manifest swap</td>
+              <td class="col-bad">Baked in forever</td>
+              <td class="col-bad">Not supported</td>
+            </tr>
+            <tr>
+              <td>Private Local AI Captions &amp; Search</td>
+              <td class="col-lp">100% on-device</td>
+              <td class="col-warn">Cloud-processed</td>
+              <td class="col-bad">None</td>
+            </tr>
+            <tr>
+              <td>License &amp; Infrastructure Cost</td>
+              <td class="col-lp">MIT OR Apache-2.0 · $0/mo</td>
+              <td class="col-bad">Proprietary</td>
+              <td class="col-bad">Proprietary</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="quickstart" class="block">
+      <h2>60-Second Quick Start</h2>
+      <div class="steps-grid">
+        <div class="step-card">
+          <span class="step-num">STEP 1 · DESKTOP APP</span>
+          <h3>Download &amp; Run (Portable or 1-Click Install)</h3>
+          <p style="font-size:13.5px; color:var(--muted);">
+            Unzip <code>LocalPeer-windows-x86_64.zip</code> and double-click <code>LocalPeer.exe</code>—or run
+            <code>Install-LocalPeer.ps1</code> to add Start Menu &amp; Desktop shortcuts (zero admin required).
+          </p>
+        </div>
+        <div class="step-card">
+          <span class="step-num">STEP 2 · CHANNEL INSURANCE</span>
+          <h3>Back Up Key &amp; Import Archive</h3>
+          <p style="font-size:13.5px; color:var(--muted);">
+            Copy your <code>LP1-...</code> Recovery Key offline, paste your Lifeboat handle into your YouTube bio,
+            and drag-drop your Google Takeout <code>.zip</code> or master videos into Studio.
+          </p>
+        </div>
+        <div class="step-card">
+          <span class="step-num">STEP 3 · OPTIONAL 24/7 SEEDBOX</span>
+          <h3>Run Headless <code>localpeerd</code> Anywhere</h3>
+          <p style="font-size:13.5px; color:var(--muted);">
+            Keep your catalog online 24/7 from a Raspberry Pi, home NAS, or cheap VPS with built-in MCP agent tools:
+          </p>
+          <pre>localpeerd --vault ./seedbox start --pin-budget-gb 100 --mirror &lt;CHANNEL_ID&gt;</pre>
+        </div>
       </div>
     </section>
 
     <footer>
-      <span>Privacy note: <code>#watch/...</code> fragments stay 100% in your browser and are never sent to GitHub Pages servers.</span>
-      <a href="https://github.com/ricafort/LocalPeer/blob/main/SPEC.md">Read SPEC.md</a>
+      <span>Privacy guarantee: <code>#watch/...</code> fragments remain 100% local in your browser and are never transmitted to GitHub Pages.</span>
+      <span><a href="https://github.com/ricafort/LocalPeer/blob/main/VISION_AND_PRD.md">Vision &amp; PRD</a> · <a href="https://github.com/ricafort/LocalPeer/blob/main/LICENSE-MIT">MIT</a> / <a href="https://github.com/ricafort/LocalPeer/blob/main/LICENSE-APACHE">Apache-2.0</a></span>
     </footer>
-  </main>
+  </div>
 
   <script>
     (function () {
@@ -190,7 +459,7 @@
       const av1Supported =
         typeof MediaSource !== "undefined" &&
         MediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"');
-      badge.textContent = av1Supported ? "AV1 Ready" : "H.264 Fallback Ready";
+      badge.textContent = av1Supported ? "AV1 Hardware/MSE Ready" : "H.264 Fallback Ready";
       if (av1Supported) badge.classList.add("ok");
 
       // Parse privacy-preserving `#watch/<creator_hex>/<blake3_hex>` or legacy `#watch/<blake3_hex>`.

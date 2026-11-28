@@ -18,15 +18,20 @@ New-Item -ItemType Directory -Path (Join-Path $stage "browser-companion") -Force
 
 Copy-Item "target\release\localpeer-app.exe" (Join-Path $stage "LocalPeer.exe")
 Copy-Item "target\release\localpeerd.exe" (Join-Path $stage "localpeerd.exe")
+Copy-Item "scripts\install-localpeer.ps1" (Join-Path $stage "Install-LocalPeer.ps1")
+Copy-Item "scripts\uninstall-localpeer.ps1" (Join-Path $stage "Uninstall-LocalPeer.ps1")
 Copy-Item "LICENSE-MIT" (Join-Path $stage "LICENSE-MIT")
 Copy-Item "LICENSE-APACHE" (Join-Path $stage "LICENSE-APACHE")
 Copy-Item "extensions\browser-companion\*" (Join-Path $stage "browser-companion") -Recurse
 
 $readme = @'
-LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable)
-====================================================================
+LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable + 1-Click Installer)
+========================================================================================
 
-1. Double-click `LocalPeer.exe` to launch LocalPeer!
+1. Quick Launch (Portable) OR 1-Click Start Menu Install:
+   - PORTABLE: Double-click `LocalPeer.exe` directly from this folder!
+   - INSTALLER: Right-click `Install-LocalPeer.ps1` -> "Run with PowerShell" to install
+     into %LOCALAPPDATA%\Programs\LocalPeer with Start Menu + Desktop shortcuts (no Admin needed).
    - Your default web browser opens automatically to http://127.0.0.1:4780
    - Automatically registers `localpeer://` URI handling for 1-click #watch links
    - Your channel identity and video vault are stored safely in:
@@ -35,7 +40,7 @@ LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable)
 2. Back up your channel in 60 seconds:
    - Click "Studio" -> "6. Customization" -> "Reveal Key" to back up your LP1-... Recovery Key.
    - Copy your YouTube Lifeboat Link (`localpeer:@yourhandle#tag`) into your YouTube About bio.
-   - Click "2. Content" to batch-import your Google Takeout .zip or master video folder.
+   - Click "2. Content" to batch-import your Google Takeout .zip or publish videos, devlogs & asset drops.
 
 3. Install the included YouTube Lifeboat Browser Companion:
    - Open Chrome / Edge / Brave -> chrome://extensions -> enable Developer Mode

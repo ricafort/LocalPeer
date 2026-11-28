@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use localpeer_proto::{
-    BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, MembershipPass,
-    ReactionEntry, SignedBoost, SignedEnvelope, SponsorSlotManifest, ThreadModerationList,
-    canonical_cbor_bytes, verify_pow,
+    BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, DisputeNotice,
+    MembershipPass, ReactionEntry, SignedBoost, SignedEnvelope, SponsorSlotManifest,
+    ThreadModerationList, canonical_cbor_bytes, verify_pow,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -48,6 +48,18 @@ pub struct ChannelAnalyticsSummary {
     pub auto_pinned_bytes: u64,
     /// Number of blobs currently auto-pinned.
     pub auto_pinned_blobs: u64,
+}
+
+/// Persistent human-to-human copyright/provenance dispute notice stored in a creator's inbox.
+///
+/// Zero-ban invariant: disputes are strictly informational records for direct human resolution
+/// and can never suspend an account or automatically delete another peer's blobs.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct StoredDisputeNotice {
+    pub dispute_id: BlobHash,
+    pub target_creator: ChannelId,
+    pub resolved: bool,
+    pub envelope: SignedEnvelope<DisputeNotice>,
 }
 
 /// Persistent playlist metadata and ordered `(creator, slug)` video references.
@@ -243,6 +255,17 @@ impl SqliteReplicaStore {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS dispute_notices (
+                dispute_id BLOB PRIMARY KEY,
+                target_creator BLOB NOT NULL,
+                target_slug TEXT NOT NULL,
+                resolved INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                envelope_cbor BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_disputes_creator
+                ON dispute_notices (target_creator, created_at DESC);
             ",
         )
         .map_err(|e| NodeError::Storage(format!("init sqlite schema: {e}")))?;
@@ -1204,6 +1227,93 @@ impl SqliteReplicaStore {
         conn.execute("DELETE FROM auto_pin_ledger", [])
             .map_err(|e| NodeError::Storage(format!("clear auto_pin_ledger: {e}")))?;
         Ok(blobs)
+    }
+
+    /// Verify and store a signed peer-to-peer `DisputeNotice` for `target_creator`.
+    pub fn put_dispute_notice(
+        &self,
+        target_creator: &ChannelId,
+        env: SignedEnvelope<DisputeNotice>,
+    ) -> Result<BlobHash, NodeError> {
+        env.verify()?;
+        let cbor = canonical_cbor_bytes(&env)?;
+        if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
+            return Err(NodeError::Storage("dispute notice exceeds max payload size".to_string()));
+        }
+        let dispute_id = BlobHash::of_bytes(&cbor);
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO dispute_notices
+                (dispute_id, target_creator, target_slug, resolved, created_at, envelope_cbor)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![
+                dispute_id.as_bytes().as_slice(),
+                target_creator.as_bytes().as_slice(),
+                &env.payload.target_slug,
+                env.created_at as i64,
+                cbor.as_slice()
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("insert dispute_notice: {e}")))?;
+        Ok(dispute_id)
+    }
+
+    /// List verified peer-to-peer copyright/provenance disputes addressed to `target_creator`.
+    pub fn list_dispute_notices(
+        &self,
+        target_creator: &ChannelId,
+    ) -> Result<Vec<StoredDisputeNotice>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT dispute_id, resolved, envelope_cbor FROM dispute_notices
+                 WHERE target_creator = ?1
+                 ORDER BY created_at DESC LIMIT 200",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare list_dispute_notices: {e}")))?;
+        let rows = stmt
+            .query_map(params![target_creator.as_bytes().as_slice()], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(|e| NodeError::Storage(format!("query list_dispute_notices: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw_id, resolved, cbor) =
+                row.map_err(|e| NodeError::Storage(format!("read dispute row: {e}")))?;
+            if let Ok(arr) = <[u8; 32]>::try_from(raw_id.as_slice())
+                && let Ok(env) =
+                    ciborium::from_reader::<SignedEnvelope<DisputeNotice>, _>(cbor.as_slice())
+                && env.verify().is_ok()
+            {
+                out.push(StoredDisputeNotice {
+                    dispute_id: BlobHash::from_bytes(arr),
+                    target_creator: *target_creator,
+                    resolved,
+                    envelope: env,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Mark a stored `DisputeNotice` as resolved or reopened by the channel owner.
+    pub fn mark_dispute_resolved(
+        &self,
+        dispute_id: &BlobHash,
+        resolved: bool,
+    ) -> Result<bool, NodeError> {
+        let conn = self.lock_conn()?;
+        let updated = conn
+            .execute(
+                "UPDATE dispute_notices SET resolved = ?1 WHERE dispute_id = ?2",
+                params![if resolved { 1i64 } else { 0i64 }, dispute_id.as_bytes().as_slice()],
+            )
+            .map_err(|e| NodeError::Storage(format!("update dispute_notice: {e}")))?;
+        Ok(updated > 0)
     }
 
     /// Validate and ingest any `SyncRecord` (shared by gossip, `LOCALPEER_SYNC_ALPN`, and local ops).

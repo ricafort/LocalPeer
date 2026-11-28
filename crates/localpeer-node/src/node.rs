@@ -22,7 +22,7 @@ use iroh_mainline_address_lookup::DhtAddressLookup;
 use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddressLookup};
 use localpeer_proto::{
     BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment, CommentEntry,
-    CreationManifest, CreationRef, LicenseKind, LiveSegmentAnnouncement, MediaKind,
+    CreationManifest, CreationRef, DisputeNotice, LicenseKind, LiveSegmentAnnouncement, MediaKind,
     MediaRendition, MembershipPass, PaymentMethod, PerceptualHash, ReactionEntry, SignedBoost,
     SignedEnvelope, SigningIdentity, SponsorSlotManifest, ThreadModerationList,
     canonical_cbor_bytes, compute_pow, format_handle, normalize_slug,
@@ -39,7 +39,7 @@ use crate::discovery::{
 };
 use crate::gateway::{HttpRangeGateway, RemoteBlobHint};
 use crate::live::ChunkedBlobLive;
-use crate::store::SqliteReplicaStore;
+use crate::store::{SqliteReplicaStore, StoredDisputeNotice};
 use crate::sync::{LocalPeerSyncHandler, SyncRecord, fetch_records_since, push_records};
 use crate::{
     LOCALPEER_SYNC_ALPN, LiveTransport, NodeConfig, NodeError, RelaySetting, ReplicaStore,
@@ -1622,6 +1622,193 @@ impl LocalPeerNode {
             }
         }
         Ok(env)
+    }
+
+    /// Publish a text/Markdown Community Post or Devlog (`MediaKind::Article`) directly into
+    /// `iroh-blobs` without requiring a video file, signed and broadcast to gossip & DHT.
+    pub async fn publish_article_post(
+        &self,
+        title: String,
+        body_md: String,
+        tags: Vec<String>,
+        thumbnail_path: Option<&Path>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let md_bytes = body_md.as_bytes();
+        let byte_len = md_bytes.len() as u64;
+        let tag_info = self
+            .blobs
+            .blobs()
+            .add_slice(md_bytes)
+            .with_tag()
+            .await
+            .map_err(|e| NodeError::Storage(format!("store markdown article blob: {e}")))?;
+        let blob_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
+
+        let thumbnail_blob = if let Some(tp) = thumbnail_path {
+            let abs_tp = std::path::absolute(tp)
+                .map_err(|e| NodeError::Storage(format!("resolve post thumbnail path: {e}")))?;
+            let t_info = self
+                .blobs
+                .blobs()
+                .add_path(&abs_tp)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import post thumbnail: {e:#}")))?;
+            Some(BlobHash::from_bytes(*t_info.hash.as_bytes()))
+        } else {
+            None
+        };
+
+        let now = unix_now();
+        let slug = derive_slug_from_title(&title, &blob_hash);
+        // Keep a concise excerpt in `description_md` for feed previews while full Markdown lives in the blob.
+        let excerpt: String = body_md.chars().take(400).collect();
+        let manifest = CreationManifest {
+            slug,
+            kind: MediaKind::Article,
+            title,
+            description_md: excerpt,
+            published_at: now,
+            updated_at: now,
+            duration_ms: None,
+            renditions: vec![MediaRendition {
+                label: "markdown".to_string(),
+                mime_type: "text/markdown".to_string(),
+                blob: blob_hash,
+                byte_len,
+                width: None,
+                height: None,
+                bitrate_bps: None,
+                sha256_mirror: None,
+            }],
+            thumbnail_blob,
+            captions: vec![],
+            chapters: vec![],
+            tags,
+            license: LicenseKind::AllRightsReserved,
+            provenance_phash: None,
+            remixed_from: vec![],
+            member_tier_key_id: None,
+            youtube_mirror_video_id: None,
+        };
+
+        let env = SignedEnvelope::sign(&self.identity, now, manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+            if let Some(ref dir) = self.dht_dir {
+                let dir_c = dir.clone();
+                let ch = self.identity.channel_id();
+                let mut slots = vec!["global".to_string()];
+                for tag in &env.payload.tags {
+                    slots.push(format!("topic:{tag}"));
+                }
+                for kw in extract_search_keywords(&env.payload.title) {
+                    slots.push(format!("word:{kw}"));
+                }
+                tokio::spawn(async move {
+                    dir_c.announce_slots(slots, ch).await;
+                });
+            }
+        }
+        Ok(env)
+    }
+
+    /// Attach an additional encoded quality rendition (e.g. `"720p"`, `"1080p-av1"`) to an owned
+    /// creation so viewers can switch qualities cleanly inside the Watch Page player.
+    pub async fn add_creation_rendition(
+        &self,
+        slug: &str,
+        label: String,
+        file_path: &Path,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let local_ch = self.identity.channel_id();
+        let existing = self
+            .store
+            .get_creation(&local_ch, slug)?
+            .ok_or_else(|| NodeError::NotFound(format!("creation '{slug}' not found")))?;
+
+        let abs_path = std::path::absolute(file_path)
+            .map_err(|e| NodeError::Storage(format!("resolve rendition path: {e}")))?;
+        let meta = tokio::fs::metadata(&abs_path)
+            .await
+            .map_err(|e| NodeError::Storage(format!("stat rendition file: {e}")))?;
+        let tag_info = self
+            .blobs
+            .blobs()
+            .add_path(&abs_path)
+            .with_tag()
+            .await
+            .map_err(|e| NodeError::Storage(format!("import rendition blob: {e:#}")))?;
+        let blob_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
+
+        let mut manifest = existing.payload;
+        let mime_type = guess_mime(&abs_path, &manifest.kind);
+        // Replace an existing rendition with the same label, or append a new quality rung.
+        manifest.renditions.retain(|r| !r.label.eq_ignore_ascii_case(&label));
+        manifest.renditions.push(MediaRendition {
+            label,
+            mime_type,
+            blob: blob_hash,
+            byte_len: meta.len(),
+            width,
+            height,
+            bitrate_bps: None,
+            sha256_mirror: None,
+        });
+        manifest.updated_at = unix_now().max(manifest.updated_at.saturating_add(1));
+
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
+    /// Sign and store a human-to-human `DisputeNotice` (never triggers automated bans or strikes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_dispute_notice(
+        &self,
+        target_creator: ChannelId,
+        target_blob: BlobHash,
+        target_slug: String,
+        claimant_name: String,
+        claimant_contact: String,
+        claim_summary: String,
+        evidence_url: Option<String>,
+    ) -> Result<(BlobHash, SignedEnvelope<DisputeNotice>), NodeError> {
+        let notice = DisputeNotice {
+            target_blob,
+            target_slug,
+            claimant_name,
+            claimant_contact,
+            claim_summary,
+            evidence_url,
+        };
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), notice)?;
+        let id = self.store.put_dispute_notice(&target_creator, env.clone())?;
+        Ok((id, env))
+    }
+
+    /// List all verified `DisputeNotice` entries addressed to this channel.
+    pub fn list_dispute_notices(&self) -> Result<Vec<StoredDisputeNotice>, NodeError> {
+        self.store.list_dispute_notices(&self.identity.channel_id())
+    }
+
+    /// Mark a stored `DisputeNotice` in this channel's inbox as resolved or reopened.
+    pub fn resolve_dispute_notice(
+        &self,
+        dispute_id: &BlobHash,
+        resolved: bool,
+    ) -> Result<bool, NodeError> {
+        self.store.mark_dispute_resolved(dispute_id, resolved)
     }
 
     /// Sign and store a hot-swappable `SponsorSlotManifest` across targeted creations.

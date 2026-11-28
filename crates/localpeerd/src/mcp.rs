@@ -125,6 +125,34 @@ pub async fn handle_jsonrpc_line(daemon: &LocalDaemon, line: &str) -> Option<Val
                             "expires_at": { "type": "integer" }
                         }
                     }
+                },
+                {
+                    "name": "localpeer_analytics",
+                    "description": "Return verified channel analytics summary, online peer count, and session P2P transfer stats.",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "localpeer_vault_stats",
+                    "description": "Return local storage vault stats, auto-pin disk budget, and co-seeding toggle status.",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "localpeer_live_status",
+                    "description": "Return active local live broadcast session and tracked P2P live streams.",
+                    "inputSchema": { "type": "object", "properties": {} }
+                },
+                {
+                    "name": "localpeer_publish_post",
+                    "description": "Publish a signed Markdown Community Post or Devlog (MediaKind::Article) directly to the channel.",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["title", "body_md"],
+                        "properties": {
+                            "title": { "type": "string" },
+                            "body_md": { "type": "string" },
+                            "tags": { "type": "array", "items": { "type": "string" } }
+                        }
+                    }
                 }
             ]
         })),
@@ -269,6 +297,79 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                 .await
                 .map_err(|e| (-32000, e.to_string()))?;
             json!({ "campaign_id": env.payload.campaign_id, "expires_at": env.payload.expires_at })
+        }
+        "localpeer_analytics" => {
+            let cid = daemon.node().channel_id();
+            let summary = daemon
+                .node()
+                .store()
+                .channel_analytics_summary(&cid)
+                .unwrap_or_default();
+            let peers = daemon.node().discovered_peers();
+            let online_peers = peers.iter().filter(|p| p.online).count();
+            let (blobs_fetched, bytes_fetched) = daemon.node().session_transfer_stats();
+            json!({
+                "summary": summary,
+                "online_peer_count": online_peers,
+                "total_peers_seen": peers.len(),
+                "session_blobs_fetched": blobs_fetched,
+                "session_bytes_fetched": bytes_fetched,
+            })
+        }
+        "localpeer_vault_stats" => {
+            let cid = daemon.node().channel_id();
+            let summary = daemon
+                .node()
+                .store()
+                .channel_analytics_summary(&cid)
+                .unwrap_or_default();
+            let (budget_bytes, auto_pin_enabled) = daemon.node().vault_settings();
+            json!({
+                "own_vault_bytes": summary.vault_bytes,
+                "cached_fan_bytes": summary.auto_pinned_bytes,
+                "cached_fan_blobs": summary.auto_pinned_blobs,
+                "auto_pin_budget_bytes": budget_bytes,
+                "auto_pin_enabled": auto_pin_enabled,
+            })
+        }
+        "localpeer_live_status" => {
+            let active = daemon.node().active_live_session().await;
+            let tracked = daemon.node().live_streams();
+            json!({
+                "active_session": active,
+                "tracked_streams_count": tracked.len(),
+            })
+        }
+        "localpeer_publish_post" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "missing title".to_string()))?
+                .to_string();
+            let body_md = args
+                .get("body_md")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "missing body_md".to_string()))?
+                .to_string();
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let env = daemon
+                .node()
+                .publish_article_post(title, body_md, tags, None)
+                .await
+                .map_err(|e| (-32000, e.to_string()))?;
+            json!({
+                "slug": env.payload.slug,
+                "kind": "article",
+                "blob": env.payload.renditions[0].blob.to_hex(),
+            })
         }
         other => return Err((-32602, format!("unknown tool: {other}"))),
     };

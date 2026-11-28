@@ -390,6 +390,13 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/seedbox", get(api_seedbox_status))
         .route("/api/seedbox/pair", post(api_seedbox_pair))
         .route("/api/export/nip71/{slug}", get(api_export_nip71))
+        .route("/api/posts/publish", post(api_publish_post))
+        .route("/api/article/{creator}/{blob}", get(api_article_body))
+        .route("/api/download/{creator}/{blob}/{filename}", get(api_download_asset))
+        .route("/api/creations/add-rendition", post(api_add_rendition))
+        .route("/api/disputes", get(api_list_disputes))
+        .route("/api/disputes/submit", post(api_submit_dispute))
+        .route("/api/disputes/resolve", post(api_resolve_dispute))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -465,6 +472,17 @@ struct RemixCreditDto {
 }
 
 #[derive(Clone, Serialize)]
+struct RenditionDto {
+    label: String,
+    mime_type: String,
+    blob: String,
+    byte_len: u64,
+    width: Option<u32>,
+    height: Option<u32>,
+    stream_url: String,
+}
+
+#[derive(Clone, Serialize)]
 struct CreationDto {
     creator: String,
     creator_handle: String,
@@ -482,6 +500,7 @@ struct CreationDto {
     caption_url: Option<String>,
     chapters: Vec<ChapterDto>,
     stream_url: String,
+    renditions: Vec<RenditionDto>,
     share_url: String,
     published_at: u64,
     in_watch_later: bool,
@@ -636,6 +655,27 @@ fn manifest_to_dto(
         Some(tier) => format!("/api/member-stream/{creator_hex}/{blob_hex}/{tier}"),
         None => state.daemon.node().http_blob_url(&first.blob),
     };
+    let renditions: Vec<RenditionDto> = env
+        .payload
+        .renditions
+        .iter()
+        .map(|r| {
+            let r_blob = r.blob.to_hex();
+            let r_stream = match env.payload.member_tier_key_id.as_deref() {
+                Some(tier) => format!("/api/member-stream/{creator_hex}/{r_blob}/{tier}"),
+                None => state.daemon.node().http_blob_url(&r.blob),
+            };
+            RenditionDto {
+                label: r.label.clone(),
+                mime_type: r.mime_type.clone(),
+                blob: r_blob,
+                byte_len: r.byte_len,
+                width: r.width,
+                height: r.height,
+                stream_url: r_stream,
+            }
+        })
+        .collect();
 
     let provenance_phash = env.payload.provenance_phash.map(|p| {
         let mut s = String::with_capacity(32);
@@ -673,6 +713,7 @@ fn manifest_to_dto(
         caption_url,
         chapters,
         stream_url,
+        renditions,
         blob: blob_hex,
         published_at: env.payload.published_at,
         in_watch_later,
@@ -1763,13 +1804,22 @@ async fn api_resolve_watch(
             title: format!("P2P Shared Media ({}…)", &blob_hex[..12]),
             description_md: "Opened directly via privacy-preserving LocalPeer #watch link.".to_string(),
             tags: vec![],
-            blob: blob_hex,
+            blob: blob_hex.clone(),
             byte_len: 0,
             duration_ms: None,
             thumbnail_url: None,
             caption_url: None,
             chapters: vec![],
             stream_url: state.daemon.node().http_blob_url(&blob),
+            renditions: vec![RenditionDto {
+                label: "original".to_string(),
+                mime_type: "video/mp4".to_string(),
+                blob: blob_hex.clone(),
+                byte_len: 0,
+                width: None,
+                height: None,
+                stream_url: state.daemon.node().http_blob_url(&blob),
+            }],
             published_at: unix_now(),
             in_watch_later: false,
             youtube_mirror_video_id: None,
@@ -2067,6 +2117,8 @@ async fn api_publish(
         return (StatusCode::BAD_REQUEST, "description exceeds 32 KiB limit").into_response();
     }
 
+    let opt_mode_lower = body.optimize_mode.trim().to_ascii_lowercase();
+    let media_kind = parse_media_kind(&body.kind);
     let clean_tags = sanitize_tags(body.tags);
     let orig_media_path = PathBuf::from(body.file_path.trim());
     let (effective_media_path, encoder_used, opt_temp) =
@@ -2074,6 +2126,34 @@ async fn api_publish(
             Ok(v) => v,
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
+
+    // If creator requested `multi_rendition` on a public video, generate a best-effort local 720p
+    // streaming rendition via FFmpeg BEFORE staging cleanup so viewers get a Quality Switcher!
+    let extra_720p_temp = if opt_mode_lower == "multi_rendition"
+        && body
+            .member_tier_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        && media_kind == MediaKind::Video
+    {
+        let stage_dir = state.daemon.node().data_dir().join("uploads");
+        let prof_720 = EncodeProfile {
+            label: format!("720p-{}", unix_now()),
+            max_width: Some(1280),
+            max_height: Some(720),
+            target_bitrate_bps: 2_500_000,
+            stream_copy: false,
+        };
+        FfmpegMediaPipeline::default()
+            .package_vod(&orig_media_path, &stage_dir, &prof_720)
+            .await
+            .ok()
+            .map(|p| p.output_path)
+    } else {
+        None
+    };
 
     let thumb_buf = body
         .thumbnail_path
@@ -2203,6 +2283,23 @@ async fn api_publish(
             {
                 env = updated;
             }
+            if let Some(ref extra_720p) = extra_720p_temp {
+                if let Ok(updated) = state
+                    .daemon
+                    .node()
+                    .add_creation_rendition(
+                        &env.payload.slug,
+                        "720p".to_string(),
+                        extra_720p,
+                        Some(1280),
+                        Some(720),
+                    )
+                    .await
+                {
+                    env = updated;
+                }
+                cleanup_staged_upload(&state, extra_720p).await;
+            }
             if let Some(yt_id) = body
                 .youtube_mirror_video_id
                 .as_deref()
@@ -2224,6 +2321,7 @@ async fn api_publish(
                 Json(serde_json::json!({
                     "slug": env.payload.slug,
                     "blob": env.payload.renditions[0].blob.to_hex(),
+                    "rendition_count": env.payload.renditions.len(),
                     "has_thumbnail": env.payload.thumbnail_blob.is_some(),
                     "encoder_used": encoder_used,
                     "youtube_mirror_video_id": env.payload.youtube_mirror_video_id,
@@ -2231,7 +2329,12 @@ async fn api_publish(
             )
                 .into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => {
+            if let Some(ref extra_720p) = extra_720p_temp {
+                cleanup_staged_upload(&state, extra_720p).await;
+            }
+            (StatusCode::BAD_REQUEST, e.to_string()).into_response()
+        }
     }
 }
 
@@ -3034,6 +3137,25 @@ async fn api_analytics(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         }));
     }
 
+    let ep_addr = state.daemon.node().endpoint_addr();
+    let local_addrs: Vec<String> = ep_addr.ip_addrs().map(|a| a.to_string()).collect();
+    let relay_urls: Vec<String> = ep_addr.relay_urls().map(|u| u.to_string()).collect();
+    let (vault_budget_bytes, auto_pin_enabled) = state.daemon.node().vault_settings();
+    let mut lan_mdns = 0usize;
+    let mut gossip = 0usize;
+    let mut dht = 0usize;
+    let mut bootstrap = 0usize;
+    let mut other_src = 0usize;
+    for p in &peers {
+        match p.source.as_str() {
+            "lan-mdns" => lan_mdns += 1,
+            "gossip" => gossip += 1,
+            "dht" => dht += 1,
+            "bootstrap" => bootstrap += 1,
+            _ => other_src += 1,
+        }
+    }
+
     Json(serde_json::json!({
         "summary": summary,
         "online_peer_count": online_peer_count,
@@ -3041,6 +3163,21 @@ async fn api_analytics(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         "session_blobs_fetched": session_blobs_fetched,
         "session_bytes_fetched": session_bytes_fetched,
         "per_video": per_video,
+        "swarm_health": {
+            "endpoint_id": ep_addr.id.to_string(),
+            "local_addrs": local_addrs,
+            "relay_urls": relay_urls,
+            "public_discovery": state.daemon.node().is_public_discovery_enabled(),
+            "vault_budget_bytes": vault_budget_bytes,
+            "auto_pin_enabled": auto_pin_enabled,
+            "peers_by_source": {
+                "lan_mdns": lan_mdns,
+                "gossip": gossip,
+                "dht": dht,
+                "bootstrap": bootstrap,
+                "other": other_src,
+            },
+        },
     }))
     .into_response()
 }
@@ -4701,6 +4838,323 @@ async fn api_export_nip71(
         "nip71_event": event,
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct PublishPostBody {
+    title: String,
+    body_md: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    thumbnail_path: Option<String>,
+}
+
+/// Publish a text/Markdown Community Post or Devlog (`MediaKind::Article`) directly without
+/// needing a video file, indexing its full Markdown text into local `tantivy` search.
+async fn api_publish_post(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<PublishPostBody>,
+) -> impl IntoResponse {
+    let title = body.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS {
+        return (StatusCode::BAD_REQUEST, "post title must be 1..200 characters").into_response();
+    }
+    let body_md = body.body_md.trim().to_string();
+    if body_md.is_empty() || body_md.len() > 256 * 1024 {
+        return (StatusCode::BAD_REQUEST, "post body must be 1..262144 bytes").into_response();
+    }
+    let clean_tags = sanitize_tags(body.tags);
+    let thumb_buf = body
+        .thumbnail_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+
+    let res = state
+        .daemon
+        .node()
+        .publish_article_post(title, body_md.clone(), clean_tags, thumb_buf.as_deref())
+        .await;
+
+    if let Some(ref tp) = thumb_buf {
+        cleanup_staged_upload(&state, tp).await;
+    }
+
+    match res {
+        Ok(env) => {
+            let _ = state
+                .search
+                .index_creation(env.author, &env.payload, Some(&body_md))
+                .await;
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "slug": env.payload.slug,
+                    "kind": "article",
+                    "blob": env.payload.renditions[0].blob.to_hex(),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Serve a verified Markdown Community Post / Devlog body (`<= 2 MiB`) over local/P2P `iroh-blobs`.
+async fn api_article_body(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, blob_hex)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(&creator_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(&blob_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match state
+        .daemon
+        .node()
+        .read_blob_bytes(creator, blob, 2 * 1024 * 1024)
+        .await
+    {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            Json(serde_json::json!({
+                "blob": blob.to_hex(),
+                "body_md": text,
+                "byte_len": bytes.len(),
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+    }
+}
+
+/// Verified download endpoint for `MediaKind::AssetBundle` drops (public or decrypted members-only)
+/// returning `Content-Disposition: attachment` + cryptographic `X-LocalPeer-BLAKE3` verification header.
+async fn api_download_asset(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, blob_hex, filename)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(&creator_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(&blob_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let safe_name = sanitize_filename(&filename);
+
+    // Check if this blob belongs to a members-only asset drop so supporters get decrypted downloads!
+    let known = collect_all_known_creations(&state).await;
+    let member_tier = known
+        .values()
+        .find(|c| c.creator == creator_hex && c.blob == blob_hex)
+        .and_then(|c| c.member_tier_key_id.clone());
+
+    let bytes = if let Some(tier) = member_tier {
+        match state
+            .daemon
+            .node()
+            .read_decrypted_member_blob(creator, blob, &tier)
+            .await
+        {
+            Ok(b) => b,
+            Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+        }
+    } else {
+        match state
+            .daemon
+            .node()
+            .read_blob_bytes(creator, blob, 256 * 1024 * 1024)
+            .await
+        {
+            Ok(b) => b,
+            Err(e) => return (StatusCode::NOT_FOUND, e.to_string()).into_response(),
+        }
+    };
+
+    let mut resp = Response::new(Body::from(bytes));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    if let Ok(disp) = HeaderValue::from_str(&format!("attachment; filename=\"{safe_name}\"")) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, disp);
+    }
+    if let Ok(hval) = HeaderValue::from_str(&blob.to_hex()) {
+        resp.headers_mut().insert("x-localpeer-blake3", hval);
+    }
+    resp
+}
+
+#[derive(Deserialize)]
+struct AddRenditionBody {
+    slug: String,
+    label: String,
+    file_path: String,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+}
+
+/// Attach an additional quality rendition (e.g. `"720p"`, `"1080p"`) to an owned video so viewers
+/// get a seamless quality selector dropdown inside the Watch Page player.
+async fn api_add_rendition(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<AddRenditionBody>,
+) -> impl IntoResponse {
+    let label = body.label.trim().chars().take(32).collect::<String>();
+    if label.is_empty() {
+        return (StatusCode::BAD_REQUEST, "rendition label is required").into_response();
+    }
+    let path = PathBuf::from(body.file_path.trim());
+    let res = state
+        .daemon
+        .node()
+        .add_creation_rendition(body.slug.trim(), label, &path, body.width, body.height)
+        .await;
+    cleanup_staged_upload(&state, &path).await;
+    match res {
+        Ok(env) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "slug": env.payload.slug,
+                "rendition_count": env.payload.renditions.len(),
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// List peer-to-peer human-to-human `DisputeNotice` messages in this channel's Studio Inbox.
+async fn api_list_disputes(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    match state.daemon.node().list_dispute_notices() {
+        Ok(list) => {
+            let items: Vec<_> = list
+                .into_iter()
+                .map(|d| {
+                    serde_json::json!({
+                        "dispute_id": d.dispute_id.to_hex(),
+                        "resolved": d.resolved,
+                        "sender": d.envelope.author.to_hex(),
+                        "created_at": d.envelope.created_at,
+                        "target_blob": d.envelope.payload.target_blob.to_hex(),
+                        "target_slug": d.envelope.payload.target_slug,
+                        "claimant_name": d.envelope.payload.claimant_name,
+                        "claimant_contact": d.envelope.payload.claimant_contact,
+                        "claim_summary": d.envelope.payload.claim_summary,
+                        "evidence_url": d.envelope.payload.evidence_url,
+                    })
+                })
+                .collect();
+            Json(serde_json::json!({ "disputes": items })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SubmitDisputeBody {
+    target_creator: String,
+    target_blob: String,
+    target_slug: String,
+    claimant_name: String,
+    claimant_contact: String,
+    claim_summary: String,
+    #[serde(default)]
+    evidence_url: Option<String>,
+}
+
+/// Submit a signed human-to-human `DisputeNotice` (never bans any account or auto-deletes blobs).
+async fn api_submit_dispute(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SubmitDisputeBody>,
+) -> impl IntoResponse {
+    let Ok(target_creator) = ChannelId::from_hex(body.target_creator.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid target_creator hex").into_response();
+    };
+    let Ok(target_blob) = BlobHash::from_hex(body.target_blob.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid target_blob hex").into_response();
+    };
+    let claimant_name = body.claimant_name.trim().chars().take(120).collect::<String>();
+    let claimant_contact = body
+        .claimant_contact
+        .trim()
+        .chars()
+        .take(160)
+        .collect::<String>();
+    let claim_summary = body
+        .claim_summary
+        .trim()
+        .chars()
+        .take(2000)
+        .collect::<String>();
+    if claimant_name.is_empty() || claimant_contact.is_empty() || claim_summary.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "claimant_name, claimant_contact, and claim_summary are required",
+        )
+            .into_response();
+    }
+    let evidence_url = body
+        .evidence_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref url) = evidence_url
+        && !is_safe_external_url(url)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "evidence_url must start with https:// or http://",
+        )
+            .into_response();
+    }
+
+    match state.daemon.node().submit_dispute_notice(
+        target_creator,
+        target_blob,
+        body.target_slug.trim().to_string(),
+        claimant_name,
+        claimant_contact,
+        claim_summary,
+        evidence_url,
+    ) {
+        Ok((id, _)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "dispute_id": id.to_hex() })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ResolveDisputeBody {
+    dispute_id: String,
+    resolved: bool,
+}
+
+async fn api_resolve_dispute(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<ResolveDisputeBody>,
+) -> impl IntoResponse {
+    let Ok(id) = BlobHash::from_hex(body.dispute_id.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid dispute_id hex").into_response();
+    };
+    match state.daemon.node().resolve_dispute_notice(&id, body.resolved) {
+        Ok(updated) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "updated": updated, "resolved": body.resolved })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 fn unix_now() -> u64 {

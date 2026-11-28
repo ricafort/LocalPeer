@@ -30,7 +30,7 @@ async fn mcp_initialize_list_and_call_status_and_sponsor_tools() {
     let list = handle_jsonrpc_line(&daemon, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
         .await
         .expect("list response");
-    assert!(list["result"]["tools"].as_array().unwrap().len() >= 5);
+    assert!(list["result"]["tools"].as_array().unwrap().len() >= 9);
 
     let st = handle_jsonrpc_line(
         &daemon,
@@ -48,6 +48,38 @@ async fn mcp_initialize_list_and_call_status_and_sponsor_tools() {
     .await
     .expect("sponsor tool response");
     assert!(sp["result"]["content"][0]["text"].as_str().unwrap().contains("mcp-campaign"));
+
+    let post = handle_jsonrpc_line(
+        &daemon,
+        r##"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"localpeer_publish_post","arguments":{"title":"v0.4 Devlog","body_md":"# Hello P2P\nZero servers!","tags":["devlog"]}}}"##,
+    )
+    .await
+    .expect("publish post response");
+    assert!(post["result"]["content"][0]["text"].as_str().unwrap().contains("article"));
+
+    let analytics = handle_jsonrpc_line(
+        &daemon,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"localpeer_analytics","arguments":{}}}"#,
+    )
+    .await
+    .expect("analytics response");
+    assert!(analytics["result"]["content"][0]["text"].as_str().unwrap().contains("total_creations"));
+
+    let vault = handle_jsonrpc_line(
+        &daemon,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"localpeer_vault_stats","arguments":{}}}"#,
+    )
+    .await
+    .expect("vault response");
+    assert!(vault["result"]["content"][0]["text"].as_str().unwrap().contains("auto_pin_budget_bytes"));
+
+    let live = handle_jsonrpc_line(
+        &daemon,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"localpeer_live_status","arguments":{}}}"#,
+    )
+    .await
+    .expect("live status response");
+    assert!(live["result"]["content"][0]["text"].as_str().unwrap().contains("tracked_streams_count"));
 
     daemon.shutdown().await.unwrap();
 }

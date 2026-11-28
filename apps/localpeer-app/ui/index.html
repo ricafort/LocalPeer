@@ -388,6 +388,8 @@
     <div id="nav-viewer-mode">
       <button class="nav-btn active" data-tab="discover" data-kind="all">Home</button>
       <button class="nav-btn" data-tab="discover" data-kind="short">Shorts</button>
+      <button class="nav-btn" data-tab="discover" data-kind="article">Posts &amp; Devlogs</button>
+      <button class="nav-btn" data-tab="discover" data-kind="bundle">Asset Drops</button>
       <button class="nav-btn" data-tab="subscriptions">Subscriptions</button>
       <div class="nav-divider"></div>
       <div class="nav-group">You</div>
@@ -567,10 +569,22 @@
       <section id="tab-viewer" class="panel">
         <div id="watch-layout" class="watch-layout">
           <div class="watch-primary">
+            <div id="article-reader-box" class="card" style="display:none;padding:24px;line-height:1.7;white-space:pre-wrap;font-size:15px"></div>
+            <div id="bundle-drop-box" class="card" style="display:none;padding:24px;border-color:rgba(34,211,238,0.45)">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+                <div>
+                  <span class="badge live" style="margin-left:0">Verified P2P Asset Drop · 0% Cut</span>
+                  <h3 id="bundle-drop-title" style="margin-top:8px">Asset Download</h3>
+                  <div class="muted mono" id="bundle-drop-hash" style="margin-top:6px;word-break:break-all"></div>
+                </div>
+                <a id="bundle-download-btn" class="btn" href="#" download>Download Verified File</a>
+              </div>
+            </div>
             <video id="player" controls playsinline crossorigin="anonymous"></video>
-            <div class="player-controls-bar">
+            <div class="player-controls-bar" id="player-controls-bar">
               <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · T (Theater) · M · F</div>
               <div class="row" style="margin-top:0;gap:6px">
+                <select id="sel-quality" style="display:none;width:auto;padding:4px 8px;font-size:12px" title="Switch video quality"></select>
                 <select id="sel-speed" style="width:auto;padding:4px 8px;font-size:12px">
                   <option value="0.5">0.5×</option>
                   <option value="0.75">0.75×</option>
@@ -637,6 +651,22 @@
               <div id="watch-provenance-row" style="margin-bottom:8px"></div>
               <div id="watch-desc-text"></div>
               <div id="watch-tags-row" style="margin-top:8px"></div>
+              <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;justify-content:flex-end">
+                <button class="btn secondary sm" id="btn-toggle-dispute">Submit Copyright / Provenance Notice</button>
+              </div>
+              <div id="dispute-form-box" style="display:none;margin-top:10px;padding:12px;border-radius:10px;background:var(--surface);border:1px solid var(--border)">
+                <strong style="font-size:13px">Human-to-Human Copyright Dispute (Zero Automated Strikes)</strong>
+                <div class="row" style="margin-top:8px">
+                  <input id="disp-name" placeholder="Your name or studio" style="flex:1" />
+                  <input id="disp-contact" placeholder="Direct email or handle" style="flex:1" />
+                </div>
+                <div class="field" style="margin-top:8px"><textarea id="disp-summary" rows="2" placeholder="Explain the copyright or provenance claim..."></textarea></div>
+                <div class="row">
+                  <input id="disp-evidence" placeholder="Optional https:// link to original work" style="flex:1" />
+                  <button class="btn sm" id="btn-submit-dispute">Sign &amp; Send Notice</button>
+                </div>
+                <div class="muted" id="disp-submit-status" style="margin-top:6px"></div>
+              </div>
             </div>
 
             <div class="card" style="margin-top:16px">
@@ -763,6 +793,23 @@
           </div>
         </div>
 
+        <!-- Quick Community Post / Markdown Devlog Composer (Zero Video Needed) -->
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <h3>Publish Community Post / Markdown Devlog</h3>
+          <p class="muted" style="margin-top:4px">Share updates, changelogs, or tutorials directly with your subscribers—stored as signed BLAKE3 Markdown blobs and indexed in local search.</p>
+          <div class="row" style="margin-top:10px">
+            <input id="post-title" placeholder="Post headline (e.g. v0.4 Release Notes &amp; Roadmap)" style="flex:2;min-width:220px" />
+            <input id="post-tags" placeholder="Tags (e.g. devlog, update)" style="flex:1;min-width:140px" />
+          </div>
+          <div class="field" style="margin-top:8px">
+            <textarea id="post-body" rows="4" placeholder="Write your community post or devlog in Markdown..."></textarea>
+          </div>
+          <div class="row">
+            <button class="btn sm" id="btn-publish-post">Publish Community Post</button>
+            <span class="muted" id="post-status"></span>
+          </div>
+        </div>
+
         <div class="card" id="edit-creation-card" style="display:none;border-color:rgba(34,211,238,0.45)">
           <h3>Edit Video Details</h3>
           <input type="hidden" id="edit-slug" />
@@ -796,6 +843,13 @@
           <div class="card"><div class="muted">Peers Online / Seen</div><div class="stat-num" id="an-peers">0 / 0</div></div>
           <div class="card"><div class="muted">Session P2P Fetched</div><div class="stat-num" id="an-fetched">0 MB</div></div>
         </div>
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <h3>Live Swarm Health &amp; Peer Diagnostics</h3>
+            <span class="pill" id="an-discovery-pill">Public Discovery</span>
+          </div>
+          <div id="swarm-health-box" class="muted" style="margin-top:10px;line-height:1.7">Loading swarm diagnostics...</div>
+        </div>
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center">
             <h3>Per-Video Verifiable Engagement</h3>
@@ -819,6 +873,17 @@
             <button class="btn secondary sm" id="btn-refresh-inbox">Refresh Inbox</button>
           </div>
           <div id="inbox-list" style="margin-top:14px"></div>
+        </div>
+
+        <div class="card" style="border-color:rgba(245,158,11,0.4)">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <h3>Copyright &amp; Provenance Disputes (Human-to-Human · Zero Automated Strikes)</h3>
+              <p class="muted" style="margin-top:4px">Cryptographically signed <code>DisputeNotice</code> messages delivered directly for human resolution—no central takedown bot can ever terminate your channel.</p>
+            </div>
+            <button class="btn secondary sm" id="btn-refresh-disputes">Refresh</button>
+          </div>
+          <div id="disputes-list" style="margin-top:12px"></div>
         </div>
       </section>
 
@@ -1144,7 +1209,7 @@
           <strong style="font-size:16px">Drag and drop video or audio files to publish</strong>
           <p class="muted" style="margin:6px 0 16px">MP4, WebM, MOV, MKV, FLAC, MP3 · Seeded directly from your vault (0% hosting fee)</p>
           <button class="btn" type="button" id="btn-pick-file">Select File</button>
-          <input type="file" id="file-picker" accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.flac,.mp3" style="display:none" />
+          <input type="file" id="file-picker" accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.flac,.mp3,.zip,.blend,.glb,.7z,.tar,.gz,.pdf" style="display:none" />
           <div style="margin-top:18px" onclick="event.stopPropagation()">
             <details class="advanced" style="margin-top:0;text-align:left">
               <summary>Power user: publish directly from an existing local file path</summary>
@@ -1175,6 +1240,7 @@
                     <option value="video" selected>Standard Video (16:9)</option>
                     <option value="short">Short / Vertical Clip</option>
                     <option value="audio">Audio / Podcast</option>
+                    <option value="bundle">Asset Drop (.zip / .blend / game build / model)</option>
                   </select>
                 </div>
                 <div class="field">
@@ -1183,6 +1249,7 @@
                     <option value="original" selected>Original Quality (Instant · Zero Re-encode)</option>
                     <option value="faststart">Faststart Remux (-c copy +faststart · Instant Seeking)</option>
                     <option value="gpu_av1">Hardware GPU AV1 1080p (av1_nvenc · ~60% Smaller)</option>
+                    <option value="multi_rendition">Multi-Quality (Original + 720p Switcher)</option>
                   </select>
                 </div>
                 <div class="field">
@@ -1322,7 +1389,7 @@
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
       if (tab === "dashboard") loadDashboard();
       if (tab === "analytics") loadAnalytics();
-      if (tab === "community") loadInbox();
+      if (tab === "community") { loadInbox(); loadDisputes(); }
       if (tab === "live-studio") refreshLiveStreams();
       if (tab === "playlists") loadPlaylists();
       if (tab === "earn") loadMemberships();
@@ -1481,6 +1548,15 @@
         ? `<img src="${item.thumbnail_url}" alt="${escapeHtml(item.title)}" loading="lazy" />`
         : `<div class="thumb-fallback"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${escapeHtml(item.creator_handle)}</span></div>`;
 
+      const kindBadge = item.kind === "article"
+        ? `<span class="badge pin" style="margin-left:0;margin-right:5px">Post</span>`
+        : item.kind === "bundle"
+          ? `<span class="badge pin" style="margin-left:0;margin-right:5px">Drop</span>`
+          : "";
+      const memberBadge = item.member_tier_key_id
+        ? `<span class="badge live" style="margin-left:0;margin-right:5px">★ Members</span>`
+        : "";
+
       card.innerHTML = `
         <div class="thumb-wrap">
           ${thumbHtml}
@@ -1491,7 +1567,7 @@
         <div class="card-body">
           <div class="avatar" data-ch="1">${avatarInnerHtml(item.creator_avatar_url, item.creator_handle)}</div>
           <div class="card-meta">
-            <div class="card-title">${item.member_tier_key_id ? `<span class="badge live" style="margin-left:0;margin-right:5px">★ Members</span>` : ""}${escapeHtml(item.title)}</div>
+            <div class="card-title">${memberBadge}${kindBadge}${escapeHtml(item.title)}</div>
             <div class="card-sub"><span class="link-handle" data-ch="1">${escapeHtml(item.creator_handle)}</span></div>
             <div class="card-sub">${fmtAgo(item.published_at)} · ${fmtBytes(item.byte_len)}${resumeSec > 5 ? ` · Resume ${fmtDuration(resumeSec * 1000)}` : ""}</div>
           </div>
@@ -2086,6 +2162,15 @@
       document.getElementById("an-peers").textContent = `${data.online_peer_count || 0} / ${data.total_peers_seen || 0}`;
       document.getElementById("an-fetched").textContent = fmtBytes(data.session_bytes_fetched || 0);
 
+      const sh = data.swarm_health || {};
+      const bySrc = sh.peers_by_source || {};
+      document.getElementById("an-discovery-pill").textContent = sh.public_discovery ? "Public Discovery: ON" : "Public Discovery: Unlisted";
+      document.getElementById("swarm-health-box").innerHTML = `
+        <div><strong>QUIC EndpointId:</strong> <span class="mono">${escapeHtml(sh.endpoint_id || "—")}</span></div>
+        <div><strong>Peers by Transport:</strong> LAN mDNS: <strong>${bySrc.lan_mdns || 0}</strong> · Gossip Mesh: <strong>${bySrc.gossip || 0}</strong> · Mainline DHT: <strong>${bySrc.dht || 0}</strong> · Bootstrap: <strong>${bySrc.bootstrap || 0}</strong></div>
+        <div><strong>Auto-Pin Budget:</strong> ${fmtBytes(sh.vault_budget_bytes || 0)} (${sh.auto_pin_enabled ? "Co-Seeding Active" : "Paused"}) · <strong>Relays:</strong> ${escapeHtml((sh.relay_urls || []).join(", ") || "Direct QUIC / Offline")}</div>
+      `;
+
       const tbody = document.getElementById("analytics-rows");
       tbody.innerHTML = "";
       if (!data.per_video?.length) {
@@ -2146,7 +2231,47 @@
         list.appendChild(row);
       }
     }
-    document.getElementById("btn-refresh-inbox").addEventListener("click", loadInbox);
+    document.getElementById("btn-refresh-inbox").addEventListener("click", () => { loadInbox(); loadDisputes(); });
+
+    async function loadDisputes() {
+      const box = document.getElementById("disputes-list");
+      const res = await fetch("/api/disputes");
+      if (!res.ok) return;
+      const data = await res.json();
+      box.innerHTML = "";
+      if (!data.disputes?.length) {
+        box.innerHTML = `<div class="muted">No copyright or provenance disputes received.</div>`;
+        return;
+      }
+      for (const d of data.disputes) {
+        const row = document.createElement("div");
+        row.className = "comment-row";
+        row.innerHTML = `
+          <div style="flex:1;min-width:0">
+            <div>
+              <strong>${escapeHtml(d.claimant_name)}</strong>
+              <span class="muted">(${escapeHtml(d.claimant_contact)}) · on <em>${escapeHtml(d.target_slug)}</em> · ${fmtAgo(d.created_at)}</span>
+              ${d.resolved ? '<span class="badge live">Resolved</span>' : '<span class="badge hide">Open</span>'}
+            </div>
+            <div style="margin-top:4px">${escapeHtml(d.claim_summary)}</div>
+            ${d.evidence_url ? `<div style="margin-top:4px"><a href="${safeHref(d.evidence_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);font-size:12px">View Claimant Evidence →</a></div>` : ""}
+            <div class="row" style="margin-top:8px">
+              <button class="btn secondary sm" data-res="1">${d.resolved ? "Reopen" : "Mark Resolved"}</button>
+            </div>
+          </div>
+        `;
+        row.querySelector('[data-res="1"]').addEventListener("click", async () => {
+          await fetch("/api/disputes/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dispute_id: d.dispute_id, resolved: !d.resolved }),
+          });
+          loadDisputes();
+        });
+        box.appendChild(row);
+      }
+    }
+    document.getElementById("btn-refresh-disputes").addEventListener("click", loadDisputes);
 
     async function refresh() {
       const res = await fetch("/api/status");
@@ -2358,8 +2483,72 @@
       document.getElementById("watch-tags-row").innerHTML = (c.tags || []).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("");
 
       const pStatus = document.getElementById("player-status");
+      const articleBox = document.getElementById("article-reader-box");
+      const bundleBox = document.getElementById("bundle-drop-box");
+      const controlsBar = document.getElementById("player-controls-bar");
+      const qualitySel = document.getElementById("sel-quality");
+      document.getElementById("dispute-form-box").style.display = "none";
+      document.getElementById("disp-submit-status").textContent = "";
+      articleBox.style.display = "none";
+      bundleBox.style.display = "none";
+      video.style.display = "block";
+      controlsBar.style.display = "flex";
+      qualitySel.style.display = "none";
+      qualitySel.innerHTML = "";
+
       switchTab("viewer");
       renderUpNext();
+
+      // Mode A: Native Markdown Community Post / Devlog reader (zero <video> required).
+      if (c.kind === "article") {
+        video.pause();
+        video.removeAttribute("src");
+        video.style.display = "none";
+        controlsBar.style.display = "none";
+        articleBox.style.display = "block";
+        articleBox.textContent = "Loading verified Markdown post from P2P vault...";
+        const aRes = await fetch(`/api/article/${encodeURIComponent(c.creator)}/${encodeURIComponent(c.blob)}`);
+        if (aRes.ok) {
+          const aData = await aRes.json();
+          articleBox.textContent = aData.body_md || c.description_md || "";
+        } else {
+          articleBox.textContent = c.description_md || "Could not load article body.";
+        }
+        await loadSocial();
+        return;
+      }
+
+      // Mode B: Signed Downloadable Asset Drop (.zip / .blend / game build / model).
+      if (c.kind === "bundle") {
+        video.pause();
+        video.removeAttribute("src");
+        video.style.display = "none";
+        controlsBar.style.display = "none";
+        bundleBox.style.display = "block";
+        document.getElementById("bundle-drop-title").textContent = `${c.title} (${fmtBytes(c.byte_len)})`;
+        document.getElementById("bundle-drop-hash").textContent = `BLAKE3: ${c.blob}`;
+        const dlBtn = document.getElementById("bundle-download-btn");
+        if (c.member_tier_key_id && !c.has_member_access) {
+          dlBtn.style.display = "none";
+          document.getElementById("member-lock-box").style.display = "block";
+        } else {
+          dlBtn.style.display = "inline-flex";
+          dlBtn.href = `/api/download/${encodeURIComponent(c.creator)}/${encodeURIComponent(c.blob)}/${encodeURIComponent(c.slug + ".bin")}`;
+        }
+        await loadSocial();
+        return;
+      }
+
+      // Mode C: Standard Video / Short / Audio player with Multi-Rendition Quality Switcher.
+      if (c.renditions && c.renditions.length > 1) {
+        qualitySel.style.display = "inline-block";
+        for (const r of c.renditions) {
+          const opt = document.createElement("option");
+          opt.value = r.blob;
+          opt.textContent = `${r.label} (${fmtBytes(r.byte_len)})`;
+          qualitySel.appendChild(opt);
+        }
+      }
       pStatus.textContent = "Streaming verified P2P chunks...";
 
       // Clear any previous subtitle <track> elements.
@@ -3480,6 +3669,89 @@
         out.textContent = `Synced ${info.records_pushed} signed record(s) to seedbox ${info.seedbox_channel_id.slice(0, 14)}…!`;
       } else {
         out.textContent = "Seedbox sync error: " + (await res.text());
+      }
+    });
+
+    // Quality Switcher (preserves exact playback timestamp when switching renditions).
+    document.getElementById("sel-quality").addEventListener("change", async (e) => {
+      if (!currentCreation) return;
+      const chosenBlob = e.target.value;
+      const rend = (currentCreation.renditions || []).find((r) => r.blob === chosenBlob);
+      if (!rend) return;
+      const savedTime = video.currentTime || 0;
+      const wasPlaying = !video.paused;
+      const res = await fetch("/api/watch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          creator: currentCreation.creator,
+          blob: rend.blob,
+          byte_len: rend.byte_len || 0,
+          member_tier_key_id: currentCreation.member_tier_key_id || null,
+        }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        video.src = info.stream_url;
+        video.onloadedmetadata = () => {
+          video.currentTime = savedTime;
+          if (wasPlaying) video.play().catch(() => {});
+          video.onloadedmetadata = null;
+        };
+        document.getElementById("player-status").textContent = `Switched quality to ${rend.label}`;
+      }
+    });
+
+    // Studio Community Post / Markdown Devlog composer.
+    document.getElementById("btn-publish-post").addEventListener("click", async () => {
+      const title = document.getElementById("post-title").value.trim();
+      const body_md = document.getElementById("post-body").value.trim();
+      const tags = document.getElementById("post-tags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      const out = document.getElementById("post-status");
+      if (!title || !body_md) { out.textContent = "Enter both a post title and Markdown body."; return; }
+      out.textContent = "Signing & broadcasting Markdown post...";
+      const res = await fetch("/api/posts/publish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, body_md, tags }),
+      });
+      if (res.ok) {
+        document.getElementById("post-title").value = "";
+        document.getElementById("post-body").value = "";
+        document.getElementById("post-tags").value = "";
+        out.textContent = "Community post published & indexed!";
+        await refresh();
+      } else {
+        out.textContent = "Post error: " + (await res.text());
+      }
+    });
+
+    // Watch Page Human-to-Human Copyright Dispute submission.
+    document.getElementById("btn-toggle-dispute").addEventListener("click", () => {
+      const box = document.getElementById("dispute-form-box");
+      box.style.display = box.style.display === "none" ? "block" : "none";
+    });
+    document.getElementById("btn-submit-dispute").addEventListener("click", async () => {
+      if (!currentCreation) return;
+      const out = document.getElementById("disp-submit-status");
+      const res = await fetch("/api/disputes/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_creator: currentCreation.creator,
+          target_blob: currentCreation.blob,
+          target_slug: currentCreation.slug,
+          claimant_name: document.getElementById("disp-name").value.trim(),
+          claimant_contact: document.getElementById("disp-contact").value.trim(),
+          claim_summary: document.getElementById("disp-summary").value.trim(),
+          evidence_url: document.getElementById("disp-evidence").value.trim() || null,
+        }),
+      });
+      if (res.ok) {
+        out.textContent = "Signed DisputeNotice recorded (human-to-human, zero automated bans).";
+        document.getElementById("disp-summary").value = "";
+      } else {
+        out.textContent = "Error: " + (await res.text());
       }
     });
 
