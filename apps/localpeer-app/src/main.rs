@@ -59,6 +59,10 @@ struct AppArgs {
     #[arg(long, default_value_t = false)]
     background: bool,
 
+    /// Keep the Windows console window visible even when launched by double-clicking.
+    #[arg(long, default_value_t = false)]
+    console: bool,
+
     /// Skip automatic per-user `localpeer://` OS URI protocol registration.
     #[arg(long, default_value_t = false)]
     no_register_protocol: bool,
@@ -239,9 +243,49 @@ fn pick_loopback_port(explicit: Option<u16>) -> u16 {
     0
 }
 
+/// On Windows, hide the freshly spawned black console window when the user double-clicked
+/// `LocalPeer.exe` from Explorer (`GetConsoleProcessList == 1`), while preserving stdout
+/// whenever launched from an existing PowerShell / cmd terminal (`count >= 2`).
+#[cfg(target_os = "windows")]
+fn maybe_hide_doubleclick_console(keep_console: bool) {
+    if keep_console {
+        return;
+    }
+    use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    // SAFETY: Standard Win32 console inspection & hide call when Explorer owns our sole console.
+    unsafe {
+        let mut pids = [0u32; 4];
+        let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+        if count == 1 {
+            let hwnd = GetConsoleWindow();
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn maybe_hide_doubleclick_console(_keep_console: bool) {}
+
+/// Append a concise startup line to `<data_dir>/localpeer.log` so hidden-console runs stay diagnosable.
+fn append_startup_log(data_dir: &std::path::Path, msg: &str) {
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(data_dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir.join("localpeer.log"))
+    {
+        let _ = writeln!(f, "{msg}");
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args = AppArgs::parse();
+    maybe_hide_doubleclick_console(args.console);
 
     if !args.no_register_protocol {
         register_localpeer_uri_handler();
@@ -312,6 +356,10 @@ async fn main() {
 
             println!("LocalPeer Viewer & Studio running at {base_url}");
             println!("  Data Dir:  {}", data_dir.display());
+            append_startup_log(
+                &data_dir,
+                &format!("Started LocalPeer at {base_url} (handle: {handle_display})"),
+            );
             if let Some(st) = status {
                 println!("  Handle:    {}", st.handle);
                 println!("  ChannelId: {}", st.channel_id.to_hex());

@@ -431,6 +431,15 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
+dependencies = [
+ "generic-array",
+]
+
+[[package]]
+name = "block-buffer"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
@@ -886,7 +895,7 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "curve25519-dalek-derive",
- "digest",
+ "digest 0.11.3",
  "fiat-crypto",
  "rand_core 0.10.1",
  "rustc_version",
@@ -1048,11 +1057,21 @@ checksum = "ab03c107fafeb3ee9f5925686dbb7a73bc76e3932abb0d2b365cb64b169cf04c"
 
 [[package]]
 name = "digest"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+dependencies = [
+ "block-buffer 0.10.4",
+ "crypto-common 0.1.7",
+]
+
+[[package]]
+name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer",
+ "block-buffer 0.12.1",
  "crypto-common 0.2.2",
 ]
 
@@ -1144,7 +1163,7 @@ dependencies = [
  "ed25519",
  "rand_core 0.10.1",
  "serde",
- "sha2",
+ "sha2 0.11.2",
  "signature",
  "subtle",
  "zeroize",
@@ -2535,7 +2554,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "localpeer-ai"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "localpeer-proto",
  "serde",
@@ -2547,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-app"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "clap",
@@ -2571,13 +2590,14 @@ dependencies = [
 
 [[package]]
 name = "localpeer-bridge"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "localpeer-proto",
  "mock-youtube",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -2587,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-media"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "localpeer-proto",
  "serde",
@@ -2598,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-node"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "blake3",
@@ -2630,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-proto"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -2641,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "localpeerd"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "irpc",
@@ -2828,7 +2848,7 @@ dependencies = [
 
 [[package]]
 name = "mock-youtube"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "bytes",
@@ -4401,13 +4421,24 @@ checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
 
 [[package]]
 name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "sha2"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
- "digest",
+ "digest 0.11.3",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -22,10 +22,10 @@ use iroh_mainline_address_lookup::DhtAddressLookup;
 use iroh_mdns_address_lookup::{DiscoveryEvent as MdnsDiscoveryEvent, MdnsAddressLookup};
 use localpeer_proto::{
     BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment, CommentEntry,
-    CreationManifest, LicenseKind, LiveSegmentAnnouncement, MediaKind, MediaRendition,
-    MembershipPass, PaymentMethod, ReactionEntry, SignedBoost, SignedEnvelope, SigningIdentity,
-    SponsorSlotManifest, ThreadModerationList, canonical_cbor_bytes, compute_pow, format_handle,
-    normalize_slug,
+    CreationManifest, CreationRef, LicenseKind, LiveSegmentAnnouncement, MediaKind,
+    MediaRendition, MembershipPass, PaymentMethod, PerceptualHash, ReactionEntry, SignedBoost,
+    SignedEnvelope, SigningIdentity, SponsorSlotManifest, ThreadModerationList,
+    canonical_cbor_bytes, compute_pow, format_handle, normalize_slug,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
@@ -89,6 +89,8 @@ pub struct LocalPeerNode {
     dht_dir: Option<Arc<DhtDirectory>>,
     bytes_fetched: Arc<AtomicU64>,
     blobs_fetched: Arc<AtomicU64>,
+    auto_pin_budget_bytes: Arc<AtomicU64>,
+    auto_pin_enabled: Arc<AtomicBool>,
     bg_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -421,6 +423,20 @@ impl LocalPeerNode {
         let live = ChunkedBlobLive::new(blobs.clone());
         let active_live = Arc::new(RwLock::new(None));
 
+        // Restore persisted user vault settings (auto-pin budget & toggle) if configured earlier.
+        let persisted_budget = store
+            .get_setting("auto_pin_budget_bytes")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(config.auto_pin_budget_bytes);
+        let persisted_enabled = store
+            .get_setting("auto_pin_enabled")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<bool>().ok())
+            .unwrap_or(config.auto_pin_enabled);
+
         Ok(Self {
             identity,
             config,
@@ -438,8 +454,58 @@ impl LocalPeerNode {
             dht_dir,
             bytes_fetched,
             blobs_fetched,
+            auto_pin_budget_bytes: Arc::new(AtomicU64::new(persisted_budget)),
+            auto_pin_enabled: Arc::new(AtomicBool::new(persisted_enabled)),
             bg_tasks,
         })
+    }
+
+    /// Current runtime auto-pin disk budget (bytes) and co-seeding enabled toggle.
+    pub fn vault_settings(&self) -> (u64, bool) {
+        (
+            self.auto_pin_budget_bytes.load(Ordering::Relaxed),
+            self.auto_pin_enabled.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Persist and apply a new auto-pin disk budget and co-seeding toggle, immediately evicting
+    /// oldest cached foreign blobs if the budget was lowered (never touches creator's own uploads).
+    pub async fn update_vault_settings(
+        &self,
+        budget_bytes: u64,
+        enabled: bool,
+    ) -> Result<usize, NodeError> {
+        self.auto_pin_budget_bytes
+            .store(budget_bytes, Ordering::Relaxed);
+        self.auto_pin_enabled.store(enabled, Ordering::Relaxed);
+        self.store
+            .set_setting("auto_pin_budget_bytes", &budget_bytes.to_string())?;
+        self.store
+            .set_setting("auto_pin_enabled", &enabled.to_string())?;
+        let evicted = self.store.enforce_auto_pin_budget(budget_bytes)?;
+        let count = evicted.len();
+        for ev in evicted {
+            let _ = self
+                .blobs
+                .tags()
+                .delete(format!("autopin-{}", ev.to_hex()))
+                .await;
+        }
+        Ok(count)
+    }
+
+    /// Clear all cached auto-pinned blobs from subscribed channels (never deletes own uploads).
+    pub async fn clear_cached_auto_pins(&self) -> Result<usize, NodeError> {
+        let cleared = self.store.clear_auto_pin_ledger()?;
+        let count = cleared.len();
+        for hash in cleared {
+            let _ = self
+                .blobs
+                .tags()
+                .delete(format!("autopin-{}", hash.to_hex()))
+                .await;
+        }
+        Ok(count)
     }
 
     /// Data directory path storing SQLite replica DB, blob vault, and staged uploads.
@@ -1335,7 +1401,7 @@ impl LocalPeerNode {
             &creator,
             actual_size,
             unix_now(),
-            self.config.auto_pin_budget_bytes,
+            self.auto_pin_budget_bytes.load(Ordering::Relaxed),
         )?;
         for ev in evicted {
             let _ = self
@@ -1613,7 +1679,7 @@ impl LocalPeerNode {
         let mut blobs_pinned = 0usize;
         let mut blobs_evicted = 0usize;
 
-        if auto_pin && self.config.auto_pin_enabled && !blobs_to_pin.is_empty() {
+        if auto_pin && self.auto_pin_enabled.load(Ordering::Relaxed) && !blobs_to_pin.is_empty() {
             let blob_conn = self
                 .endpoint
                 .connect(peer_addr, iroh_blobs::ALPN)
@@ -1657,7 +1723,7 @@ impl LocalPeerNode {
                     &channel,
                     actual_size,
                     now,
-                    self.config.auto_pin_budget_bytes,
+                    self.auto_pin_budget_bytes.load(Ordering::Relaxed),
                 )?;
                 for ev in evicted {
                     let ev_tag = format!("autopin-{}", ev.to_hex());
@@ -1833,6 +1899,57 @@ impl LocalPeerNode {
             }
         }
         Ok(env)
+    }
+
+    /// Attach a 16-byte perceptual fingerprint (`pHash`) and optional remix/collab credits
+    /// (`remixed_from`) to an owned creation, re-sign, and re-broadcast over `iroh-gossip`.
+    pub async fn set_creation_provenance_and_remixes(
+        &self,
+        slug: &str,
+        provenance_phash: Option<PerceptualHash>,
+        remixed_from: Vec<CreationRef>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let local_ch = self.identity.channel_id();
+        let existing = self
+            .store
+            .get_creation(&local_ch, slug)?
+            .ok_or_else(|| NodeError::NotFound(format!("creation '{slug}' not found")))?;
+
+        let mut manifest = existing.payload;
+        if provenance_phash.is_some() {
+            manifest.provenance_phash = provenance_phash;
+        }
+        if !remixed_from.is_empty() {
+            manifest.remixed_from = remixed_from;
+        }
+        manifest.updated_at = unix_now().max(manifest.updated_at.saturating_add(1));
+
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
+    /// Push this channel's full signed catalog (profile, creations, sponsors) directly to a
+    /// creator-owned 24/7 `localpeerd` seedbox over `LOCALPEER_SYNC_ALPN` (`iroh 1.5`).
+    pub async fn sync_to_remote_seedbox(
+        &self,
+        seedbox_target: &str,
+    ) -> Result<(ChannelId, usize, usize), NodeError> {
+        let (seedbox_ch, seedbox_addr) = parse_peer_target(seedbox_target)?;
+        self.memory_lookup.add_endpoint_info(seedbox_addr.clone());
+
+        let local_ch = self.identity.channel_id();
+        let (records, _) = self.store.list_sync_records_since(&local_ch, 0, 500)?;
+        if records.is_empty() {
+            return Ok((seedbox_ch, 0, 0));
+        }
+        let (accepted, rejected) = self.push_records_to_peer(seedbox_addr, records).await?;
+        Ok((seedbox_ch, accepted, rejected))
     }
 
     /// Attach or clear an optional mirrored YouTube video ID on an owned creation so the

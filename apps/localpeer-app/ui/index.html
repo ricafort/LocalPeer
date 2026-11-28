@@ -634,6 +634,7 @@
 
             <div class="desc-box" id="watch-desc-box" style="display:none">
               <div class="muted" id="watch-meta-line" style="margin-bottom:6px"></div>
+              <div id="watch-provenance-row" style="margin-bottom:8px"></div>
               <div id="watch-desc-text"></div>
               <div id="watch-tags-row" style="margin-top:8px"></div>
             </div>
@@ -902,7 +903,54 @@
           </div>
           <div class="row" style="margin-top:10px">
             <button class="btn danger sm" id="btn-quit-localpeer">Stop Seeding &amp; Quit LocalPeer</button>
+            <button class="btn secondary sm" id="btn-check-update">Check for Updates</button>
+            <span class="muted" id="update-check-status"></span>
           </div>
+        </div>
+
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <h3>Storage Vault Manager &amp; Co-Seeding Disk Budget</h3>
+          <div class="muted" id="vault-summary-line" style="margin-top:4px">Loading storage breakdown...</div>
+          <div class="row" style="margin-top:10px">
+            <label class="pill" style="cursor:pointer">
+              <input type="checkbox" id="vault-autopin-enabled" checked style="width:auto" />
+              Auto-Pin Subscribed Channels
+            </label>
+            <label style="font-size:13px">Cache Budget: <strong id="vault-budget-label">10 GiB</strong></label>
+            <input type="range" id="vault-budget-slider" min="1" max="500" value="10" style="flex:1;min-width:160px" />
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn sm" id="btn-save-vault">Save Budget</button>
+            <button class="btn secondary sm" id="btn-clear-cache">Clear Cached Fan Blobs (Keeps Your Uploads)</button>
+            <span class="muted" id="vault-action-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Watch on Your Phone or Tablet (Same Wi-Fi · Read-Only PIN Pairing)</h3>
+          <p class="muted" style="margin-top:4px">
+            Temporarily share a read-only mobile viewer on your home Wi-Fi protected by a 6-digit PIN. Studio admin controls and Recovery Keys are never exposed over LAN.
+          </p>
+          <div class="row">
+            <button class="btn secondary sm" id="btn-toggle-lan">Enable Wi-Fi Mobile Viewer</button>
+            <span class="pill mono" id="lan-pin-badge" style="display:none">PIN: 000000</span>
+          </div>
+          <div class="row" id="lan-url-row" style="display:none;margin-top:8px">
+            <input id="lan-url-box" class="mono" readonly style="flex:1" />
+            <button class="btn secondary sm" id="btn-copy-lan-url">Copy Phone URL</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Pair &amp; Sync to Your 24/7 Headless Seedbox (Mini-PC / VPS)</h3>
+          <p class="muted" style="margin-top:4px">
+            Paste your always-on <code>localpeerd</code> seedbox's 64-hex ChannelId or Peer Ticket JSON to push your latest signed catalog directly over <code>iroh 1.5</code>.
+          </p>
+          <div class="row">
+            <input id="seedbox-target-input" class="mono" placeholder="Paste seedbox ChannelId or Peer Ticket JSON" style="flex:1;min-width:240px" />
+            <button class="btn sm" id="btn-pair-seedbox">Push Catalog to Seedbox</button>
+          </div>
+          <div class="muted" id="seedbox-pair-status" style="margin-top:8px"></div>
         </div>
 
         <div class="card">
@@ -1170,6 +1218,10 @@
                 <div class="field">
                   <label>Mirrored YouTube Video URL or ID (optional — enables 1-click Lifeboat Companion match)</label>
                   <input id="pub-yt-id" placeholder="e.g. https://www.youtube.com/watch?v=... or 11-char ID" />
+                </div>
+                <div class="field">
+                  <label>Remix / Collab Credit (optional — format: <code>&lt;64-hex-creator&gt;/&lt;slug&gt;</code>)</label>
+                  <input id="pub-remix-ref" class="mono" placeholder="Optional: credit an upstream creator/video you collaborated with or remixed" />
                 </div>
               </div>
 
@@ -1867,7 +1919,13 @@
 
         fill.style.width = "93%";
         out.textContent = "Hashing BLAKE3, signing & broadcasting to P2P network...";
-        const res = await fetch("/api/publish", {
+      const rawRemix = (document.getElementById("pub-remix-ref")?.value || "").trim();
+      const remixed_from = [];
+      if (rawRemix.includes("/")) {
+        const [rCreator, rSlug] = rawRemix.split("/");
+        if (rCreator && rSlug) remixed_from.push({ creator: rCreator.trim(), slug: rSlug.trim(), relationship: "remix" });
+      }
+      const res = await fetch("/api/publish", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1883,6 +1941,7 @@
             chapters,
             youtube_mirror_video_id: document.getElementById("pub-yt-id").value.trim() || null,
             member_tier_id: document.getElementById("pub-member-tier").value || null,
+            remixed_from,
           }),
         });
         if (!res.ok) throw new Error(await res.text());
@@ -2134,6 +2193,7 @@
             <button class="btn secondary sm" data-act="watch">Watch</button>
             <button class="btn secondary sm" data-act="edit">Edit</button>
             <button class="btn secondary sm" data-act="share">Link</button>
+            <button class="btn secondary sm" data-act="nip71" title="Copy Nostr NIP-71 kind:21 + Blossom SHA-256 JSON">NIP-71</button>
             <button class="btn danger sm" data-act="del">Delete</button>
           </td>
         `;
@@ -2143,6 +2203,15 @@
           navigator.clipboard?.writeText(c.share_url);
           e.target.textContent = "Copied!";
           setTimeout(() => (e.target.textContent = "Link"), 1400);
+        });
+        tr.querySelector('[data-act="nip71"]').addEventListener("click", async (e) => {
+          const r = await fetch(`/api/export/nip71/${encodeURIComponent(c.slug)}`);
+          if (r.ok) {
+            const payload = await r.json();
+            navigator.clipboard?.writeText(JSON.stringify(payload.nip71_event, null, 2));
+            e.target.textContent = "Copied!";
+            setTimeout(() => (e.target.textContent = "NIP-71"), 1500);
+          }
         });
         tr.querySelector('[data-act="del"]').addEventListener("click", async () => {
           if (!confirm(`Delete "${c.title}" from your channel catalog?`)) return;
@@ -2268,6 +2337,21 @@
       const descBox = document.getElementById("watch-desc-box");
       descBox.style.display = "block";
       document.getElementById("watch-meta-line").textContent = `${fmtAgo(c.published_at)} · ${fmtBytes(c.byte_len)}`;
+      const provRow = document.getElementById("watch-provenance-row");
+      let provHtml = "";
+      if (c.provenance_status === "likely_rip" && c.provenance_original_creator) {
+        provHtml += `<span class="badge hide" style="margin-left:0">⚠ Earlier Original Detected (pHash)</span> <button class="btn secondary sm" id="btn-open-orig-creator" style="margin-left:6px">View Original Creator</button> `;
+      } else if (c.provenance_phash) {
+        provHtml += `<span class="badge live" style="margin-left:0">✓ Original Creator Proof (pHash ${escapeHtml(c.provenance_phash.slice(0, 10))}…)</span> `;
+      }
+      for (const rem of c.remixed_from || []) {
+        provHtml += `<span class="tag" style="cursor:pointer" data-remix-ch="${escapeHtml(rem.creator)}">${escapeHtml(rem.relationship)}: ${escapeHtml(rem.slug)}</span>`;
+      }
+      provRow.innerHTML = provHtml;
+      provRow.querySelector("#btn-open-orig-creator")?.addEventListener("click", () => openChannelPage(c.provenance_original_creator));
+      provRow.querySelectorAll("[data-remix-ch]").forEach((el) => {
+        el.addEventListener("click", () => openChannelPage(el.dataset.remixCh));
+      });
       const descText = document.getElementById("watch-desc-text");
       descText.innerHTML = renderTextWithTimestamps(c.description_md || "No description provided.");
       bindTimestampClicks(descText);
@@ -3285,8 +3369,122 @@
       document.body.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;color:#e2e8f0;font-family:sans-serif"><div style="text-align:center"><h2>LocalPeer Stopped</h2><p style="color:#94a3b8;margin-top:8px">You can safely close this tab.</p></div></div>`;
     });
 
+    async function loadVaultAndLanStatus() {
+      const [vRes, lRes, sRes] = await Promise.all([
+        fetch("/api/vault"),
+        fetch("/api/lan-pair"),
+        fetch("/api/seedbox"),
+      ]);
+      if (vRes.ok) {
+        const v = await vRes.json();
+        document.getElementById("vault-summary-line").textContent =
+          `My Uploads: ${fmtBytes(v.own_uploads_bytes)} · Co-Seeded Fan Cache: ${fmtBytes(v.auto_pinned_bytes)} (${v.auto_pinned_blobs} blob(s)) · Path: ${v.data_dir}`;
+        document.getElementById("vault-autopin-enabled").checked = !!v.auto_pin_enabled;
+        document.getElementById("vault-budget-slider").value = v.auto_pin_budget_gb || 10;
+        document.getElementById("vault-budget-label").textContent = `${v.auto_pin_budget_gb || 10} GiB`;
+      }
+      if (lRes.ok) {
+        const l = await lRes.json();
+        renderLanPairState(l);
+      }
+      if (sRes.ok) {
+        const s = await sRes.json();
+        if (s.paired_target) document.getElementById("seedbox-target-input").value = s.paired_target;
+      }
+    }
+
+    function renderLanPairState(l) {
+      const btn = document.getElementById("btn-toggle-lan");
+      const pinBadge = document.getElementById("lan-pin-badge");
+      const urlRow = document.getElementById("lan-url-row");
+      btn.dataset.active = l.active ? "1" : "0";
+      btn.textContent = l.active ? "Disable Wi-Fi Mobile Viewer" : "Enable Wi-Fi Mobile Viewer";
+      pinBadge.style.display = l.active ? "inline-block" : "none";
+      urlRow.style.display = l.active ? "flex" : "none";
+      if (l.active) {
+        pinBadge.textContent = `PIN: ${l.pin}`;
+        document.getElementById("lan-url-box").value = l.url;
+      }
+    }
+
+    document.getElementById("vault-budget-slider").addEventListener("input", (e) => {
+      document.getElementById("vault-budget-label").textContent = `${e.target.value} GiB`;
+    });
+    document.getElementById("btn-save-vault").addEventListener("click", async () => {
+      const budget_gb = parseInt(document.getElementById("vault-budget-slider").value || "10", 10);
+      const auto_pin_enabled = document.getElementById("vault-autopin-enabled").checked;
+      const out = document.getElementById("vault-action-status");
+      const res = await fetch("/api/vault/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ budget_gb, auto_pin_enabled }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = `Saved (${info.auto_pin_budget_gb} GiB). Evicted ${info.evicted_blobs} stale cached blob(s).`;
+        loadVaultAndLanStatus();
+      } else {
+        out.textContent = "Error: " + (await res.text());
+      }
+    });
+    document.getElementById("btn-clear-cache").addEventListener("click", async () => {
+      if (!confirm("Clear cached blobs from subscribed channels? Your own uploads will NOT be deleted.")) return;
+      const out = document.getElementById("vault-action-status");
+      const res = await fetch("/api/vault/clear-cache", { method: "POST" });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = `Cleared ${info.cleared_blobs} cached fan blob(s).`;
+        loadVaultAndLanStatus();
+      }
+    });
+    document.getElementById("btn-check-update").addEventListener("click", async () => {
+      const out = document.getElementById("update-check-status");
+      out.textContent = "Checking GitHub Releases...";
+      const res = await fetch("/api/check-update");
+      if (!res.ok) { out.textContent = "Update check unavailable."; return; }
+      const info = await res.json();
+      if (info.update_available) {
+        out.innerHTML = `Update available: <strong>v${escapeHtml(info.latest_version)}</strong> (current v${escapeHtml(info.current_version)}) — <a href="${safeHref(info.release_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--cyan)">Download</a>`;
+      } else if (info.offline) {
+        out.textContent = `Current version: v${info.current_version} (offline).`;
+      } else {
+        out.textContent = `Up to date! Running v${info.current_version}.`;
+      }
+    });
+    document.getElementById("btn-toggle-lan").addEventListener("click", async (e) => {
+      const currentlyActive = e.target.dataset.active === "1";
+      const res = await fetch("/api/lan-pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !currentlyActive }),
+      });
+      if (res.ok) renderLanPairState(await res.json());
+    });
+    document.getElementById("btn-copy-lan-url").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("lan-url-box").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Phone URL"), 1400);
+    });
+    document.getElementById("btn-pair-seedbox").addEventListener("click", async () => {
+      const target = document.getElementById("seedbox-target-input").value.trim();
+      const out = document.getElementById("seedbox-pair-status");
+      if (!target) { out.textContent = "Paste your seedbox ChannelId or Peer Ticket JSON first."; return; }
+      out.textContent = "Pushing signed catalog to seedbox over iroh 1.5...";
+      const res = await fetch("/api/seedbox/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = `Synced ${info.records_pushed} signed record(s) to seedbox ${info.seedbox_channel_id.slice(0, 14)}…!`;
+      } else {
+        out.textContent = "Seedbox sync error: " + (await res.text());
+      }
+    });
+
     refresh().then(async () => {
-      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus()]);
+      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus()]);
       await handleInitialDeepLink();
       refreshDiscover(true);
     });

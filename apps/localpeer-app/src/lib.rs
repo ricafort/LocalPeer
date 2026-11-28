@@ -33,13 +33,18 @@ use localpeer_ai::{
 use localpeer_bridge::{
     ImportedSubscription, RssPoller, SubscriptionImporter, TakeoutImporter,
     UnauthenticatedAtomPoller, UniversalSubscriptionImporter, ZipTakeoutImporter,
+    build_nip71_video_event, sha256_hex,
 };
 use localpeer_media::{
-    EncodeProfile, FfmpegLiveIngest, FfmpegMediaPipeline, LiveIngestConfig, MediaPipeline,
+    DefaultPerceptualHasher, EncodeProfile, FfmpegLiveIngest, FfmpegMediaPipeline,
+    LiveIngestConfig, MediaPipeline, PerceptualHasher,
 };
-use localpeer_node::{DiscoveryNotification, NodeError, ReplicaStore, node::parse_peer_target};
+use localpeer_node::{
+    DiscoveryNotification, NodeError, ProvenanceRecord, ProvenanceRegistry, ProvenanceVerdict,
+    ReplicaStore, node::parse_peer_target,
+};
 use localpeer_proto::{
-    BlobHash, ChannelId, ChapterSegment, CreationManifest, MediaKind, PaymentMethod,
+    BlobHash, ChannelId, ChapterSegment, CreationManifest, CreationRef, MediaKind, PaymentMethod,
     SignedEnvelope, SponsorSlotManifest, SponsorTarget, decode_recovery_key,
     derive_identity_from_passphrase, format_handle,
 };
@@ -114,12 +119,19 @@ struct RunningRtmpIngest {
     watcher: tokio::task::JoinHandle<()>,
 }
 
+struct RunningLanCompanion {
+    url: String,
+    pin: String,
+    handle: tokio::task::JoinHandle<()>,
+}
+
 struct UiState {
     daemon: LocalDaemon,
     search: Arc<TantivySearchIndex>,
     top_encoder: Option<String>,
     imported_subs: RwLock<Vec<ImportedSubscription>>,
     rtmp_ingest: tokio::sync::Mutex<Option<RunningRtmpIngest>>,
+    lan_companion: tokio::sync::Mutex<Option<RunningLanCompanion>>,
     shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
 }
 
@@ -330,6 +342,7 @@ pub async fn build_studio_router_with_shutdown(
         top_encoder,
         imported_subs: RwLock::new(Vec::new()),
         rtmp_ingest: tokio::sync::Mutex::new(None),
+        lan_companion: tokio::sync::Mutex::new(None),
         shutdown_tx,
     });
 
@@ -369,6 +382,14 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/subscriptions/poll-rss", post(api_poll_subscriptions_rss))
         .route("/api/autostart", get(api_get_autostart).post(api_set_autostart))
         .route("/api/shutdown", post(api_shutdown))
+        .route("/api/vault", get(api_vault_info))
+        .route("/api/vault/settings", post(api_vault_settings))
+        .route("/api/vault/clear-cache", post(api_vault_clear_cache))
+        .route("/api/check-update", get(api_check_update))
+        .route("/api/lan-pair", get(api_lan_pair_status).post(api_lan_pair_toggle))
+        .route("/api/seedbox", get(api_seedbox_status))
+        .route("/api/seedbox/pair", post(api_seedbox_pair))
+        .route("/api/export/nip71/{slug}", get(api_export_nip71))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -436,6 +457,13 @@ struct ChapterDto {
     title: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct RemixCreditDto {
+    creator: String,
+    slug: String,
+    relationship: String,
+}
+
 #[derive(Clone, Serialize)]
 struct CreationDto {
     creator: String,
@@ -460,6 +488,11 @@ struct CreationDto {
     youtube_mirror_video_id: Option<String>,
     member_tier_key_id: Option<String>,
     has_member_access: bool,
+    provenance_phash: Option<String>,
+    provenance_status: String,
+    provenance_original_creator: Option<String>,
+    provenance_original_slug: Option<String>,
+    remixed_from: Vec<RemixCreditDto>,
 }
 
 #[derive(Serialize)]
@@ -604,6 +637,25 @@ fn manifest_to_dto(
         None => state.daemon.node().http_blob_url(&first.blob),
     };
 
+    let provenance_phash = env.payload.provenance_phash.map(|p| {
+        let mut s = String::with_capacity(32);
+        for b in p.as_bytes() {
+            use std::fmt::Write;
+            let _ = write!(&mut s, "{b:02x}");
+        }
+        s
+    });
+    let remixed_from = env
+        .payload
+        .remixed_from
+        .into_iter()
+        .map(|r| RemixCreditDto {
+            creator: r.creator.to_hex(),
+            slug: r.slug,
+            relationship: "remix".to_string(),
+        })
+        .collect();
+
     Some(CreationDto {
         share_url: format!("{SHARE_LINK_BASE}{creator_hex}/{blob_hex}"),
         creator: creator_hex,
@@ -627,6 +679,11 @@ fn manifest_to_dto(
         youtube_mirror_video_id: env.payload.youtube_mirror_video_id,
         member_tier_key_id: env.payload.member_tier_key_id,
         has_member_access,
+        provenance_phash,
+        provenance_status: "original".to_string(),
+        provenance_original_creator: None,
+        provenance_original_slug: None,
+        remixed_from,
     })
 }
 
@@ -738,7 +795,52 @@ async fn collect_all_known_creations(state: &UiState) -> HashMap<(String, String
     for dto in collect_channel_creations(state, &self_ch, "local", &meta_map, &wl_set).await {
         out.insert((dto.creator.clone(), dto.slug.clone()), dto);
     }
+
+    // Evaluate first-seen perceptual provenance (`pHash`) across all known creations so later
+    // freebooter re-uploads point viewers back to the original creator without central bans.
+    let mut registry = ProvenanceRegistry::new();
+    for dto in out.values() {
+        if let Some(ref phex) = dto.provenance_phash
+            && let Some(phash) = parse_phash_hex(phex)
+            && let Ok(ch) = ChannelId::from_hex(&dto.creator)
+        {
+            registry.register(ProvenanceRecord {
+                creator: ch,
+                slug: dto.slug.clone(),
+                first_seen_at: dto.published_at,
+                phash,
+            });
+        }
+    }
+    for dto in out.values_mut() {
+        if let Some(ref phex) = dto.provenance_phash
+            && let Some(phash) = parse_phash_hex(phex)
+            && let Ok(ch) = ChannelId::from_hex(&dto.creator)
+            && let ProvenanceVerdict::LikelyFreebooterRip {
+                original_creator,
+                original_slug,
+                ..
+            } = registry.evaluate(&ch, &phash, dto.published_at)
+        {
+            dto.provenance_status = "likely_rip".to_string();
+            dto.provenance_original_creator = Some(original_creator.to_hex());
+            dto.provenance_original_slug = Some(original_slug);
+        }
+    }
     out
+}
+
+fn parse_phash_hex(hex: &str) -> Option<localpeer_proto::PerceptualHash> {
+    let clean = hex.trim();
+    if clean.len() != 32 {
+        return None;
+    }
+    let mut arr = [0u8; 16];
+    for (i, chunk) in clean.as_bytes().chunks_exact(2).enumerate() {
+        let s = std::str::from_utf8(chunk).ok()?;
+        arr[i] = u8::from_str_radix(s, 16).ok()?;
+    }
+    Some(localpeer_proto::PerceptualHash::from_bytes(arr))
 }
 
 async fn cleanup_staged_upload(state: &UiState, candidate: &StdPath) {
@@ -1673,6 +1775,11 @@ async fn api_resolve_watch(
             youtube_mirror_video_id: None,
             member_tier_key_id: None,
             has_member_access: true,
+            provenance_phash: None,
+            provenance_status: "original".to_string(),
+            provenance_original_creator: None,
+            provenance_original_slug: None,
+            remixed_from: vec![],
         };
         return (StatusCode::OK, Json(synthetic)).into_response();
     }
@@ -1900,6 +2007,8 @@ struct PublishBody {
     youtube_mirror_video_id: Option<String>,
     #[serde(default)]
     member_tier_id: Option<String>,
+    #[serde(default)]
+    remixed_from: Vec<RemixCreditDto>,
 }
 
 /// Optional local GPU / `-movflags +faststart` packaging before importing into `iroh-blobs`.
@@ -2033,6 +2142,31 @@ async fn api_publish(
             .await
     };
 
+    // Compute 16-byte perceptual fingerprint (`pHash`) BEFORE staging cleanup so every published
+    // creation carries signed first-seen anti-freebooter provenance.
+    let computed_phash = DefaultPerceptualHasher
+        .compute_phash(&effective_media_path)
+        .await
+        .ok();
+    let remix_refs: Vec<CreationRef> = body
+        .remixed_from
+        .into_iter()
+        .take(12)
+        .filter_map(|r| {
+            let ch = ChannelId::from_hex(r.creator.trim()).ok()?;
+            let slug = r.slug.trim().to_string();
+            if slug.is_empty() {
+                return None;
+            }
+            let ref_blob = BlobHash::of_bytes(format!("{}/{slug}", ch.to_hex()).as_bytes());
+            Some(CreationRef {
+                creator: ch,
+                slug,
+                blob: ref_blob,
+            })
+        })
+        .collect();
+
     let transcript_for_search = if let Some(ref vp) = vtt_buf {
         tokio::fs::read_to_string(vp)
             .await
@@ -2056,6 +2190,19 @@ async fn api_publish(
 
     match res {
         Ok(mut env) => {
+            if (computed_phash.is_some() || !remix_refs.is_empty())
+                && let Ok(updated) = state
+                    .daemon
+                    .node()
+                    .set_creation_provenance_and_remixes(
+                        &env.payload.slug,
+                        computed_phash,
+                        remix_refs,
+                    )
+                    .await
+            {
+                env = updated;
+            }
             if let Some(yt_id) = body
                 .youtube_mirror_video_id
                 .as_deref()
@@ -4096,6 +4243,464 @@ async fn api_shutdown(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         )
             .into_response()
     }
+}
+
+/// Pure semver comparator (`"0.2.0"` vs `"v0.3.0"` -> `true`) for verified update checks.
+pub fn is_newer_semver(current: &str, latest: &str) -> bool {
+    let parse = |s: &str| -> (u64, u64, u64) {
+        let clean = s.trim().trim_start_matches(['v', 'V']);
+        let core = clean.split('-').next().unwrap_or(clean);
+        let mut parts = core.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    };
+    parse(latest) > parse(current)
+}
+
+/// Returns live storage vault breakdown (creator's own uploads vs auto-pinned fan cache).
+async fn api_vault_info(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let self_ch = state.daemon.node().channel_id();
+    let summary = state
+        .daemon
+        .node()
+        .store()
+        .channel_analytics_summary(&self_ch)
+        .unwrap_or_default();
+    let (budget_bytes, enabled) = state.daemon.node().vault_settings();
+    Json(serde_json::json!({
+        "own_uploads_bytes": summary.vault_bytes,
+        "auto_pinned_bytes": summary.auto_pinned_bytes,
+        "auto_pinned_blobs": summary.auto_pinned_blobs,
+        "auto_pin_budget_bytes": budget_bytes,
+        "auto_pin_budget_gb": (budget_bytes / (1024 * 1024 * 1024)).max(1),
+        "auto_pin_enabled": enabled,
+        "data_dir": state.daemon.node().data_dir().to_string_lossy(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct VaultSettingsBody {
+    budget_gb: u64,
+    auto_pin_enabled: bool,
+}
+
+async fn api_vault_settings(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<VaultSettingsBody>,
+) -> impl IntoResponse {
+    let clamped_gb = body.budget_gb.clamp(1, 500);
+    let budget_bytes = clamped_gb * 1024 * 1024 * 1024;
+    match state
+        .daemon
+        .node()
+        .update_vault_settings(budget_bytes, body.auto_pin_enabled)
+        .await
+    {
+        Ok(evicted) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "auto_pin_budget_bytes": budget_bytes,
+                "auto_pin_budget_gb": clamped_gb,
+                "auto_pin_enabled": body.auto_pin_enabled,
+                "evicted_blobs": evicted,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn api_vault_clear_cache(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    match state.daemon.node().clear_cached_auto_pins().await {
+        Ok(cleared) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "cleared_blobs": cleared })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// On-demand update checker comparing current build version against GitHub Releases (never polls automatically).
+async fn api_check_update() -> impl IntoResponse {
+    let current = env!("CARGO_PKG_VERSION");
+    let client = match reqwest::Client::builder()
+        .user_agent("LocalPeer-Updater/0.3")
+        .timeout(std::time::Duration::from_secs(4))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+
+    match client
+        .get("https://api.github.com/repos/ricafort/LocalPeer/releases/latest")
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let latest = body["tag_name"]
+                .as_str()
+                .unwrap_or(current)
+                .trim_start_matches(['v', 'V'])
+                .to_string();
+            let release_url = body["html_url"]
+                .as_str()
+                .unwrap_or("https://github.com/ricafort/LocalPeer/releases")
+                .to_string();
+            let available = is_newer_semver(current, &latest);
+            Json(serde_json::json!({
+                "current_version": current,
+                "latest_version": latest,
+                "update_available": available,
+                "release_url": release_url,
+            }))
+            .into_response()
+        }
+        _ => Json(serde_json::json!({
+            "current_version": current,
+            "latest_version": current,
+            "update_available": false,
+            "release_url": "https://github.com/ricafort/LocalPeer/releases",
+            "offline": true,
+        }))
+        .into_response(),
+    }
+}
+
+/// Detects the machine's primary LAN IPv4 address via offline OS routing table lookup (sends zero packets).
+fn detect_lan_ipv4() -> String {
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && sock.connect("192.0.2.1:80").is_ok()
+        && let Ok(addr) = sock.local_addr()
+        && let std::net::IpAddr::V4(ip) = addr.ip()
+        && !ip.is_loopback()
+    {
+        return ip.to_string();
+    }
+    "127.0.0.1".to_string()
+}
+
+#[derive(Clone)]
+struct LanState {
+    ui: Arc<UiState>,
+    pin: String,
+    session_token: String,
+}
+
+#[derive(Deserialize)]
+struct LanAuthQuery {
+    #[serde(default)]
+    pin: String,
+}
+
+fn is_lan_authorized(state: &LanState, headers: &axum::http::HeaderMap, q_pin: &str) -> bool {
+    if !q_pin.is_empty() && q_pin == state.pin {
+        return true;
+    }
+    headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| c.contains(&format!("lp_lan={}", state.session_token)))
+}
+
+/// Read-only Mobile/Tablet LAN Companion UI gated by a rotating 6-digit pairing PIN.
+async fn lan_mobile_home(
+    State(lan): State<LanState>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<LanAuthQuery>,
+) -> Response {
+    if !is_lan_authorized(&lan, &headers, &q.pin) {
+        return Html(
+            r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalPeer Mobile Companion</title><style>body{background:#070b14;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}.card{background:#0f172a;border:1px solid #24324a;border-radius:16px;padding:24px;max-width:360px;width:100%}input{width:100%;padding:12px;border-radius:10px;border:1px solid #24324a;background:#162033;color:#fff;font-size:18px;letter-spacing:6px;text-align:center;box-sizing:border-box}button{width:100%;margin-top:12px;padding:12px;border:none;border-radius:10px;background:linear-gradient(135deg,#22d3ee,#10b981);color:#041019;font-weight:700;font-size:15px}</style></head><body><form class="card" method="GET" action="/"><h2 style="margin-top:0;color:#22d3ee">LocalPeer Mobile</h2><p style="color:#94a3b8;font-size:14px">Enter the 6-digit pairing PIN shown on your PC to stream your library over Wi-Fi (read-only).</p><input name="pin" inputmode="numeric" maxlength="6" placeholder="000000" required /><button type="submit">Pair &amp; Watch</button></form></body></html>"#,
+        )
+        .into_response();
+    }
+
+    let mut resp = Html(
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalPeer Mobile Viewer</title><style>body{background:#070b14;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;margin:0;padding:14px}h2{margin:0 0 12px;color:#22d3ee}video{width:100%;border-radius:12px;background:#000;max-height:55vh}.grid{display:grid;grid-template-columns:1fr;gap:10px;margin-top:14px}.item{background:#0f172a;border:1px solid #24324a;border-radius:12px;padding:12px;cursor:pointer}.item strong{display:block;font-size:15px}.item span{color:#94a3b8;font-size:12px}</style></head><body><h2>LocalPeer Wi-Fi Viewer</h2><video id="p" controls playsinline></video><div id="t" style="margin:8px 0;font-weight:600"></div><div id="list" class="grid">Loading library...</div><script>fetch('/lan/videos').then(r=>r.json()).then(d=>{const list=document.getElementById('list');list.innerHTML='';for(const v of d.items||[]){const el=document.createElement('div');el.className='item';el.innerHTML='<strong>'+v.title.replace(/[<>]/g,'')+'</strong><span>'+v.creator_handle+'</span>';el.onclick=()=>{document.getElementById('p').src='/lan/blob/'+v.creator+'/'+v.blob;document.getElementById('t').textContent=v.title;document.getElementById('p').play().catch(()=>{});};list.appendChild(el);}if(!(d.items||[]).length)list.textContent='No videos in vault yet.';});</script></body></html>"#,
+    )
+    .into_response();
+    if let Ok(cookie) = HeaderValue::from_str(&format!(
+        "lp_lan={}; HttpOnly; SameSite=Strict; Path=/",
+        lan.session_token
+    )) {
+        resp.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    resp
+}
+
+async fn lan_mobile_videos(
+    State(lan): State<LanState>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<LanAuthQuery>,
+) -> Response {
+    if !is_lan_authorized(&lan, &headers, &q.pin) {
+        return (StatusCode::UNAUTHORIZED, "pairing PIN required").into_response();
+    }
+    let mut items: Vec<CreationDto> = collect_all_known_creations(&lan.ui)
+        .await
+        .into_values()
+        .filter(|c| c.member_tier_key_id.is_none())
+        .collect();
+    items.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    Json(serde_json::json!({ "items": items })).into_response()
+}
+
+async fn lan_mobile_blob(
+    State(lan): State<LanState>,
+    Path((creator_hex, blob_hex)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<LanAuthQuery>,
+) -> Response {
+    if !is_lan_authorized(&lan, &headers, &q.pin) {
+        return (StatusCode::UNAUTHORIZED, "pairing PIN required").into_response();
+    }
+    let Ok(creator) = ChannelId::from_hex(&creator_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(blob) = BlobHash::from_hex(&blob_hex) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let _ = lan.ui.daemon.node().ensure_blob_available(creator, blob).await;
+    let gw_url = lan.ui.daemon.node().http_blob_url(&blob);
+    let client = reqwest::Client::new();
+    let mut req = client.get(&gw_url);
+    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        req = req.header(reqwest::header::RANGE, range);
+    }
+    match req.send().await {
+        Ok(upstream) => {
+            let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::OK);
+            let mut builder = Response::builder().status(status);
+            for key in [
+                header::CONTENT_TYPE,
+                header::CONTENT_LENGTH,
+                header::CONTENT_RANGE,
+                header::ACCEPT_RANGES,
+            ] {
+                if let Some(val) = upstream.headers().get(key.as_str())
+                    && let Ok(hv) = HeaderValue::from_bytes(val.as_bytes())
+                {
+                    builder = builder.header(key, hv);
+                }
+            }
+            let stream = upstream.bytes_stream();
+            builder
+                .body(Body::from_stream(stream))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+async fn api_lan_pair_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let guard = state.lan_companion.lock().await;
+    match guard.as_ref() {
+        Some(active) => Json(serde_json::json!({
+            "active": true,
+            "url": active.url,
+            "pin": active.pin,
+        })),
+        None => Json(serde_json::json!({
+            "active": false,
+            "url": null,
+            "pin": null,
+        })),
+    }
+}
+
+#[derive(Deserialize)]
+struct LanPairToggleBody {
+    enabled: bool,
+}
+
+async fn api_lan_pair_toggle(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<LanPairToggleBody>,
+) -> impl IntoResponse {
+    let mut guard = state.lan_companion.lock().await;
+    if !body.enabled {
+        if let Some(running) = guard.take() {
+            running.handle.abort();
+        }
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "active": false, "url": null, "pin": null })),
+        )
+            .into_response();
+    }
+
+    if let Some(running) = guard.as_ref() {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "active": true,
+                "url": running.url,
+                "pin": running.pin,
+            })),
+        )
+            .into_response();
+    }
+
+    let listener = match TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await {
+        Ok(l) => l,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("bind LAN listener: {e}")).into_response(),
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    let rand = localpeer_node::iroh_secret_key_random();
+    let pin_num = u32::from_le_bytes([rand[0], rand[1], rand[2], rand[3]]) % 900_000 + 100_000;
+    let pin = format!("{pin_num:06}");
+    let mut token = String::with_capacity(32);
+    for b in &rand[4..20] {
+        use std::fmt::Write;
+        let _ = write!(&mut token, "{b:02x}");
+    }
+    let ip = detect_lan_ipv4();
+    let url = format!("http://{ip}:{port}/?pin={pin}");
+
+    let lan_state = LanState {
+        ui: state.clone(),
+        pin: pin.clone(),
+        session_token: token,
+    };
+    let lan_router = Router::new()
+        .route("/", get(lan_mobile_home))
+        .route("/lan/videos", get(lan_mobile_videos))
+        .route("/lan/blob/{creator}/{blob}", get(lan_mobile_blob))
+        .with_state(lan_state);
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, lan_router).await;
+    });
+
+    *guard = Some(RunningLanCompanion {
+        url: url.clone(),
+        pin: pin.clone(),
+        handle,
+    });
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "active": true,
+            "url": url,
+            "pin": pin,
+        })),
+    )
+        .into_response()
+}
+
+async fn api_seedbox_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let saved = state
+        .daemon
+        .node()
+        .store()
+        .get_setting("remote_seedbox_target")
+        .ok()
+        .flatten();
+    Json(serde_json::json!({
+        "paired_target": saved,
+    }))
+}
+
+#[derive(Deserialize)]
+struct SeedboxPairBody {
+    target: String,
+}
+
+async fn api_seedbox_pair(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SeedboxPairBody>,
+) -> impl IntoResponse {
+    let target = body.target.trim();
+    if target.is_empty() {
+        return (StatusCode::BAD_REQUEST, "enter a 64-hex ChannelId or Peer Ticket JSON")
+            .into_response();
+    }
+    match state.daemon.node().sync_to_remote_seedbox(target).await {
+        Ok((seedbox_ch, accepted, rejected)) => {
+            let _ = state
+                .daemon
+                .node()
+                .store()
+                .set_setting("remote_seedbox_target", target);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "seedbox_channel_id": seedbox_ch.to_hex(),
+                    "records_pushed": accepted,
+                    "records_rejected": rejected,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+/// Export an owned creation as an interoperable Nostr NIP-71 (`kind: 21`) event template +
+/// Blossom SHA-256 digest for optional cross-protocol censorship resistance.
+async fn api_export_nip71(
+    State(state): State<Arc<UiState>>,
+    Path(slug): Path<String>,
+) -> impl IntoResponse {
+    let self_ch = state.daemon.node().channel_id();
+    let Ok(Some(env)) = state.daemon.node().store().get_creation(&self_ch, slug.trim()) else {
+        return (StatusCode::NOT_FOUND, "creation not found").into_response();
+    };
+    let Some(first) = env.payload.renditions.first() else {
+        return (StatusCode::BAD_REQUEST, "creation has no renditions").into_response();
+    };
+    let sha256 = if first.byte_len <= 128 * 1024 * 1024 {
+        state
+            .daemon
+            .node()
+            .read_blob_bytes(self_ch, first.blob, 128 * 1024 * 1024)
+            .await
+            .ok()
+            .map(|b| sha256_hex(&b))
+    } else {
+        None
+    };
+
+    let share_url = format!("{SHARE_LINK_BASE}{}/{}", self_ch.to_hex(), first.blob.to_hex());
+    let blossom_mirrors = state
+        .daemon
+        .node()
+        .store()
+        .get_channel_profile(&self_ch)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.payload.blossom_mirrors)
+        .unwrap_or_default();
+    let blossom_urls: Vec<String> = match sha256.as_deref() {
+        Some(sha) => blossom_mirrors
+            .iter()
+            .map(|base| format!("{}/{sha}", base.trim_end_matches('/')))
+            .collect(),
+        None => vec![],
+    };
+
+    let event = build_nip71_video_event(
+        &self_ch,
+        &env.payload,
+        sha256.as_deref(),
+        &blossom_urls,
+        &share_url,
+    );
+    Json(serde_json::json!({
+        "slug": env.payload.slug,
+        "blake3": first.blob.to_hex(),
+        "sha256": sha256,
+        "nip71_event": event,
+    }))
+    .into_response()
 }
 
 fn unix_now() -> u64 {

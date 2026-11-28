@@ -9,7 +9,8 @@
 //! 3. `javascript:` XSS URLs in sponsor CTAs are strictly rejected (`400 Bad Request`).
 
 use localpeer_app::{
-    is_allowed_loopback_origin, is_safe_external_url, parse_localpeer_uri, serve_local_shell,
+    is_allowed_loopback_origin, is_newer_semver, is_safe_external_url, parse_localpeer_uri,
+    serve_local_shell,
 };
 use localpeer_node::{NodeConfig, RelaySetting};
 use localpeerd::LocalDaemon;
@@ -45,6 +46,12 @@ fn loopback_origin_and_url_allowlists_block_hostile_inputs() {
     );
     assert_eq!(parse_localpeer_uri("localpeer://watch/<script>alert(1)</script>"), None);
     assert_eq!(parse_localpeer_uri("javascript:alert(1)"), None);
+
+    // Pure semver comparator for verified update checks.
+    assert!(is_newer_semver("0.2.0", "v0.3.0"));
+    assert!(is_newer_semver("0.2.0", "1.0.0"));
+    assert!(!is_newer_semver("0.3.0", "v0.2.0"));
+    assert!(!is_newer_semver("0.2.0", "v0.2.0"));
 }
 
 #[tokio::test]
@@ -554,6 +561,83 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         .await
         .expect("csrf shutdown");
     assert_eq!(csrf_shutdown.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 14. Storage Vault Manager (auto-pin disk budget slider & clear-cache):
+    let vault_set: serde_json::Value = client
+        .post(format!("{base}/api/vault/settings"))
+        .json(&serde_json::json!({ "budget_gb": 25, "auto_pin_enabled": true }))
+        .send()
+        .await
+        .expect("vault settings")
+        .json()
+        .await
+        .expect("vault json");
+    assert_eq!(vault_set["auto_pin_budget_gb"].as_u64(), Some(25));
+
+    let vault_info: serde_json::Value = client
+        .get(format!("{base}/api/vault"))
+        .send()
+        .await
+        .expect("vault info")
+        .json()
+        .await
+        .expect("vault info json");
+    assert_eq!(vault_info["auto_pin_budget_gb"].as_u64(), Some(25));
+
+    // 15. Read-Only Mobile LAN Companion PIN Pairing (unauthenticated LAN rejected, valid PIN works):
+    let lan_on: serde_json::Value = client
+        .post(format!("{base}/api/lan-pair"))
+        .json(&serde_json::json!({ "enabled": true }))
+        .send()
+        .await
+        .expect("lan on")
+        .json()
+        .await
+        .expect("lan json");
+    assert_eq!(lan_on["active"].as_bool(), Some(true));
+    let lan_url = lan_on["url"].as_str().expect("lan url");
+    let lan_pin = lan_on["pin"].as_str().expect("lan pin");
+    assert_eq!(lan_pin.len(), 6);
+    let lan_base = lan_url.split("/?pin=").next().unwrap();
+
+    // Unauthenticated LAN call to `/lan/videos` MUST return 401 Unauthorized.
+    let unauth_lan = client
+        .get(format!("{lan_base}/lan/videos"))
+        .send()
+        .await
+        .expect("unauth lan");
+    assert_eq!(unauth_lan.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Authenticated LAN call with the 6-digit PIN returns the vault videos cleanly!
+    let auth_lan: serde_json::Value = client
+        .get(format!("{lan_base}/lan/videos?pin={lan_pin}"))
+        .send()
+        .await
+        .expect("auth lan")
+        .json()
+        .await
+        .expect("auth lan json");
+    assert!(!auth_lan["items"].as_array().unwrap().is_empty());
+
+    let lan_off = client
+        .post(format!("{base}/api/lan-pair"))
+        .json(&serde_json::json!({ "enabled": false }))
+        .send()
+        .await
+        .expect("lan off");
+    assert_eq!(lan_off.status(), reqwest::StatusCode::OK);
+
+    // 16. Anti-Freebooter pHash Provenance + Nostr NIP-71 / Blossom SHA-256 Export:
+    let nip71: serde_json::Value = client
+        .get(format!("{base}/api/export/nip71/{slug}"))
+        .send()
+        .await
+        .expect("export nip71")
+        .json()
+        .await
+        .expect("nip71 json");
+    assert_eq!(nip71["nip71_event"]["kind"].as_u64(), Some(21));
+    assert_eq!(nip71["sha256"].as_str().map(|s| s.len()), Some(64));
 
     handle.abort();
 }

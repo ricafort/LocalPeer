@@ -159,3 +159,65 @@ async fn offline_mock_youtube_resumable_upload_and_atom_rss_poll() {
 
     server.shutdown();
 }
+
+
+#[test]
+fn nip71_and_blossom_exporter_generates_valid_event_template_offline() {
+    use localpeer_bridge::{build_nip71_video_event, sha256_hex};
+    use localpeer_proto::{
+        BlobHash, CreationManifest, LicenseKind, MediaKind, MediaRendition, SigningIdentity,
+    };
+
+    let creator = SigningIdentity::from_seed([0x33; 32]).channel_id();
+    let sample = b"LOCALPEER-BLOSSOM-TEST-VIDEO-BYTES";
+    let sha = sha256_hex(sample);
+    assert_eq!(sha.len(), 64);
+
+    let manifest = CreationManifest {
+        slug: "blossom-demo".to_string(),
+        kind: MediaKind::Video,
+        title: "Censorship-Resistant Blossom Export".to_string(),
+        description_md: "Mirrored with BLAKE3 + SHA-256".to_string(),
+        published_at: 1_764_300_000,
+        updated_at: 1_764_300_000,
+        duration_ms: Some(90_000),
+        renditions: vec![MediaRendition {
+            label: "original".to_string(),
+            mime_type: "video/mp4".to_string(),
+            blob: BlobHash::of_bytes(sample),
+            byte_len: sample.len() as u64,
+            width: None,
+            height: None,
+            bitrate_bps: None,
+            sha256_mirror: None,
+        }],
+        thumbnail_blob: None,
+        captions: vec![],
+        chapters: vec![],
+        tags: vec!["opensource".to_string(), "p2p".to_string()],
+        license: LicenseKind::CcBy4,
+        provenance_phash: None,
+        remixed_from: vec![],
+        member_tier_key_id: None,
+        youtube_mirror_video_id: None,
+    };
+
+    let ev = build_nip71_video_event(
+        &creator,
+        &manifest,
+        Some(&sha),
+        &[format!("https://blossom.example/{sha}.mp4")],
+        "https://ricafort.github.io/LocalPeer/#watch/demo",
+    );
+    assert_eq!(ev.kind, 21);
+    assert!(
+        ev.tags
+            .iter()
+            .any(|t| t[0] == "imeta" && t.iter().any(|p| p == &format!("x {sha}")))
+    );
+    assert!(
+        ev.tags
+            .iter()
+            .any(|t| t == &vec!["t".to_string(), "opensource".to_string()])
+    );
+}

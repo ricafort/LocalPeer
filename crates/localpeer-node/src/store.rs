@@ -238,6 +238,11 @@ impl SqliteReplicaStore {
                 envelope_cbor BLOB NOT NULL,
                 PRIMARY KEY (creator_id, tier_id, member_id)
             );
+
+            CREATE TABLE IF NOT EXISTS node_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| NodeError::Storage(format!("init sqlite schema: {e}")))?;
@@ -1111,6 +1116,94 @@ impl SqliteReplicaStore {
             }
         }
         Ok(out)
+    }
+
+    /// Persist a lightweight key/value runtime setting (e.g. `auto_pin_budget_bytes`, `remote_seedbox`).
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), NodeError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO node_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| NodeError::Storage(format!("set_setting '{key}': {e}")))?;
+        Ok(())
+    }
+
+    /// Read a previously saved runtime setting by `key`.
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, NodeError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT value FROM node_settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| NodeError::Storage(format!("get_setting '{key}': {e}")))
+    }
+
+    /// Evict oldest auto-pinned foreign blobs until total auto-pinned usage fits within `budget_bytes`.
+    pub fn enforce_auto_pin_budget(&self, budget_bytes: u64) -> Result<Vec<BlobHash>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut total_bytes: u64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(size_bytes), 0) FROM auto_pin_ledger",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(|e| NodeError::Storage(format!("sum auto_pin_ledger: {e}")))?
+            as u64;
+
+        let mut evicted = Vec::new();
+        if total_bytes <= budget_bytes {
+            return Ok(evicted);
+        }
+
+        let mut stmt = conn
+            .prepare("SELECT blob_hash, size_bytes FROM auto_pin_ledger ORDER BY last_used_at ASC")
+            .map_err(|e| NodeError::Storage(format!("prepare budget lru: {e}")))?;
+        let rows: Vec<(Vec<u8>, u64)> = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)? as u64))
+            })
+            .map_err(|e| NodeError::Storage(format!("query budget lru: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| NodeError::Storage(format!("collect budget lru: {e}")))?;
+        drop(stmt);
+
+        for (raw_hash, sz) in rows {
+            if total_bytes <= budget_bytes {
+                break;
+            }
+            if let Ok(arr) = <[u8; 32]>::try_from(raw_hash.as_slice()) {
+                conn.execute(
+                    "DELETE FROM auto_pin_ledger WHERE blob_hash = ?1",
+                    params![raw_hash.as_slice()],
+                )
+                .map_err(|e| NodeError::Storage(format!("delete lru row: {e}")))?;
+                total_bytes = total_bytes.saturating_sub(sz);
+                evicted.push(BlobHash::from_bytes(arr));
+            }
+        }
+        Ok(evicted)
+    }
+
+    /// Clear ALL auto-pinned foreign blobs from the LRU ledger (never affects the creator's own uploads).
+    pub fn clear_auto_pin_ledger(&self) -> Result<Vec<BlobHash>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT blob_hash FROM auto_pin_ledger")
+            .map_err(|e| NodeError::Storage(format!("prepare clear auto_pin: {e}")))?;
+        let blobs: Vec<BlobHash> = stmt
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(|e| NodeError::Storage(format!("query clear auto_pin: {e}")))?
+            .filter_map(|r| r.ok())
+            .filter_map(|raw| <[u8; 32]>::try_from(raw.as_slice()).ok().map(BlobHash::from_bytes))
+            .collect();
+        drop(stmt);
+        conn.execute("DELETE FROM auto_pin_ledger", [])
+            .map_err(|e| NodeError::Storage(format!("clear auto_pin_ledger: {e}")))?;
+        Ok(blobs)
     }
 
     /// Validate and ingest any `SyncRecord` (shared by gossip, `LOCALPEER_SYNC_ALPN`, and local ops).
