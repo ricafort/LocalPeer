@@ -1,0 +1,218 @@
+# LocalPeer — Ultimate User Manual
+
+> **Version:** `v0.4.2+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+>
+> **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
+
+---
+
+## Table of Contents
+
+1. [Official `@localpeerdemos` Video Tutorial Index](#1-official-localpeerdemos-video-tutorial-index)
+2. [Installation & 60-Second Quick Start](#2-installation--60-second-quick-start)
+3. [Protecting Your Identity & Stopping Impersonators](#3-protecting-your-identity--stopping-impersonators)
+4. [Viewer Guide: Discovery, Playback & Co-Seeding](#4-viewer-guide-discovery-playback--co-seeding)
+5. [Creator Studio: Publishing 4K Video, Devlogs & Asset Drops](#5-creator-studio-publishing-4k-video-devlogs--asset-drops)
+6. [YouTube Lifeboat, Takeout Import & Two-Way Sync](#6-youtube-lifeboat-takeout-import--two-way-sync)
+7. [Live Streaming, Live Chat & 0%-Cut Donations (OBS + Browser)](#7-live-streaming-live-chat--0-cut-donations-obs--browser)
+8. [0%-Cut Monetization: Sponsors & Encrypted Memberships](#8-0-cut-monetization-sponsors--encrypted-memberships)
+9. [100% On-Device AI & MCP Agent Automation](#9-100-on-device-ai--mcp-agent-automation)
+10. [24/7 Seedboxes, Custom `iroh-relay` & Scaling](#10-247-seedboxes-custom-iroh-relay--scaling)
+11. [Troubleshooting & FAQ](#11-troubleshooting--faq)
+
+---
+
+## 1. Official `@localpeerdemos` Video Tutorial Index
+
+| Episode | Topic | Length | Direct P2P Watch Link *(Updated as Episodes Publish)* |
+| :---: | :--- | :---: | :--- |
+| **Ep 1** | Welcome to LocalPeer — Zero-Server P2P Tour & 3-Theme UI | ~90s | *Coming soon on `@localpeerdemos`* |
+| **Ep 2** | 60-Second Channel Insurance — `LP1-...` Key Backup & Lifeboat Link | ~90s | *Coming soon on `@localpeerdemos`* |
+| **Ep 3** | Publishing 4K AV1, Multi-Quality Switcher & Takeout `.zip` Import | ~2 min | *Coming soon on `@localpeerdemos`* |
+| **Ep 4** | Going Live — OBS RTMP, Live Chat, 0%-Cut SuperChats & Auto-VOD | ~2 min | *Coming soon on `@localpeerdemos`* |
+| **Ep 5** | 0%-Cut Monetization — Sponsor Swaps, `XChaCha20` Passes & Asset Drops | ~90s | *Coming soon on `@localpeerdemos`* |
+| **Ep 6** | Anti-Impersonation — Free `✓ Verified @domain`, Lookalike Shield & `pHash` | ~90s | *Coming soon on `@localpeerdemos`* |
+| **Ep 7** | 100% Offline AI Studio — Whisper Captions, Transcript Search & 9 MCP Tools | ~2 min | *Coming soon on `@localpeerdemos`* |
+| **Ep 8** | 24/7 Seedboxes & Scale — Mac Mini / Mini PC / Umbrel / Custom `iroh-relay` | ~2 min | *Coming soon on `@localpeerdemos`* |
+
+---
+
+## 2. Installation & 60-Second Quick Start
+
+### Windows (Zero-Terminal Portable or 1-Click Installer)
+1. Download `LocalPeer-windows-x86_64.zip` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) (verified against `SHA256SUMS.txt`).
+2. Extract the archive and choose either mode:
+   - **Portable:** Double-click `LocalPeer.exe` directly.
+   - **1-Click Install (No Admin / Zero UAC):** Right-click `Install-LocalPeer.ps1` → **Run with PowerShell** to install into `%LOCALAPPDATA%\Programs\LocalPeer` with Start Menu and Desktop shortcuts.
+3. Your default browser opens automatically to `http://127.0.0.1:4780` (automatically selecting `4780..=4795` if another instance is running).
+4. **System Tray 24/7 Seeding:** Closing the browser tab does **not** stop LocalPeer—your node keeps seeding quietly from the Windows System Tray. Right-click the tray icon anytime to reopen, toggle **Start with Windows**, or **Quit**.
+
+### Building From Source (Windows / macOS / Linux — Rust `1.91+`)
+```bash
+git clone https://github.com/ricafort/LocalPeer.git
+cd LocalPeer
+cargo run --release -p localpeer-app
+```
+
+### Where Your Vault Lives on Disk
+- **Windows:** `%LOCALAPPDATA%\LocalPeer`
+- **macOS:** `~/Library/Application Support/LocalPeer`
+- **Linux:** `~/.local/share/localpeer`
+- Override anytime via `--data-dir <PATH>` (handy for running a second channel like `@localpeerdemos`!).
+
+---
+
+## 3. Protecting Your Identity & Stopping Impersonators
+
+> See also the dedicated 2-minute [Channel Security Guide](./CHANNEL_SECURITY_GUIDE.md).
+
+Because LocalPeer has **zero central servers**, nobody can ban your account—and nobody holds a "Forgot Password" button if your drive dies.
+
+### Step 1 — Back Up Your `LP1-...` Recovery Key (60 Seconds, Livestream-Safe)
+1. Open **Studio → 1. Dashboard** (or **6. Customization**).
+2. Click **1-Click Download Backup (.txt)** or **Print Paper Recovery Card** *(works without exposing your secret on screen if you are livestreaming)*.
+3. Store the backup offline in a password manager (Bitwarden, 1Password, KeePass), encrypted USB drive, or safe paper folder. **Never share your `LP1-...` key.**
+4. **Restoring on a New PC:** Open **Studio → 6. Customization → Restore Identity**, paste your `LP1-...` key (or 12+ word passphrase), and restart LocalPeer. Your previous key is automatically backed up to `identity.key.bak.*`.
+
+### Step 2 — 3-Layer Anti-Impersonation Shield
+- **Layer 1 (`@handle#TAG`):** Every handle appends a cryptographic 4-character suffix derived from your permanent Ed25519 `ChannelId`. Subscriptions bind to your `ChannelId`, so a mimic can never hijack your followers.
+- **Layer 2 (`✓ Verified @domain` — Free Forever):** Open **Studio → 6. Customization → Official Channel Verification**, enter your custom domain or free GitHub Pages domain (`username.github.io`), click **1. Save & Generate Proof**, upload `.well-known/localpeer.json` (or add the single DNS TXT record `_localpeer.<domain>`), and click **2. Verify Live Now**.
+- **Layer 3 (Lookalike Shield & First-Seen `pHash`):** Newer mimic channels display a `⚠ Unverified Lookalike` banner, and re-uploaded rips show `⚠ Earlier Original Detected (pHash)` pointing viewers to the original creator.
+
+---
+
+## 4. Viewer Guide: Discovery, Playback & Co-Seeding
+
+### Navigating & Customizing Themes
+- Use the top-bar theme switcher to pick **Obsidian Cinema** *(default dark)*, **Midnight Slate**, or **Daylight Light**.
+- Toggle the left sidebar (`☰`) between **Home**, **Shorts**, **Posts**, **Asset Drops**, **Subscriptions**, **History**, **Watch Later**, **Liked Videos**, and **Playlists**.
+
+### Finding Creators & Videos (Zero Central Search Server)
+- **Top Search Bar:** Search by title, spoken transcript word (`tantivy`), `@handle`, `#topic`, or paste a 64-character `ChannelId` / Peer Ticket JSON.
+- **Discovery Layers:** LocalPeer discovers peers simultaneously via **LAN mDNS**, **sharded `#topic` `iroh-gossip` rooms**, and **rotating 7-day BEP-44 BitTorrent Mainline DHT slots**.
+- **Importing Existing Subscriptions (100% Offline):** Go to **Subscriptions** and import:
+  - Google Takeout `subscriptions.csv`
+  - **FreeTube** `.db`
+  - **NewPipe** `.json`
+  - Standard **OPML** XML
+  LocalPeer polls unauthenticated public Atom RSS feeds locally (zero Google login) and automatically upgrades any mirrored video to native ad-free P2P playback!
+
+### Cinema Watch Player Controls & Hotkeys
+- **Instant Progressive 4K Seeking:** Powered by loopback HTTP `206` Bao chunk ranges—starts in ~1 second without downloading multi-GB files upfront.
+- **Quality Switcher:** Switch between uploaded renditions (`2160p AV1`, `1080p`, `720p`, etc.) while preserving your exact playback timestamp.
+- **Keyboard Shortcuts:** `Space` / `K` (Play/Pause), `J` (-10s), `L` (+10s), `T` (Theater Mode), `F` (Fullscreen), `M` (Mute).
+- **Interactive Features:** Clickable timestamp chapters, WebVTT captions, Watch Later, Playlists, transparent Likes/Dislikes, and threaded comments.
+
+### Controlling Your Co-Seeding Disk Budget
+- Open **Studio → 6. Customization → Storage Vault Manager**.
+- Toggle **Auto-Pin Subscribed Channels** on/off, slide your cache limit (`1 GiB – 500 GiB`), or click **Clear Cached Fan Blobs** (always preserves your own uploaded creations!).
+
+---
+
+## 5. Creator Studio: Publishing 4K Video, Devlogs & Asset Drops
+
+Click **+ Create** in the top bar (or open **Studio → 2. Content**):
+
+1. **Publish Video / Short / Audio:**
+   - Select your local `.mp4`, `.mkv`, `.webm`, `.mov`, or `.flac` file and optional 16:9 thumbnail + `.vtt` subtitles.
+   - Choose your encoding preset:
+     - **Keep Original (Instant Zero-Reencode):** Fastest if already rendered with faststart MP4/AV1/H.264.
+     - **Local GPU Optimize (`av1_nvenc` / `av1_amf` / `av1_qsv` / `videotoolbox`):** Uses your own GPU to produce crisp faststart streaming files at \$0 cloud cost.
+     - **Multi-Rendition Bundle:** Generates multiple quality tiers for the Watch Page Quality Switcher.
+   - Add `#topic` tags (automatically announces into those sharded `#topic` gossip & DHT rooms!) and optional timestamp chapters.
+2. **Publish Markdown Devlogs / Community Posts (`Posts` tab):**
+   - Write formatted Markdown articles, patch notes, or announcements signed by your Ed25519 key—stored and synced identically to videos.
+3. **Publish Signed Asset Drops (`Asset Drops` tab):**
+   - Distribute `.zip`, `.blend`, `.godot`, sample packs, PDFs, or game builds with automatic `X-LocalPeer-BLAKE3` integrity verification—free or gated behind an encrypted `XChaCha20-Poly1305` supporter pass (0% platform cut!).
+4. **Community & Human-to-Human Copyright Dispute Inbox (`Studio → 4. Community`):**
+   - Heart, Pin, or thread-hide comments inside your own videos (thread-scoped living-room moderation; never bans any user globally).
+   - Review and resolve signed peer-to-peer copyright notices directly creator-to-creator in the **Dispute Inbox**.
+
+---
+
+## 6. YouTube Lifeboat, Takeout Import & Two-Way Sync
+
+LocalPeer is designed to run **parallel** to YouTube—never forcing you to abandon your existing audience:
+
+1. **Google Takeout `.zip` Batch Import:** While your YouTube channel is active, export via Google Takeout and drop the `.zip` into **Studio → 2. Content → Batch Import** (or point at your local rendered Masters folder).
+2. **Paste Your 60-Second YouTube Lifeboat Link:** Copy `localpeer:@yourhandle#tag` from **Studio → 6. Customization** into your YouTube **About** bio. Anyone running LocalPeer or the included **MV3 Browser Companion** (`extensions/browser-companion`) is automatically routed to your P2P channel—even if YouTube ever terminates your account!
+3. **Two-Way & Outbox Folder Sync:** Configure an **Outbox Auto-Sync Folder** in Studio so any new video rendered by DaVinci Resolve / Premiere / OBS is automatically hashed, signed, and published into LocalPeer (with optional `localpeer_to_youtube`, `youtube_to_localpeer`, or `bidirectional` sync targets).
+
+---
+
+## 7. Live Streaming, Live Chat & 0%-Cut Donations (OBS + Browser)
+
+Open **Studio → Go Live (OBS / Web)**:
+
+### Option A — OBS Studio (Recommended for Pro Streams)
+1. In OBS → **Settings → Stream**, choose **Custom**:
+   - **Server:** `rtmp://127.0.0.1:19350/live`
+   - **Stream Key:** Copy the key shown in LocalPeer Studio.
+2. *(Optional)* Enter a secondary RTMP URL (e.g., Twitch/YouTube/Kick) for **single-encode `tee` simulcasting**—zero extra GPU load!
+3. Click **Start Broadcast** in LocalPeer, then **Start Streaming** in OBS. LocalPeer packages rolling 2-second CMAF/fMP4 P2P segments and streams them to viewers.
+
+### Option B — Browser Go-Live (Zero OBS Setup)
+- Click **Go Live From Browser** to stream your webcam or screen directly from the LocalPeer tab.
+
+### Live Chat, 0%-Cut SuperChats & OBS Overlay
+- Viewers send signed live chat messages (`Enter` to send), while creators can **Pin** or **Hide** messages inline.
+- **0%-Cut Ko-fi & Stripe Donation Webhooks:**
+  - Configure your secret webhook token in **Studio → Go Live → Donation Webhooks** (`POST /api/webhooks/kofi` or `/api/webhooks/stripe`; invalid tokens are rejected with `401`).
+  - Verified donations trigger color-coded **SuperChat tiers** (`cyan` / `emerald` / `amber`) inside live chat and emit Ed25519 creator-countersigned alerts to your **OBS Browser Source Overlay** (`http://127.0.0.1:<gateway_port>/obs-overlay`).
+- **Automatic Disk-Backed VOD Replay:** The instant you click **End Broadcast**, LocalPeer streams all ordered 2-second segments straight on disk (near-zero RAM even for 6-hour 4K streams!) into a permanent BLAKE3 VOD replay on your channel.
+
+---
+
+## 8. 0%-Cut Monetization: Sponsors & Encrypted Memberships
+
+Open **Studio → 5. Earn & Sponsors**:
+
+- **Hot-Swappable Sponsor Banner (0% Cut):** Enter your active sponsor name, headline, URL, and promo code, then click **Activate Across Catalog**. Every old and new video instantly updates its sponsor card without re-encoding a single video!
+- **0%-Cut Encrypted Memberships (`XChaCha20-Poly1305`):**
+  1. When uploading a supporter-only video or asset drop (or private company training video), select a **Member Tier**. LocalPeer encrypts the file locally before hashing.
+  2. Enter a paying supporter's (or employee's) 64-hex `ChannelId`, tier name, and duration, and click **Issue Membership Pass**.
+  3. Send them the generated X25519-sealed `LP_PASS1...` token—only their Ed25519 identity can unseal and stream/decrypt the content!
+- **Direct Payment Links:** Add Stripe, Ko-fi, PayPal, Patreon, Bitcoin Lightning `BOLT 12`, or Monero links directly onto your signed `ChannelProfile`.
+
+---
+
+## 9. 100% On-Device AI & MCP Agent Automation
+
+- **Local Whisper `.vtt` Captions:** Drop a GGML Whisper model (e.g., `ggml-base.en.bin`) into `<data_dir>/models/` to generate accurate `.vtt` subtitles and clickable auto-chapters 100% offline.
+- **Full-Transcript Instant Search (`tantivy`):** Every caption file is indexed locally so viewers can search inside spoken dialogue across your entire library with zero cloud API calls.
+- **Advisory Local Spam Shield:** Client-side heuristic labeling that *never* bans accounts globally and *never* filters channels you directly subscribed to.
+- **9 Built-In MCP Tools (`localpeerd`):** Connect Claude, Antigravity, Cursor, or local AI agents to `localpeerd` over MCP stdio/HTTP to inspect node status, vault stats, analytics, live status, publish posts, or swap sponsor slots automatically.
+
+---
+
+## 10. 24/7 Seedboxes, Custom `iroh-relay` & Scaling
+
+### 24/7 Always-On Seedbox (`localpeerd`)
+Keep your channel online 24/7 from a 5W Apple Mac Mini, Intel N100/N150 Mini PC, NAS, Raspberry Pi, or \$5/mo VPS:
+```bash
+# Direct CLI
+localpeerd --vault ./seedbox start --pin-budget-gb 100 --mirror <YOUR_64_HEX_CHANNEL_ID>
+
+# Docker Compose
+MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> PIN_BUDGET_GB=100 docker compose up -d
+```
+- **1-Click Home Server Stores:** See [`deploy/umbrel/localpeer/`](../deploy/umbrel/localpeer/), [`deploy/casaos/localpeer/`](../deploy/casaos/localpeer/), and [docs/HARDWARE_GUIDE.md](./HARDWARE_GUIDE.md).
+
+### Custom Self-Hosted `iroh-relay` & Passive Blossom/R2 Mirrors
+Open **Studio → 6. Customization → Network Scale**:
+- **Custom `iroh-relay`:** Deploy your own stateless TLS relay in 1 command using [`deploy/iroh-relay/docker-compose.yml`](../deploy/iroh-relay/docker-compose.yml) (`RELAY_DOMAIN=relay.yourdomain.com docker compose up -d`), then enter `https://relay.yourdomain.com` in **Relay Mode → Custom** (or launch with `--relay-url https://relay.yourdomain.com`).
+- **Passive Blossom / Cloudflare R2 Mirrors:** Paste one or more `https://` mirror base URLs serving `/{blake3_hex}` blobs. If all P2P seeders are ever offline or saturated during a viral spike, viewers seamlessly fall back to your mirror while **strictly verifying every byte against the BLAKE3 hash** (any 1-bit tamper is rejected!).
+- **Sharded `#topic` Discovery:** Join focused interest rooms (`#local-ai`, `#hardware`, `#rust`, `#gamedev`) directly from the **Network Scale** panel.
+
+---
+
+## 11. Troubleshooting & FAQ
+
+- **Port `4780` is already in use:** LocalPeer automatically chooses the next free port (`4780..=4795`), or pass `--port 4785` explicitly (great for running two channels side by side!).
+- **Browser shows "No videos found yet":** Click **+ Create** to publish your first video, subscribe to **`@localpeerdemos`**, or paste any online peer's 64-hex `ChannelId` / Peer Ticket in the search bar.
+- **Can I run two channels on the same PC (e.g., personal + `@localpeerdemos`)?** Yes! Launch the second instance with a separate `--data-dir`, `--handle`, and `--port`:
+  ```powershell
+  .\LocalPeer.exe --data-dir C:\LocalPeerDemos --handle localpeerdemos --port 4785
+  ```
+- **Does LocalPeer work behind strict corporate firewalls?** Yes — ~85–90% of connections punch directly over UDP/QUIC, and strict NATs automatically fail over to `iroh-relay` (or your company's own self-hosted `iroh-relay` inside your VPC/LAN).
+- **Need help or found a bug?** Open an issue at https://github.com/ricafort/LocalPeer/issues.

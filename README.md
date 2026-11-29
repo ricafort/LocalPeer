@@ -6,6 +6,8 @@
 
 Creators run LocalPeer **alongside YouTube today** as free **Channel Insurance**: publish 4K videos, live streams, playlists, and 0%-cut members-only episodes directly from your own hardware—with zero central servers, zero cloud hosting bills, and zero automated AI account bans.
 
+> **Documentation:** [Ultimate User Manual (`docs/USER_MANUAL.md`)](./docs/USER_MANUAL.md) · [Channel Security & Domain Verification](./docs/CHANNEL_SECURITY_GUIDE.md) · [24/7 Hardware & Seedbox Guide](./docs/HARDWARE_GUIDE.md) · [Protocol Spec (`SPEC.md`)](./SPEC.md)
+
 ---
 
 ## Screenshots (Live Desktop & Studio Preview)
