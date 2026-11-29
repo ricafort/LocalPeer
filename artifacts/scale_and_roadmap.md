@@ -75,17 +75,17 @@
 
 ## 4. Master Prioritized To-Do List (Engineering, Releases, Hardware & GTM)
 
-### Phase 1 — Immediate Release (`v0.4.2` — Ship What Is Already Built on `main`)
-*Note: Commits `8c2f316` → `83cef52` are already pushed to `main` and pass 33/33 offline tests, but are not yet packaged in a GitHub Release zip.*
-- [ ] **Cut & Publish `v0.4.2` Windows Release** via `.\scripts\build-release.ps1` + `gh release create v0.4.2` (ships Obsidian Cinema 3-theme UI, custom SVG prism logo, `PeerDto` hex/`@handle` fix, YouTube-Live-grade Live Chat + Ko-fi/Stripe Donations webhooks, Sponsorship & Hardware Guide).
-- [ ] **Update `docs/index.html` download links** from `v0.4.1` to `v0.4.2` (or `/releases/latest/download/...` permanent links).
-- [ ] **Record 60–90s Founder Demo Video** (Obsidian Cinema UI, 1-click Recovery Key backup, 4K local GPU publish, LAN P2P scrub, Live Chat + SuperChat test alert, offline Takeout/YouTube sync).
+### Phase 1 — Immediate Release (`v0.4.2` — Shipped on GitHub Releases)
+- [x] **Cut & Publish `v0.4.2` Windows Release** via `.\scripts\build-release.ps1` + `gh release create v0.4.2` (`https://github.com/ricafort/LocalPeer/releases/tag/v0.4.2`, SHA-256 `c8b97b4b56c669ae3bc76a6da6ff360328bf9d00a743cd3934e79cfdb1b49042`).
+- [x] **Permanent `/releases/latest/download/...` links verified** in `docs/index.html` and `README.md`.
+- [x] **15-Slide Investor & Partner Deck + 90s 1080p Pitch Trailer + Scripts** saved in `artifacts/`.
+- [ ] **Record 60–90s Live Founder Screen Demo** (Obsidian Cinema UI, 1-click Recovery Key backup, 4K local GPU publish, LAN P2P scrub, Live Chat + SuperChat test alert).
 - [ ] **Post `v0.4.2` Showcase to `iroh` (`n0`) Discord `#showcase`** + `r/selfhosted`, `r/LocalLLaMA`, `r/rust`, and Hacker News (`Show HN`).
 - [ ] **Verify GitHub Sponsors Profile** is live & linked cleanly to `.github/FUNDING.yml` (`ricafort`).
 
 ### Phase 2 — Scale Foundations & Multi-Platform (`v0.5.0`)
-- [ ] **Disk-Backed Live VOD Finalization (`live.rs`):** Eliminate in-memory `Vec<u8>` segment buffering so multi-hour 4K livestreams use near-zero RAM.
-- [ ] **Multi-Peer Swarm Fetching + Blossom/R2 Mirror Fallback (`gateway.rs`):** Fetch missing 2 MiB Bao windows from co-seeding fans/seedboxes first, falling back to creator-owned HTTP `blossom_mirrors` on P2P saturation.
+- [x] **Disk-Backed Live VOD Finalization (`live.rs`):** Eliminated in-memory `Vec<u8>` segment buffering (`BTreeMap<u64, iroh_blobs::Hash>` + streaming on-disk concatenation so multi-hour 4K livestreams use near-zero RAM).
+- [x] **Multi-Peer Swarm Fetching + Blossom/R2 Mirror Fallback (`gateway.rs` & `node.rs`):** Fetches missing 2 MiB Bao windows from co-seeding fans/seedboxes first (offloading creator's upload pipe and failing over seamlessly if the creator goes offline), falling back to BLAKE3-verified passive HTTP `blossom_mirrors` (proven by 3-node swarm & tamper-rejection offline tests).
 - [ ] **Custom `iroh-relay` Settings UI + `deploy/iroh-relay/docker-compose.yml`:** Let power users, companies, and community volunteers configure or self-host relays cleanly.
 - [ ] **Sharded `#topic` Gossip & Sharded BEP-44 DHT Discovery (`discovery.rs` / `dht.rs`):** Prevent global topic noise as node counts grow past 5,000+.
 - [ ] **macOS (Apple Silicon M1–M4) & Linux (`x86_64` + `arm64`) Release Builds:** Unlock Mac Mini 24/7 seedboxes and Raspberry Pi / Linux Mini PC adopters (unblocking hardware partnerships).

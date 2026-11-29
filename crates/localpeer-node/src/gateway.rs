@@ -14,8 +14,10 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::SeekFrom;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -30,7 +32,7 @@ use iroh_blobs::api::Store;
 use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use localpeer_proto::{BlobHash, ChannelId, SignedBoost};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
 use tokio_util::io::ReaderStream;
@@ -46,10 +48,30 @@ const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 /// and scrub anywhere on the timeline immediately instead of waiting for the entire file.
 const PROGRESSIVE_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Source hint enabling on-demand Bao chunk-range streaming for a remote blob.
-#[derive(Clone, Copy, Debug)]
+/// Per-peer QUIC connect + Bao chunk-range fetch timeout before failing over to the next
+/// co-seeder or passive Blossom HTTP mirror.
+const PEER_FETCH_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Bounded HTTP timeout when pulling a verified fallback blob from a passive Blossom/R2 mirror.
+const BLOSSOM_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Monotonic counter ensuring concurrent Blossom fallback staging files never collide.
+static MIRROR_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Multi-source hint enabling on-demand Bao chunk-range swarming + Blossom HTTP fallback.
+///
+/// Why multiple sources instead of a single creator:
+/// On a popular video, a creator's home upload pipe saturates quickly. Tracking co-seeding
+/// fans/seedboxes (`seeders`) plus optional creator-owned passive HTTP/R2 mirrors
+/// (`blossom_mirrors`) lets `HttpRangeGateway` offload the creator and keep playback working
+/// even if the creator's laptop goes offline, while still verifying every byte with BLAKE3.
+#[derive(Clone, Debug)]
 pub struct RemoteBlobHint {
     pub creator: ChannelId,
+    /// Additional co-seeding peers (fans, seedboxes) known to hold this blob.
+    pub seeders: Vec<ChannelId>,
+    /// Optional passive HTTP/Blossom/Cloudflare R2 mirror base URLs (BUD-01 `/{blake3_hex}`).
+    pub blossom_mirrors: Vec<String>,
     pub total_size: u64,
 }
 
@@ -62,12 +84,13 @@ struct GatewayState {
     remote_hints: Arc<RwLock<HashMap<BlobHash, RemoteBlobHint>>>,
     inflight_locks: Arc<Mutex<HashMap<BlobHash, Arc<Mutex<()>>>>>,
     bytes_fetched: Arc<AtomicU64>,
+    http_client: reqwest::Client,
 }
 
 /// Handle to a running loopback HTTP `206` gateway.
 pub struct HttpRangeGateway {
     addr: SocketAddr,
-    remote_hints: Arc<RwLock<HashMap<BlobHash, RemoteBlobHint>>>,
+    state: GatewayState,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
@@ -89,21 +112,27 @@ impl HttpRangeGateway {
             .local_addr()
             .map_err(|e| NodeError::Transport(format!("gateway local_addr: {e}")))?;
 
+        let http_client = reqwest::Client::builder()
+            .timeout(BLOSSOM_FETCH_TIMEOUT)
+            .build()
+            .map_err(|e| NodeError::Transport(format!("build blossom fallback http client: {e}")))?;
+
         let remote_hints = Arc::new(RwLock::new(HashMap::new()));
         let state = GatewayState {
             blobs,
             boost_tx,
             endpoint,
             discovery,
-            remote_hints: remote_hints.clone(),
+            remote_hints,
             inflight_locks: Arc::new(Mutex::new(HashMap::new())),
             bytes_fetched,
+            http_client,
         };
         let app = Router::new()
             .route("/blob/{hash}", get(serve_blob_range))
             .route("/obs-alerts", get(serve_obs_alerts))
             .route("/obs-overlay", get(serve_obs_overlay))
-            .with_state(state);
+            .with_state(state.clone());
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         tokio::spawn(async move {
@@ -115,15 +144,75 @@ impl HttpRangeGateway {
 
         Ok(Self {
             addr: local_addr,
-            remote_hints,
+            state,
             shutdown_tx: Some(shutdown_tx),
         })
     }
 
-    /// Register a remote creator & expected byte size so `GET /blob/{hash}` can fetch
-    /// missing Bao chunk ranges lazily on demand over QUIC without downloading the whole file.
-    pub async fn register_remote_hint(&self, hash: BlobHash, hint: RemoteBlobHint) {
-        self.remote_hints.write().await.insert(hash, hint);
+    /// Register or merge a remote blob source hint (creator, co-seeders, passive Blossom mirrors,
+    /// and expected byte size) so `GET /blob/{hash}` can swarm missing Bao chunks lazily on demand.
+    pub async fn register_remote_hint(&self, hash: BlobHash, mut hint: RemoteBlobHint) {
+        let mut hints = self.state.remote_hints.write().await;
+        if let Some(existing) = hints.get(&hash) {
+            // Preserve previously discovered co-seeders & mirrors when refreshing a hint.
+            for s in &existing.seeders {
+                if !hint.seeders.contains(s) {
+                    hint.seeders.push(*s);
+                }
+            }
+            for m in &existing.blossom_mirrors {
+                if !hint.blossom_mirrors.contains(m) {
+                    hint.blossom_mirrors.push(m.clone());
+                }
+            }
+            if hint.total_size == 0 {
+                hint.total_size = existing.total_size;
+            }
+        }
+        hints.insert(hash, hint);
+    }
+
+    /// Record an additional co-seeding peer (fan or 24/7 seedbox) known to hold `hash`.
+    pub async fn add_blob_seeder(&self, hash: BlobHash, seeder: ChannelId) {
+        let mut hints = self.state.remote_hints.write().await;
+        if let Some(existing) = hints.get_mut(&hash) {
+            if !existing.seeders.contains(&seeder) {
+                existing.seeders.push(seeder);
+            }
+        } else {
+            hints.insert(
+                hash,
+                RemoteBlobHint {
+                    creator: seeder,
+                    seeders: vec![seeder],
+                    blossom_mirrors: Vec::new(),
+                    total_size: 0,
+                },
+            );
+        }
+    }
+
+    /// Prefetch an inclusive byte range (`start..=end`) using the full multi-peer swarming +
+    /// Blossom HTTP mirror fallback pipeline. Used by `prepare_progressive_stream` to warm the
+    /// initial faststart header without duplicating transport failover logic.
+    pub async fn prefetch_range(
+        &self,
+        hash: BlobHash,
+        start: u64,
+        end: u64,
+    ) -> Result<(), NodeError> {
+        let hint = self
+            .state
+            .remote_hints
+            .read()
+            .await
+            .get(&hash)
+            .cloned()
+            .ok_or_else(|| NodeError::NotFound(format!("no remote hint registered for {hash}")))?;
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*hash.as_bytes());
+        ensure_range_present(&self.state, hash, iroh_hash, &hint, start, end)
+            .await
+            .map_err(NodeError::Transport)
     }
 
     /// Loopback socket address (`127.0.0.1:<port>`).
@@ -155,7 +244,146 @@ impl Drop for HttpRangeGateway {
     }
 }
 
-/// Fetches only the missing Bao chunks covering `start..=end` from `hint.creator` into `FsStore`.
+/// Build an ordered, deduplicated list of candidate P2P peers for `hint`.
+///
+/// Strategy: prioritize directly-addressed / online co-seeding fans & seedboxes first to
+/// offload the creator's residential upload pipe, then fall back to `hint.creator`, and
+/// finally any remaining seeders requiring DHT lookup.
+fn ordered_candidate_peers(
+    discovery: &NetworkDiscoveryState,
+    hint: &RemoteBlobHint,
+) -> Vec<ChannelId> {
+    let mut ordered = Vec::with_capacity(hint.seeders.len() + 1);
+    let mut push_unique = |ch: ChannelId| {
+        if !ordered.contains(&ch) {
+            ordered.push(ch);
+        }
+    };
+
+    // 1. Directly addressed co-seeders first (LAN/seedbox/fan offload)
+    for seeder in &hint.seeders {
+        if *seeder != hint.creator && discovery.known_peer_addr(seeder).is_some() {
+            push_unique(*seeder);
+        }
+    }
+    // 2. Creator directly
+    push_unique(hint.creator);
+    // 3. Remaining seeders (DHT/relay lookup)
+    for seeder in &hint.seeders {
+        push_unique(*seeder);
+    }
+    ordered
+}
+
+/// Stream a blob from creator-owned passive HTTP/Blossom/R2 mirrors (`{base}/{blake3_hex}`),
+/// verifying the exact BLAKE3 root hash chunk-by-chunk on disk before importing into `FsStore`.
+///
+/// Security invariants:
+/// - Only `http://` and `https://` mirror URLs are permitted.
+/// - Never buffers the full video in RAM; streams chunks into a temp file while hashing.
+/// - Enforces `expected_size` ceiling (when > 0) so a rogue mirror cannot exhaust viewer disk.
+/// - Any 1-bit mismatch against `blob_hash` deletes the temp file and rejects the mirror.
+async fn fetch_from_blossom_mirrors(
+    state: &GatewayState,
+    blob_hash: BlobHash,
+    mirrors: &[String],
+    expected_size: u64,
+) -> Result<(), String> {
+    let blob_hex = blob_hash.to_hex();
+    let mut last_err = String::from("no valid blossom mirrors configured");
+
+    for raw_base in mirrors {
+        let base = raw_base.trim().trim_end_matches('/');
+        let lower = base.to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            last_err = format!("rejected non-http(s) mirror URL '{base}'");
+            continue;
+        }
+        let url = format!("{base}/{blob_hex}");
+
+        let resp = match state.http_client.get(&url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = format!("mirror {url} returned HTTP {}", r.status());
+                continue;
+            }
+            Err(e) => {
+                last_err = format!("mirror {url} request failed: {e}");
+                continue;
+            }
+        };
+
+        let tmp_path = temp_mirror_path(&blob_hex);
+        let stream_res = async {
+            let mut file = tokio::fs::File::create(&tmp_path)
+                .await
+                .map_err(|e| format!("create mirror temp file: {e}"))?;
+            let mut hasher = blake3::Hasher::new();
+            let mut written: u64 = 0;
+            let mut body_stream = resp.bytes_stream();
+
+            while let Some(chunk_res) = body_stream.next().await {
+                let chunk = chunk_res.map_err(|e| format!("read mirror chunk from {url}: {e}"))?;
+                written = written.saturating_add(chunk.len() as u64);
+                if expected_size > 0 && written > expected_size {
+                    return Err(format!(
+                        "mirror {url} exceeded expected blob size ({written} > {expected_size})"
+                    ));
+                }
+                hasher.update(&chunk);
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|e| format!("write mirror chunk: {e}"))?;
+            }
+            file.flush()
+                .await
+                .map_err(|e| format!("flush mirror temp file: {e}"))?;
+            drop(file);
+
+            let computed = hasher.finalize();
+            if computed.as_bytes() != blob_hash.as_bytes() {
+                return Err(format!(
+                    "BLAKE3 tamper detected from mirror {url}: expected {blob_hex}, got {}",
+                    computed.to_hex()
+                ));
+            }
+
+            let abs_path = std::fs::canonicalize(&tmp_path).unwrap_or_else(|_| tmp_path.clone());
+            state
+                .blobs
+                .blobs()
+                .add_path(&abs_path)
+                .with_tag()
+                .await
+                .map_err(|e| format!("import verified mirror blob into FsStore: {e}"))?;
+
+            state.bytes_fetched.fetch_add(written, Ordering::Relaxed);
+            Ok::<(), String>(())
+        }
+        .await;
+
+        // Always delete the staging temp file regardless of verification outcome.
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+
+        match stream_res {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = e,
+        }
+    }
+
+    Err(last_err)
+}
+
+fn temp_mirror_path(blob_hex: &str) -> PathBuf {
+    let seq = MIRROR_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let short = &blob_hex[..blob_hex.len().min(16)];
+    std::env::temp_dir().join(format!("localpeer-mirror-{short}-{pid}-{seq}.bin"))
+}
+
+/// Fetches only the missing Bao chunks covering `start..=end` from co-seeding P2P peers
+/// (failing over across `hint.seeders` + `hint.creator`), and if all P2P sources fail,
+/// falls back to BLAKE3-verified passive HTTP/Blossom mirrors (`hint.blossom_mirrors`).
 ///
 /// Tricky concurrency detail:
 /// Browsers frequently issue overlapping HTTP byte-range requests during seeks. Serializing
@@ -165,7 +393,7 @@ async fn ensure_range_present(
     state: &GatewayState,
     blob_hash: BlobHash,
     iroh_hash: iroh_blobs::Hash,
-    hint: RemoteBlobHint,
+    hint: &RemoteBlobHint,
     start: u64,
     end: u64,
 ) -> Result<(), String> {
@@ -197,35 +425,71 @@ async fn ensure_range_present(
         Ok(BlobStatus::NotFound) | Err(_) => {}
     }
 
-    let peer_addr = match state.discovery.known_peer_addr(&hint.creator) {
-        Some(addr) => addr,
-        None => {
-            let ep_id = EndpointId::from_bytes(hint.creator.as_bytes())
-                .map_err(|e| format!("invalid creator EndpointId: {e}"))?;
-            EndpointAddr::from(ep_id)
-        }
-    };
+    let candidates = ordered_candidate_peers(&state.discovery, hint);
+    let mut p2p_errors = Vec::new();
 
-    let conn = state
-        .endpoint
-        .connect(peer_addr, iroh_blobs::ALPN)
-        .await
-        .map_err(|e| format!("dial creator for progressive range: {e}"))?;
+    for peer_ch in candidates {
+        let peer_addr = match state.discovery.known_peer_addr(&peer_ch) {
+            Some(addr) => addr,
+            None => match EndpointId::from_bytes(peer_ch.as_bytes()) {
+                Ok(ep_id) => EndpointAddr::from(ep_id),
+                Err(e) => {
+                    p2p_errors.push(format!("{}: invalid EndpointId ({e})", peer_ch.to_hex()));
+                    continue;
+                }
+            },
+        };
 
-    let req = GetRequest::blob_ranges(iroh_hash, needed);
-    let res = state
-        .blobs
-        .remote()
-        .execute_get(conn.clone(), req)
-        .complete()
+        let fetch_attempt = tokio::time::timeout(PEER_FETCH_TIMEOUT, async {
+            let conn = state
+                .endpoint
+                .connect(peer_addr, iroh_blobs::ALPN)
+                .await
+                .map_err(|e| format!("dial failed: {e}"))?;
+            let req = GetRequest::blob_ranges(iroh_hash, needed.clone());
+            let res = state
+                .blobs
+                .remote()
+                .execute_get(conn.clone(), req)
+                .complete()
+                .await;
+            conn.close(0u32.into(), b"range-done");
+            res.map_err(|e| format!("bao range fetch failed: {e}"))
+        })
         .await;
-    conn.close(0u32.into(), b"range-done");
 
-    res.map_err(|e| format!("fetch progressive range {start}..={end}: {e}"))?;
-    state
-        .bytes_fetched
-        .fetch_add(end - start + 1, Ordering::Relaxed);
-    Ok(())
+        match fetch_attempt {
+            Ok(Ok(_stats)) => {
+                state
+                    .bytes_fetched
+                    .fetch_add(end - start + 1, Ordering::Relaxed);
+                return Ok(());
+            }
+            Ok(Err(e)) => p2p_errors.push(format!("{}: {e}", &peer_ch.to_hex()[..12])),
+            Err(_) => p2p_errors.push(format!("{}: timed out", &peer_ch.to_hex()[..12])),
+        }
+    }
+
+    // All P2P seeders failed or timed out — try passive Blossom/R2 HTTP mirrors if configured.
+    if !hint.blossom_mirrors.is_empty() {
+        match fetch_from_blossom_mirrors(state, blob_hash, &hint.blossom_mirrors, hint.total_size)
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(mirror_err) => {
+                return Err(format!(
+                    "all P2P peers failed ({}) and Blossom mirror fallback failed ({mirror_err})",
+                    p2p_errors.join("; ")
+                ));
+            }
+        }
+    }
+
+    Err(format!(
+        "fetch progressive range {start}..={end} failed across all {} P2P candidate(s): {}",
+        p2p_errors.len(),
+        p2p_errors.join("; ")
+    ))
 }
 
 /// Serves `GET /blob/{hash}` with RFC 9110 `Accept-Ranges: bytes`, `206 Partial Content`,
@@ -240,16 +504,16 @@ async fn serve_blob_range(
     };
     let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
 
-    let remote_hint = state.remote_hints.read().await.get(&blob_hash).copied();
+    let remote_hint = state.remote_hints.read().await.get(&blob_hash).cloned();
     let (is_complete, total_size) = match state.blobs.blobs().status(iroh_hash).await {
         Ok(BlobStatus::Complete { size }) => (true, size),
         Ok(BlobStatus::Partial { size }) => {
-            match size.or_else(|| remote_hint.map(|h| h.total_size)) {
+            match size.or_else(|| remote_hint.as_ref().map(|h| h.total_size)) {
                 Some(sz) => (false, sz),
                 None => return (StatusCode::NOT_FOUND, "blob size unknown").into_response(),
             }
         }
-        Ok(BlobStatus::NotFound) => match remote_hint {
+        Ok(BlobStatus::NotFound) => match remote_hint.as_ref() {
             Some(h) if h.total_size > 0 => (false, h.total_size),
             _ => return (StatusCode::NOT_FOUND, "blob not complete locally").into_response(),
         },
@@ -299,7 +563,7 @@ async fn serve_blob_range(
             end = window_end;
             status = StatusCode::PARTIAL_CONTENT;
         }
-        if let Some(hint) = remote_hint
+        if let Some(ref hint) = remote_hint
             && let Err(e) = ensure_range_present(&state, blob_hash, iroh_hash, hint, start, end).await
         {
             return (StatusCode::BAD_GATEWAY, e).into_response();

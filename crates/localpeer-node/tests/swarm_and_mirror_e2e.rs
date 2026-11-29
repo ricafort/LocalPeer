@@ -1,0 +1,262 @@
+//! 100% offline `v0.5.0` scale integration tests:
+//! 1. 3-Node Multi-Peer Bao Chunk Swarming: Creator publishes -> Co-Seeder pins ->
+//!    Creator shuts down completely -> New Viewer streams & seeks mid-file from Co-Seeder.
+//! 2. Passive Blossom HTTP Mirror Fallback + Zero-Trust BLAKE3 Tamper Rejection:
+//!    Creator goes offline -> Tampered mirror is strictly rejected -> Valid loopback
+//!    Blossom mirror serves exact BLAKE3-verified bytes and hydrates viewer's local vault.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::Path;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use localpeer_node::{LocalPeerNode, NodeConfig, RelaySetting};
+use localpeer_proto::{MediaKind, SigningIdentity};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+fn offline_config(dir: &TempDir) -> NodeConfig {
+    NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        relay: RelaySetting::Disabled,
+        enable_mdns: false,
+        enable_mainline_dht: false,
+        public_discovery: false,
+        ..NodeConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn three_node_multi_peer_swarm_streams_after_creator_goes_offline() {
+    let dir_a = TempDir::new().expect("tempdir a");
+    let dir_b = TempDir::new().expect("tempdir b");
+    let dir_c = TempDir::new().expect("tempdir c");
+
+    let creator_id = SigningIdentity::from_seed([0x61; 32]);
+    let seeder_id = SigningIdentity::from_seed([0x62; 32]);
+    let viewer_id = SigningIdentity::from_seed([0x63; 32]);
+
+    let node_a = LocalPeerNode::start(creator_id, offline_config(&dir_a))
+        .await
+        .expect("start creator node a");
+    let node_b = LocalPeerNode::start(seeder_id, offline_config(&dir_b))
+        .await
+        .expect("start co-seeder node b");
+    let node_c = LocalPeerNode::start(viewer_id, offline_config(&dir_c))
+        .await
+        .expect("start viewer node c");
+
+    // 1. Creator publishes a deterministic 512 KiB video payload.
+    let total_size = 512 * 1024usize;
+    let payload: Vec<u8> = (0..total_size)
+        .map(|i| ((i.wrapping_mul(31) ^ (i >> 8)) & 0xFF) as u8)
+        .collect();
+    let media_path = dir_a.path().join("viral-4k.mp4");
+    std::fs::write(&media_path, &payload).expect("write viral video");
+
+    let env = node_a
+        .publish_media_with_thumbnail(
+            &media_path,
+            None,
+            "Viral Swarm Test".to_string(),
+            "Co-seeded across peers".to_string(),
+            MediaKind::Video,
+            Some("viral-swarm".to_string()),
+            vec!["swarm".to_string()],
+            Some(120_000),
+        )
+        .await
+        .expect("publish viral video");
+    let blob = env.payload.renditions[0].blob;
+    let creator_ch = node_a.channel_id();
+    let seeder_ch = node_b.channel_id();
+
+    // 2. Co-seeder Node B connects to Creator Node A and pins the full video blob.
+    let ticket_a = serde_json::to_string(&node_a.endpoint_addr()).expect("ticket a");
+    node_b
+        .connect_and_discover_peer(&ticket_a)
+        .await
+        .expect("seeder discovers creator");
+    let fetched_by_b = node_b
+        .ensure_blob_available(creator_ch, blob)
+        .await
+        .expect("seeder fetches blob from creator");
+    assert!(fetched_by_b, "seeder should fetch full blob from creator");
+
+    // 3. Creator shuts down completely! Only co-seeder Node B still has the blob.
+    node_a.shutdown().await.expect("shutdown creator node a");
+
+    // 4. Viewer Node C learns about co-seeder Node B, registers B as a co-seeder for `blob`,
+    //    and streams both the faststart header AND a mid-file HTTP 206 seek seamlessly!
+    let ticket_b = serde_json::to_string(&node_b.endpoint_addr()).expect("ticket b");
+    node_c
+        .connect_and_discover_peer(&ticket_b)
+        .await
+        .expect("viewer discovers co-seeder");
+
+    node_c
+        .register_remote_stream_with_sources(
+            creator_ch,
+            blob,
+            total_size as u64,
+            vec![seeder_ch],
+            vec![],
+        )
+        .await;
+
+    let prepared = node_c
+        .prepare_progressive_stream(creator_ch, blob, total_size as u64)
+        .await
+        .expect("viewer must fail over cleanly to co-seeder when creator is offline");
+    assert!(prepared);
+
+    let client = reqwest::Client::new();
+    let url = node_c.http_blob_url(&blob);
+
+    // Mid-file seek past the initial 256 KiB prefetch window
+    let seek_start = 300_000usize;
+    let seek_end = 365_535usize;
+    let resp = client
+        .get(&url)
+        .header("Range", format!("bytes={seek_start}-{seek_end}"))
+        .send()
+        .await
+        .expect("mid-file range request");
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    let body = resp.bytes().await.expect("read seek bytes");
+    assert_eq!(body.as_ref(), &payload[seek_start..=seek_end]);
+
+    node_c.shutdown().await.expect("shutdown viewer");
+    node_b.shutdown().await.expect("shutdown seeder");
+}
+
+async fn spawn_mock_blossom(expected_hex: String, body: Vec<u8>) -> String {
+    let expected = Arc::new(expected_hex);
+    let data = Arc::new(body);
+    let app = Router::new().route(
+        "/{hash}",
+        get(move |Path(hash): Path<String>| {
+            let expected = expected.clone();
+            let data = data.clone();
+            async move {
+                if hash == *expected {
+                    (StatusCode::OK, (*data).clone()).into_response()
+                } else {
+                    (StatusCode::NOT_FOUND, "blob not found").into_response()
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock blossom");
+    let addr = listener.local_addr().expect("mock blossom addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn passive_blossom_mirror_fallback_verifies_blake3_and_rejects_tampering() {
+    let dir_a = TempDir::new().expect("tempdir a");
+    let dir_b = TempDir::new().expect("tempdir b");
+
+    let creator_id = SigningIdentity::from_seed([0x71; 32]);
+    let viewer_id = SigningIdentity::from_seed([0x72; 32]);
+
+    let node_a = LocalPeerNode::start(creator_id, offline_config(&dir_a))
+        .await
+        .expect("start creator");
+    let node_b = LocalPeerNode::start(viewer_id, offline_config(&dir_b))
+        .await
+        .expect("start viewer");
+
+    let total_size = 128 * 1024usize;
+    let payload: Vec<u8> = (0..total_size)
+        .map(|i| ((i.wrapping_mul(17) + 7) & 0xFF) as u8)
+        .collect();
+    let media_path = dir_a.path().join("archived-vod.mp4");
+    std::fs::write(&media_path, &payload).expect("write vod");
+
+    let env = node_a
+        .publish_media_with_thumbnail(
+            &media_path,
+            None,
+            "Blossom Fallback VOD".to_string(),
+            "Backed by passive HTTP mirror".to_string(),
+            MediaKind::Video,
+            Some("blossom-vod".to_string()),
+            vec!["archive".to_string()],
+            Some(60_000),
+        )
+        .await
+        .expect("publish vod");
+    let blob = env.payload.renditions[0].blob;
+    let blob_hex = blob.to_hex();
+    let creator_ch = node_a.channel_id();
+
+    // Shut down creator so zero P2P seeders are reachable.
+    node_a.shutdown().await.expect("shutdown creator");
+
+    // 1. Tampered mirror (1 single byte flipped) MUST be rejected by BLAKE3 verification!
+    let mut tampered = payload.clone();
+    tampered[42_000] ^= 0xFF;
+    let bad_mirror = spawn_mock_blossom(blob_hex.clone(), tampered).await;
+
+    node_b
+        .register_remote_stream_with_sources(
+            creator_ch,
+            blob,
+            total_size as u64,
+            vec![],
+            vec![bad_mirror],
+        )
+        .await;
+
+    let tamper_res = node_b
+        .prepare_progressive_stream(creator_ch, blob, total_size as u64)
+        .await;
+    assert!(
+        tamper_res.is_err(),
+        "tampered Blossom mirror bytes must be rejected"
+    );
+    let err_msg = tamper_res.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("BLAKE3 tamper"),
+        "expected BLAKE3 tamper error, got: {err_msg}"
+    );
+
+    // 2. Valid mirror serves exact bytes -> verified, imported into viewer's FsStore, and playable!
+    let good_mirror = spawn_mock_blossom(blob_hex, payload.clone()).await;
+    node_b
+        .register_remote_stream_with_sources(
+            creator_ch,
+            blob,
+            total_size as u64,
+            vec![],
+            vec![good_mirror],
+        )
+        .await;
+
+    let ok = node_b
+        .prepare_progressive_stream(creator_ch, blob, total_size as u64)
+        .await
+        .expect("valid Blossom mirror should succeed when all P2P peers are offline");
+    assert!(ok);
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(node_b.http_blob_url(&blob))
+        .header("Range", "bytes=65536-98303")
+        .send()
+        .await
+        .expect("range request after mirror hydration");
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    let slice = resp.bytes().await.expect("read mirror-hydrated slice");
+    assert_eq!(slice.as_ref(), &payload[65536..=98303]);
+
+    node_b.shutdown().await.expect("shutdown viewer");
+}

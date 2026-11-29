@@ -14,7 +14,7 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey};
 use iroh_blobs::api::Store;
-use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
+use iroh_blobs::protocol::GetRequest;
 use iroh_blobs::store::fs::FsStore;
 use iroh_blobs::{BlobsProtocol, HashAndFormat};
 use iroh_gossip::{Event as GossipEvent, Gossip, GossipSender};
@@ -1362,24 +1362,144 @@ impl LocalPeerNode {
     }
 
     /// Register a remote blob source with the local HTTP `206` gateway so any subsequent
-    /// byte-range requests (`Range: bytes=start-end`) lazily fetch only the needed Bao chunks
-    /// over QUIC without downloading the full multi-GB file upfront.
+    /// byte-range requests (`Range: bytes=start-end`) lazily swarm only the needed Bao chunks
+    /// across co-seeding peers + creator (with automatic passive Blossom/R2 HTTP fallback if
+    /// configured on the creator's signed `ChannelProfile`).
     pub async fn register_remote_stream(
         &self,
         creator: ChannelId,
         blob: BlobHash,
         total_size: u64,
     ) {
+        let blossom_mirrors = self
+            .store
+            .get_channel_profile(&creator)
+            .await
+            .ok()
+            .flatten()
+            .map(|env| env.payload.blossom_mirrors)
+            .unwrap_or_default();
+
         self.gateway
-            .register_remote_hint(blob, RemoteBlobHint { creator, total_size })
+            .register_remote_hint(
+                blob,
+                RemoteBlobHint {
+                    creator,
+                    seeders: Vec::new(),
+                    blossom_mirrors,
+                    total_size,
+                },
+            )
             .await;
     }
 
+    /// Register a remote blob with explicit co-seeding peers and/or passive Blossom/R2 HTTP
+    /// fallback mirrors (merging with any previously recorded seeders for `blob`).
+    pub async fn register_remote_stream_with_sources(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        total_size: u64,
+        seeders: Vec<ChannelId>,
+        mut blossom_mirrors: Vec<String>,
+    ) {
+        if let Ok(Some(env)) = self.store.get_channel_profile(&creator).await {
+            for m in env.payload.blossom_mirrors {
+                if !blossom_mirrors.contains(&m) {
+                    blossom_mirrors.push(m);
+                }
+            }
+        }
+        self.gateway
+            .register_remote_hint(
+                blob,
+                RemoteBlobHint {
+                    creator,
+                    seeders,
+                    blossom_mirrors,
+                    total_size,
+                },
+            )
+            .await;
+    }
+
+    /// Record an additional co-seeding peer (fan or 24/7 seedbox) holding `blob` so
+    /// `HttpRangeGateway` can offload the creator's upload pipe and fail over seamlessly
+    /// if the creator goes offline.
+    pub async fn register_blob_seeder(&self, blob: BlobHash, seeder: ChannelId) {
+        self.gateway.add_blob_seeder(blob, seeder).await;
+    }
+
+    /// Update the local creator's signed `ChannelProfile` with passive Blossom / Cloudflare R2
+    /// HTTP fallback mirror base URLs (e.g., `["https://cdn.example.com/blobs"]`).
+    /// Viewers always verify every downloaded byte against the exact BLAKE3 `BlobHash`.
+    pub async fn set_blossom_mirrors(
+        &self,
+        mirrors: Vec<String>,
+    ) -> Result<SignedEnvelope<ChannelProfile>, NodeError> {
+        let mut sanitized = Vec::new();
+        for raw in mirrors {
+            let trimmed = raw.trim().trim_end_matches('/').to_string();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                if !sanitized.contains(&trimmed) {
+                    sanitized.push(trimmed);
+                }
+            } else if !trimmed.is_empty() {
+                return Err(NodeError::Storage(format!(
+                    "blossom mirror URL must start with http:// or https://: {trimmed}"
+                )));
+            }
+        }
+
+        let existing = self
+            .store
+            .get_channel_profile(&self.identity.channel_id())
+            .await
+            .ok()
+            .flatten()
+            .map(|e| e.payload);
+        let now = unix_now();
+        let next_seq = existing
+            .as_ref()
+            .map(|p| p.seq.saturating_add(1).max(now))
+            .unwrap_or(now);
+        let profile = match existing {
+            Some(mut p) => {
+                p.blossom_mirrors = sanitized;
+                p.seq = next_seq;
+                p
+            }
+            None => ChannelProfile {
+                display_name: "creator".to_string(),
+                slug: "creator".to_string(),
+                vanity_domain: None,
+                bio: String::new(),
+                avatar_blob: None,
+                avatar_phash: None,
+                banner_blob: None,
+                topics: vec![],
+                blossom_mirrors: sanitized,
+                payment_links: vec![],
+                seq: next_seq,
+            },
+        };
+        let env = SignedEnvelope::sign(&self.identity, now, profile)?;
+        self.store.put_channel_profile(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Profile(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
     /// Prepare instant progressive P2P playback for a remote video without waiting for a full
-    /// download. Registers the creator & `total_size` with `HttpRangeGateway` and prefetches only
-    /// the initial faststart header window (`<= 256 KiB`) so `<video>` metadata loads immediately.
+    /// download. Registers the creator, any known co-seeders & passive Blossom mirrors with
+    /// `HttpRangeGateway` and prefetches only the initial faststart header window (`<= 256 KiB`)
+    /// so `<video>` metadata loads immediately — failing over cleanly if the creator is offline.
     ///
-    /// Returns `Ok(true)` if remote chunks were prepared over P2P, `Ok(false)` if already complete.
+    /// Returns `Ok(true)` if remote chunks were prepared, `Ok(false)` if already complete.
     pub async fn prepare_progressive_stream(
         &self,
         creator: ChannelId,
@@ -1403,27 +1523,13 @@ impl LocalPeerNode {
 
         self.register_remote_stream(creator, blob, total_size).await;
 
-        // Prefetch only the first 256 KiB faststart header (`moov` atom) over QUIC so playback
-        // starts immediately; all remaining ranges stream lazily on demand via `HttpRangeGateway`.
-        let prefetch_end = total_size.min(256 * 1024);
-        let peer_addr = self.resolve_peer_addr(creator)?;
+        // Prefetch only the first 256 KiB faststart header (`moov` atom) via the multi-peer +
+        // Blossom fallback pipeline; remaining ranges stream lazily on demand via `HttpRangeGateway`.
+        let prefetch_end_inclusive = total_size.min(256 * 1024).saturating_sub(1);
+        self.gateway
+            .prefetch_range(blob, 0, prefetch_end_inclusive)
+            .await?;
 
-        let conn = self
-            .endpoint
-            .connect(peer_addr, iroh_blobs::ALPN)
-            .await
-            .map_err(|e| NodeError::Transport(format!("dial creator for progressive header: {e}")))?;
-        let req = GetRequest::blob_ranges(iroh_hash, ChunkRanges::bytes(0..prefetch_end));
-        let res = self
-            .blobs
-            .remote()
-            .execute_get(conn.clone(), req)
-            .complete()
-            .await;
-        conn.close(0u32.into(), b"progressive-header-done");
-        res.map_err(|e| NodeError::Transport(format!("prefetch faststart header {blob}: {e}")))?;
-
-        self.bytes_fetched.fetch_add(prefetch_end, Ordering::Relaxed);
         self.blobs_fetched.fetch_add(1, Ordering::Relaxed);
         Ok(true)
     }
