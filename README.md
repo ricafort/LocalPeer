@@ -10,13 +10,30 @@ Creators run LocalPeer **alongside YouTube today** as free **Channel Insurance**
 
 ## Screenshots (Live Desktop & Studio Preview)
 
-| Zero-Server P2P Discovery (`iroh 1.5` + Mainline DHT + `HW: av1_nvenc`) | LocalPeer Studio — 0%-Cut Sponsors & `XChaCha20` Memberships |
-| :---: | :---: |
-| ![LocalPeer Zero-Server P2P Discovery](docs/screenshots/p2p-discovery.png) | ![LocalPeer Studio Earn and Encrypted Memberships](docs/screenshots/studio-earn-memberships.png) |
+### Zero-Server P2P Discovery (`iroh 1.5` + Mainline DHT + `HW: av1_nvenc`)
+<p align="center">
+  <img src="docs/screenshots/p2p-discovery.png" alt="LocalPeer Zero-Server P2P Discovery" width="100%" />
+</p>
 
-| YouTube "Lifeboat Link" & Public P2P Channel Setup | Local Media Publishing & BLAKE3 Content-Addressed Vault |
-| :---: | :---: |
-| ![LocalPeer Channel Customization and YouTube Lifeboat Link](docs/screenshots/studio-channel-lifeboat.png) | ![LocalPeer Content Publishing and BLAKE3 Vault](docs/screenshots/studio-publish-vault.png) |
+### LocalPeer Studio — 0%-Cut Hot-Swappable Sponsors & `XChaCha20` Memberships
+<p align="center">
+  <img src="docs/screenshots/studio-earn-memberships.png" alt="LocalPeer Studio Earn and Encrypted Memberships" width="100%" />
+</p>
+
+<details>
+<summary><strong>More Full-Width Screenshots (YouTube Lifeboat Link &amp; BLAKE3 Publishing Vault)</strong></summary>
+
+#### YouTube "Lifeboat Link" &amp; Public P2P Channel Setup
+<p align="center">
+  <img src="docs/screenshots/studio-channel-lifeboat.png" alt="LocalPeer Channel Customization and YouTube Lifeboat Link" width="100%" />
+</p>
+
+#### Local Media Publishing &amp; BLAKE3 Content-Addressed Vault
+<p align="center">
+  <img src="docs/screenshots/studio-publish-vault.png" alt="LocalPeer Content Publishing and BLAKE3 Vault" width="100%" />
+</p>
+
+</details>
 
 ---
 
