@@ -779,6 +779,43 @@
           <button class="btn" id="btn-content-upload">+ Upload Video</button>
         </div>
 
+        <!-- Two-Way & Per-Video YouTube <-> LocalPeer Sync Panel -->
+        <div class="card" style="border-color:rgba(34,211,238,0.45)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <div>
+              <h3>YouTube ↔ LocalPeer Sync (Two-Way &amp; Per-Video)</h3>
+              <p class="muted" style="margin-top:4px">
+                Choose your sync direction: push LocalPeer videos outward to a BYO resumable upload target, audit/auto-link your YouTube channel feed (zero login via Atom RSS), or sync both ways. Use each video's <strong>Sync → YT</strong> button below for per-video control!
+              </p>
+            </div>
+            <select id="sync-direction" style="width:auto;min-width:240px">
+              <option value="bidirectional" selected>Direction: Bidirectional (Two-Way)</option>
+              <option value="localpeer_to_youtube">Direction: LocalPeer → YouTube (Push)</option>
+              <option value="youtube_to_localpeer">Direction: YouTube → LocalPeer (Pull Audit)</option>
+            </select>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <input id="sync-yt-channel" class="mono" placeholder="YouTube Channel ID (UC...) or Atom RSS URL" style="flex:1;min-width:220px" />
+            <input id="sync-api-base" class="mono" placeholder="BYO Resumable Upload Target URL (optional)" style="flex:1;min-width:220px" />
+            <input id="sync-bearer" type="password" placeholder="Optional BYO Bearer Token (stored locally)" style="flex:1;min-width:190px" />
+          </div>
+          <div class="row" style="margin-top:8px">
+            <input id="sync-outbox-folder" placeholder="Optional Auto-Sync Outbox Folder (e.g. D:\Videos\LocalPeer-Outbox)" style="flex:1;min-width:240px" />
+            <button class="btn secondary sm" id="btn-sync-save">Save Sync Settings</button>
+            <button class="btn sm" id="btn-sync-now">Sync Now</button>
+            <button class="btn secondary sm" id="btn-sync-dryrun" title="Safely test LocalPeer -> YouTube push & mirror linking without live YouTube credentials">Test Dry-Run Push</button>
+            <button class="btn secondary sm" id="btn-sync-outbox">Scan Outbox Folder</button>
+          </div>
+          <div class="muted" id="sync-status" style="margin-top:8px"></div>
+          <div id="sync-yt-audit-wrap" style="display:none;margin-top:12px">
+            <strong style="font-size:13px">YouTube → LocalPeer Backup Audit (Zero-Login Atom RSS)</strong>
+            <table>
+              <thead><tr><th>YouTube Video</th><th>Video ID</th><th>Backup Status</th><th>Action</th></tr></thead>
+              <tbody id="sync-yt-audit-rows"></tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- One-Click Channel Insurance: Google Takeout .zip & Local Folder Batch Import -->
         <div class="card" style="border-color:rgba(16,185,129,0.35)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
@@ -848,7 +885,7 @@
 
         <div class="card">
           <table>
-            <thead><tr><th>Video</th><th>Title &amp; Tags</th><th>Type</th><th>Duration</th><th>Size</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Video</th><th>Title &amp; Tags</th><th>Type</th><th>Sync Status</th><th>Size</th><th>Actions</th></tr></thead>
             <tbody id="catalog-rows"></tbody>
           </table>
         </div>
@@ -2454,14 +2491,19 @@
         const tr = document.createElement("tr");
         const tagsHtml = (c.tags || []).map((t) => `<span class="tag">#${escapeHtml(t)}</span>`).join("");
         const thumbCell = c.thumbnail_url ? `<img class="mini-thumb" src="${c.thumbnail_url}" alt="" />` : `<div class="mini-thumb"></div>`;
+        const syncBadge = c.youtube_mirror_video_id
+          ? `<span class="badge live" style="margin-left:0">✓ Mirrored (${escapeHtml(c.youtube_mirror_video_id)})</span>`
+          : `<span class="pill">Local Only</span>`;
+        const isVideoKind = c.kind === "video" || c.kind === "short";
         tr.innerHTML = `
           <td>${thumbCell}</td>
           <td><strong>${escapeHtml(c.title)}</strong><div style="margin-top:4px">${tagsHtml}</div></td>
           <td><span class="pill">${escapeHtml(c.kind)}</span></td>
-          <td>${fmtDuration(c.duration_ms) || "—"}</td>
+          <td>${syncBadge}</td>
           <td>${fmtBytes(c.byte_len)}</td>
           <td>
             <button class="btn secondary sm" data-act="watch">Watch</button>
+            ${isVideoKind ? `<button class="btn secondary sm" data-act="sync-yt" title="Per-video sync: push this single video to your configured external target (or Dry-Run if none configured)">Sync → YT</button>` : ""}
             <button class="btn secondary sm" data-act="edit">Edit</button>
             <button class="btn secondary sm" data-act="share">Link</button>
             <button class="btn secondary sm" data-act="nip71" title="Copy Nostr NIP-71 kind:21 + Blossom SHA-256 JSON">NIP-71</button>
@@ -2469,6 +2511,27 @@
           </td>
         `;
         tr.querySelector('[data-act="watch"]').addEventListener("click", () => { setMode(false); loadCreation(c); });
+        tr.querySelector('[data-act="sync-yt"]')?.addEventListener("click", async (e) => {
+          const btn = e.target;
+          const apiBase = (document.getElementById("sync-api-base")?.value || "").trim();
+          const useDryRun = !apiBase;
+          btn.textContent = useDryRun ? "Dry-Run..." : "Syncing...";
+          const r = await fetch("/api/sync/push-video", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ slug: c.slug, dry_run: useDryRun }),
+          });
+          if (r.ok) {
+            const info = await r.json();
+            document.getElementById("sync-status").textContent = info.dry_run
+              ? `Dry-Run synced "${c.title}" -> ${info.remote_id} (configure a BYO Upload Target URL above for live push).`
+              : `Synced "${c.title}" -> ${info.remote_id} (${info.status})!`;
+            await refresh();
+          } else {
+            document.getElementById("sync-status").textContent = "Per-video sync error: " + (await r.text());
+            btn.textContent = "Sync → YT";
+          }
+        });
         tr.querySelector('[data-act="edit"]').addEventListener("click", () => openEditCreation(c));
         tr.querySelector('[data-act="share"]').addEventListener("click", (e) => {
           navigator.clipboard?.writeText(c.share_url);
@@ -4072,8 +4135,121 @@
       setTimeout(() => (e.target.textContent = "Copy Markdown Snippet"), 1400);
     });
 
+    // === Two-Way & Per-Video YouTube <-> LocalPeer Sync Panel ===
+    async function loadSyncConfig() {
+      const res = await fetch("/api/sync/config");
+      if (!res.ok) return;
+      const cfg = await res.json();
+      document.getElementById("sync-direction").value = cfg.direction || "bidirectional";
+      document.getElementById("sync-yt-channel").value = cfg.youtube_channel_id || "";
+      document.getElementById("sync-api-base").value = cfg.upload_api_base_url || "";
+      document.getElementById("sync-outbox-folder").value = cfg.outbox_folder || "";
+      if (cfg.has_bearer_token) {
+        document.getElementById("sync-bearer").placeholder = "BYO Bearer Token saved (leave blank to keep)";
+      }
+    }
+
+    async function saveSyncConfigFromUI() {
+      const res = await fetch("/api/sync/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          direction: document.getElementById("sync-direction").value,
+          youtube_channel_id: document.getElementById("sync-yt-channel").value.trim(),
+          upload_api_base_url: document.getElementById("sync-api-base").value.trim(),
+          bearer_token: document.getElementById("sync-bearer").value.trim() || null,
+          outbox_folder: document.getElementById("sync-outbox-folder").value.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      document.getElementById("sync-bearer").value = "";
+      return await res.json();
+    }
+
+    document.getElementById("btn-sync-save").addEventListener("click", async () => {
+      const out = document.getElementById("sync-status");
+      try {
+        const cfg = await saveSyncConfigFromUI();
+        out.textContent = `Saved sync settings (direction: ${cfg.direction}).`;
+      } catch (e) {
+        out.textContent = "Save error: " + e.message;
+      }
+    });
+
+    async function runChannelSync(dryRun) {
+      const out = document.getElementById("sync-status");
+      out.textContent = dryRun ? "Running safe Dry-Run sync..." : "Running YouTube ↔ LocalPeer sync...";
+      try {
+        await saveSyncConfigFromUI();
+        const direction = document.getElementById("sync-direction").value;
+        const res = await fetch("/api/sync/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ direction, dry_run: dryRun }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const parts = [`Direction: ${data.direction}`];
+        if (data.pushed_count > 0) parts.push(`Pushed ${data.pushed_count} video(s)`);
+        if (data.auto_linked > 0) parts.push(`Auto-linked ${data.auto_linked} match(es)`);
+        if (data.youtube_videos?.length) parts.push(`Audited ${data.youtube_videos.length} YouTube video(s)`);
+        if (data.push_errors?.length) parts.push(`Push note: ${data.push_errors[0]}`);
+        if (data.pull_note) parts.push(data.pull_note);
+        out.textContent = parts.join(" · ");
+
+        const wrap = document.getElementById("sync-yt-audit-wrap");
+        const tbody = document.getElementById("sync-yt-audit-rows");
+        tbody.innerHTML = "";
+        if (data.youtube_videos?.length) {
+          wrap.style.display = "block";
+          for (const v of data.youtube_videos) {
+            const tr = document.createElement("tr");
+            const badge = v.status === "backed_up"
+              ? '<span class="badge live" style="margin-left:0">✓ Backed Up</span>'
+              : v.status === "auto_linked"
+                ? '<span class="badge pin" style="margin-left:0">🔗 Auto-Linked</span>'
+                : '<span class="badge hide" style="margin-left:0">Missing Locally</span>';
+            tr.innerHTML = `
+              <td><strong>${escapeHtml(v.title)}</strong></td>
+              <td class="mono">${escapeHtml(v.video_id)}</td>
+              <td>${badge}</td>
+              <td>${v.status === "missing_locally" ? `<button class="btn secondary sm" data-import-yt="${escapeHtml(v.video_id)}">Upload Local Copy &amp; Link</button>` : `<span class="muted">${escapeHtml(v.matched_slug || "Linked")}</span>`}</td>
+            `;
+            tr.querySelector("[data-import-yt]")?.addEventListener("click", () => {
+              openUploadModal();
+              document.getElementById("pub-yt-id").value = v.video_id;
+              document.getElementById("pub-title").value = v.title;
+            });
+            tbody.appendChild(tr);
+          }
+        } else {
+          wrap.style.display = "none";
+        }
+        await refresh();
+      } catch (e) {
+        out.textContent = "Sync error: " + e.message;
+      }
+    }
+
+    document.getElementById("btn-sync-now").addEventListener("click", () => runChannelSync(false));
+    document.getElementById("btn-sync-dryrun").addEventListener("click", () => runChannelSync(true));
+    document.getElementById("btn-sync-outbox").addEventListener("click", async () => {
+      const out = document.getElementById("sync-status");
+      try {
+        await saveSyncConfigFromUI();
+        out.textContent = "Scanning Outbox folder for new local renders...";
+        const res = await fetch("/api/sync/scan-outbox", { method: "POST" });
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+        out.textContent = `Outbox scan complete: published ${info.published} of ${info.scanned_new} new file(s).`;
+        await refresh();
+      } catch (e) {
+        out.textContent = "Outbox error: " + e.message;
+      }
+    });
+
     refresh().then(async () => {
-      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus()]);
+      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus(), loadSyncConfig()]);
       await handleInitialDeepLink();
       refreshDiscover(true);
     });

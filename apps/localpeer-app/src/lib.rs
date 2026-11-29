@@ -31,9 +31,9 @@ use localpeer_ai::{
     extract_plain_transcript, format_chapters_text, probe_local_whisper,
 };
 use localpeer_bridge::{
-    ImportedSubscription, RssPoller, SubscriptionImporter, TakeoutImporter,
-    UnauthenticatedAtomPoller, UniversalSubscriptionImporter, ZipTakeoutImporter,
-    build_nip71_video_event, sha256_hex,
+    ImportedSubscription, ResumableUploadClient, RssPoller, SubscriptionImporter,
+    SyndicationRequest, SyndicationTarget, TakeoutImporter, UnauthenticatedAtomPoller,
+    UniversalSubscriptionImporter, ZipTakeoutImporter, build_nip71_video_event, sha256_hex,
 };
 use localpeer_media::{
     DefaultPerceptualHasher, EncodeProfile, FfmpegLiveIngest, FfmpegMediaPipeline,
@@ -401,6 +401,11 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/disputes/resolve", post(api_resolve_dispute))
         .route("/api/domain-verify/kit", get(api_domain_verify_kit))
         .route("/api/domain-verify/check", post(api_domain_verify_check))
+        .route("/api/sync/config", get(api_sync_get_config).post(api_sync_save_config))
+        .route("/api/sync/push-video", post(api_sync_push_video))
+        .route("/api/sync/link-video", post(api_sync_link_video))
+        .route("/api/sync/run", post(api_sync_run))
+        .route("/api/sync/scan-outbox", post(api_sync_scan_outbox))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -5477,6 +5482,500 @@ async fn api_domain_verify_check(
         } else {
             "Verification failed: channel_id or Ed25519 proof signature did not match this channel.".to_string()
         }
+    }))
+    .into_response()
+}
+
+// ============================================================================
+// Two-Way & Per-Video YouTube <-> LocalPeer Sync Bridge
+// (Strict Offline Quarantine: zero embedded Google OAuth secrets; BYO target or dry-run)
+// ============================================================================
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct SyncConfigDto {
+    /// `"localpeer_to_youtube"` | `"youtube_to_localpeer"` | `"bidirectional"`
+    direction: String,
+    youtube_channel_id: String,
+    upload_api_base_url: String,
+    has_bearer_token: bool,
+    outbox_folder: String,
+}
+
+fn load_sync_config(state: &UiState) -> (SyncConfigDto, Option<String>) {
+    let store = state.daemon.node().store();
+    let direction = store
+        .get_setting("sync_direction")
+        .ok()
+        .flatten()
+        .filter(|d| matches!(d.as_str(), "localpeer_to_youtube" | "youtube_to_localpeer" | "bidirectional"))
+        .unwrap_or_else(|| "bidirectional".to_string());
+    let youtube_channel_id = store
+        .get_setting("sync_youtube_channel_id")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let upload_api_base_url = store
+        .get_setting("sync_upload_api_base_url")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let bearer = store
+        .get_setting("sync_bearer_token")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+    let outbox_folder = store
+        .get_setting("sync_outbox_folder")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+    let dto = SyncConfigDto {
+        direction,
+        youtube_channel_id,
+        upload_api_base_url,
+        has_bearer_token: bearer.is_some(),
+        outbox_folder,
+    };
+    (dto, bearer)
+}
+
+async fn api_sync_get_config(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let (dto, _) = load_sync_config(&state);
+    Json(dto)
+}
+
+#[derive(Deserialize)]
+struct SaveSyncConfigBody {
+    #[serde(default)]
+    direction: String,
+    #[serde(default)]
+    youtube_channel_id: String,
+    #[serde(default)]
+    upload_api_base_url: String,
+    #[serde(default)]
+    bearer_token: Option<String>,
+    #[serde(default)]
+    clear_bearer_token: bool,
+    #[serde(default)]
+    outbox_folder: String,
+}
+
+async fn api_sync_save_config(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SaveSyncConfigBody>,
+) -> impl IntoResponse {
+    let dir = match body.direction.trim() {
+        "localpeer_to_youtube" => "localpeer_to_youtube",
+        "youtube_to_localpeer" => "youtube_to_localpeer",
+        _ => "bidirectional",
+    };
+    let upload_url = body.upload_api_base_url.trim().to_string();
+    if !upload_url.is_empty() && !is_safe_external_url(&upload_url) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "upload_api_base_url must start with https:// or http://",
+        )
+            .into_response();
+    }
+
+    let store = state.daemon.node().store();
+    let _ = store.set_setting("sync_direction", dir);
+    let _ = store.set_setting("sync_youtube_channel_id", body.youtube_channel_id.trim());
+    let _ = store.set_setting("sync_upload_api_base_url", &upload_url);
+    let _ = store.set_setting("sync_outbox_folder", body.outbox_folder.trim());
+    if body.clear_bearer_token {
+        let _ = store.set_setting("sync_bearer_token", "");
+    } else if let Some(tok) = body.bearer_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = store.set_setting("sync_bearer_token", tok);
+    }
+
+    let (dto, _) = load_sync_config(&state);
+    (StatusCode::OK, Json(dto)).into_response()
+}
+
+/// Push a single owned LocalPeer creation outward via `ResumableUploadClient` (or safe dry-run)
+/// and automatically attach the returned `remote_id` as `youtube_mirror_video_id`.
+async fn push_single_creation_to_target(
+    state: &UiState,
+    slug: &str,
+    privacy_status: &str,
+    dry_run: bool,
+) -> Result<(String, String, bool), String> {
+    let self_ch = state.daemon.node().channel_id();
+    let env = state
+        .daemon
+        .node()
+        .store()
+        .get_creation(&self_ch, slug)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("creation '{slug}' not found"))?;
+    let first = env
+        .payload
+        .renditions
+        .first()
+        .ok_or_else(|| "creation has no media rendition".to_string())?;
+
+    let (cfg, bearer) = load_sync_config(state);
+    if dry_run || cfg.upload_api_base_url.is_empty() {
+        if !dry_run {
+            return Err(
+                "Configure an Upload Target URL in Studio Sync Settings first (or click Dry-Run Test)."
+                    .to_string(),
+            );
+        }
+        let sim_id = format!("lp_dry_{}", &first.blob.to_hex()[..8]);
+        state
+            .daemon
+            .node()
+            .set_creation_youtube_mirror_id(slug, Some(sim_id.clone()))
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok((sim_id, "dry_run_synced".to_string(), true));
+    }
+
+    // Stage the verified BLAKE3 blob temporarily for resumable HTTP PUT, then clean up immediately.
+    let bytes = state
+        .daemon
+        .node()
+        .read_blob_bytes(self_ch, first.blob, 512 * 1024 * 1024)
+        .await
+        .map_err(|e| format!("read blob for sync: {e}"))?;
+    let stage_dir = state.daemon.node().data_dir().join("uploads");
+    tokio::fs::create_dir_all(&stage_dir)
+        .await
+        .map_err(|e| format!("create sync stage dir: {e}"))?;
+    let tmp_path = stage_dir.join(format!("sync-push-{}-{}.bin", unix_now(), sanitize_filename(slug)));
+    tokio::fs::write(&tmp_path, &bytes)
+        .await
+        .map_err(|e| format!("write sync stage file: {e}"))?;
+
+    let client = ResumableUploadClient::new("external-youtube-target", cfg.upload_api_base_url, bearer);
+    let req = SyndicationRequest {
+        title: env.payload.title.clone(),
+        description: env.payload.description_md.clone(),
+        tags: env.payload.tags.clone(),
+        mime_type: first.mime_type.clone(),
+        privacy_status: privacy_status.to_string(),
+    };
+    let res = client.upload_resumable(&tmp_path, &req).await;
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+
+    let receipt = res.map_err(|e| e.to_string())?;
+    state
+        .daemon
+        .node()
+        .set_creation_youtube_mirror_id(slug, Some(receipt.remote_id.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((receipt.remote_id, receipt.status, false))
+}
+
+#[derive(Deserialize)]
+struct PushVideoBody {
+    slug: String,
+    #[serde(default = "default_privacy_unlisted")]
+    privacy_status: String,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+fn default_privacy_unlisted() -> String {
+    "unlisted".to_string()
+}
+
+/// Per-video sync (`LocalPeer -> External YouTube / BYO Target`): mirrors one chosen creation.
+async fn api_sync_push_video(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<PushVideoBody>,
+) -> impl IntoResponse {
+    match push_single_creation_to_target(
+        &state,
+        body.slug.trim(),
+        body.privacy_status.trim(),
+        body.dry_run,
+    )
+    .await
+    {
+        Ok((remote_id, status, is_dry_run)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "slug": body.slug.trim(),
+                "remote_id": remote_id,
+                "status": status,
+                "dry_run": is_dry_run,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkVideoBody {
+    slug: String,
+    #[serde(default)]
+    youtube_video_id: Option<String>,
+}
+
+/// Per-video manual link/unlink connecting an existing LocalPeer creation to a YouTube video ID.
+async fn api_sync_link_video(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<LinkVideoBody>,
+) -> impl IntoResponse {
+    let normalized = body
+        .youtube_video_id
+        .as_deref()
+        .and_then(normalize_youtube_video_id);
+    match state
+        .daemon
+        .node()
+        .set_creation_youtube_mirror_id(body.slug.trim(), normalized.clone())
+        .await
+    {
+        Ok(env) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "slug": env.payload.slug,
+                "youtube_mirror_video_id": env.payload.youtube_mirror_video_id,
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RunSyncBody {
+    #[serde(default)]
+    direction: Option<String>,
+    #[serde(default)]
+    feed_url_override: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+    #[serde(default = "default_privacy_unlisted")]
+    privacy_status: String,
+}
+
+/// Execute channel-wide sync in the chosen direction:
+/// - `localpeer_to_youtube`: pushes all un-mirrored LocalPeer videos to the configured target.
+/// - `youtube_to_localpeer`: polls the channel's unauthenticated Atom RSS feed, auto-links title
+///   matches, and audits which YouTube videos are Backed Up vs. Missing Locally.
+/// - `bidirectional`: runs both directions in one click!
+async fn api_sync_run(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<RunSyncBody>,
+) -> impl IntoResponse {
+    let (cfg, _) = load_sync_config(&state);
+    let direction = body
+        .direction
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.direction)
+        .to_string();
+
+    let self_ch = state.daemon.node().channel_id();
+    let mut pushed = Vec::new();
+    let mut push_errors = Vec::new();
+    let mut yt_audit = Vec::new();
+    let mut auto_linked = 0usize;
+    let mut pull_note = String::new();
+
+    // Direction 1: LocalPeer -> YouTube / External Target
+    if direction == "localpeer_to_youtube" || direction == "bidirectional" {
+        let creations = state
+            .daemon
+            .node()
+            .store()
+            .list_creations(&self_ch)
+            .await
+            .unwrap_or_default();
+        for env in creations {
+            if !matches!(env.payload.kind, MediaKind::Video | MediaKind::ShortClip) {
+                continue;
+            }
+            if env.payload.youtube_mirror_video_id.is_some() {
+                continue;
+            }
+            match push_single_creation_to_target(
+                &state,
+                &env.payload.slug,
+                &body.privacy_status,
+                body.dry_run,
+            )
+            .await
+            {
+                Ok((remote_id, status, _)) => {
+                    pushed.push(serde_json::json!({
+                        "slug": env.payload.slug,
+                        "title": env.payload.title,
+                        "remote_id": remote_id,
+                        "status": status,
+                    }));
+                }
+                Err(err) => {
+                    push_errors.push(format!("{}: {err}", env.payload.slug));
+                    // Stop spamming identical missing-config errors across every video.
+                    if err.contains("Configure an Upload Target URL") {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Direction 2: YouTube -> LocalPeer (Unauthenticated Atom RSS Audit + Auto-Link)
+    if direction == "youtube_to_localpeer" || direction == "bidirectional" {
+        let feed_url = if let Some(ref ov) = body.feed_url_override
+            && !ov.trim().is_empty()
+        {
+            Some(ov.trim().to_string())
+        } else if !cfg.youtube_channel_id.is_empty() {
+            let raw = cfg.youtube_channel_id.trim();
+            if is_safe_external_url(raw) {
+                Some(raw.to_string())
+            } else {
+                Some(format!(
+                    "https://www.youtube.com/feeds/videos.xml?channel_id={raw}"
+                ))
+            }
+        } else {
+            None
+        };
+
+        if let Some(url) = feed_url {
+            if !is_safe_external_url(&url) {
+                return (StatusCode::BAD_REQUEST, "feed URL must start with https:// or http://")
+                    .into_response();
+            }
+            let poller = UnauthenticatedAtomPoller::new();
+            match poller.poll_atom_feed(&url).await {
+                Ok(items) => {
+                    let local_list = state
+                        .daemon
+                        .node()
+                        .store()
+                        .list_creations(&self_ch)
+                        .await
+                        .unwrap_or_default();
+                    for item in items {
+                        if let Some(existing) = local_list.iter().find(|e| {
+                            e.payload
+                                .youtube_mirror_video_id
+                                .as_deref()
+                                .is_some_and(|id| id.eq_ignore_ascii_case(&item.video_id))
+                        }) {
+                            yt_audit.push(serde_json::json!({
+                                "video_id": item.video_id,
+                                "title": item.title,
+                                "watch_url": item.watch_url,
+                                "published_rfc3339": item.published_rfc3339,
+                                "status": "backed_up",
+                                "matched_slug": existing.payload.slug,
+                            }));
+                        } else if let Some(by_title) = local_list.iter().find(|e| {
+                            e.payload.title.trim().eq_ignore_ascii_case(item.title.trim())
+                        }) {
+                            // Auto-link matching local video to its YouTube ID!
+                            let _ = state
+                                .daemon
+                                .node()
+                                .set_creation_youtube_mirror_id(
+                                    &by_title.payload.slug,
+                                    Some(item.video_id.clone()),
+                                )
+                                .await;
+                            auto_linked += 1;
+                            yt_audit.push(serde_json::json!({
+                                "video_id": item.video_id,
+                                "title": item.title,
+                                "watch_url": item.watch_url,
+                                "published_rfc3339": item.published_rfc3339,
+                                "status": "auto_linked",
+                                "matched_slug": by_title.payload.slug,
+                            }));
+                        } else {
+                            yt_audit.push(serde_json::json!({
+                                "video_id": item.video_id,
+                                "title": item.title,
+                                "watch_url": item.watch_url,
+                                "published_rfc3339": item.published_rfc3339,
+                                "status": "missing_locally",
+                                "matched_slug": serde_json::Value::Null,
+                            }));
+                        }
+                    }
+                }
+                Err(e) => {
+                    pull_note = format!("Could not read YouTube Atom RSS feed ({e}). Note: blocked/suspended YouTube channels return 404 until restored; use Takeout .zip or Master Folder import meanwhile.");
+                }
+            }
+        } else {
+            pull_note = "Enter a YouTube UC... Channel ID (or Atom RSS URL) to audit YouTube -> LocalPeer backups.".to_string();
+        }
+    }
+
+    Json(serde_json::json!({
+        "direction": direction,
+        "pushed_count": pushed.len(),
+        "pushed": pushed,
+        "push_errors": push_errors,
+        "youtube_videos": yt_audit,
+        "auto_linked": auto_linked,
+        "pull_note": pull_note,
+    }))
+    .into_response()
+}
+
+/// Scan the configured local Outbox folder, automatically publishing any new video/audio files
+/// into LocalPeer (and mirroring them outward if configured for push/bidirectional sync).
+async fn api_sync_scan_outbox(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let (cfg, _) = load_sync_config(&state);
+    if cfg.outbox_folder.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Configure an Outbox Auto-Sync Folder path in Sync Settings first.",
+        )
+            .into_response();
+    }
+    let dir = PathBuf::from(cfg.outbox_folder.trim());
+    if !dir.is_dir() {
+        return (StatusCode::BAD_REQUEST, "Outbox folder does not exist").into_response();
+    }
+
+    let self_ch = state.daemon.node().channel_id();
+    let existing_titles: HashSet<String> = state
+        .daemon
+        .node()
+        .store()
+        .list_creations(&self_ch)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.payload.title.to_ascii_lowercase())
+        .collect();
+
+    let mut new_files = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if p.is_file() && is_supported_batch_media(&p).is_some() {
+                let title = clean_title_from_path(&p).to_ascii_lowercase();
+                if !existing_titles.contains(&title) {
+                    new_files.push(p);
+                }
+            }
+        }
+    }
+    new_files.sort();
+    let scanned_new = new_files.len();
+    let (published, failed) = batch_publish_media_files(&state, new_files, vec![], "original").await;
+
+    Json(serde_json::json!({
+        "scanned_new": scanned_new,
+        "published": published,
+        "failed": failed,
     }))
     .into_response()
 }

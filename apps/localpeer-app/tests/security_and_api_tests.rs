@@ -899,5 +899,120 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     assert_eq!(dns_ok["verified"].as_bool(), Some(true));
 
     wk_handle.abort();
+
+    // 23. Two-Way & Per-Video YouTube <-> LocalPeer Sync (100% Offline against `mock-youtube`):
+    let mut sync_mock = mock_youtube::MockYouTubeServer::spawn(mock_youtube::MockYouTubeConfig::default())
+        .await
+        .expect("spawn sync mock youtube");
+    sync_mock.add_feed_entries(
+        "UC-SYNC-TEST",
+        vec![
+            mock_youtube::MockFeedEntry {
+                video_id: "yt_only_999".to_string(),
+                title: "Unbacked YouTube Episode".to_string(),
+                published_rfc3339: "2026-11-29T00:00:00+00:00".to_string(),
+            },
+        ],
+    );
+
+    // Publish a fresh un-mirrored local video to test per-video `LocalPeer -> YouTube` push.
+    let push_media = folder.path().join("push-target-test.mp4");
+    std::fs::write(&push_media, b"LOCALPEER-PUSH-VIDEO-BYTES-0123456789").unwrap();
+    let push_pub: serde_json::Value = client
+        .post(format!("{base}/api/publish"))
+        .json(&serde_json::json!({
+            "file_path": push_media.to_string_lossy(),
+            "title": "Push Target Test Video",
+            "description_md": "Mirrored to mock-youtube offline"
+        }))
+        .send()
+        .await
+        .expect("publish for push")
+        .json()
+        .await
+        .expect("push pub json");
+    let push_slug = push_pub["slug"].as_str().expect("push slug");
+
+    // Save sync config pointing strictly to local `mock-youtube` (zero internet calls).
+    let cfg_res: serde_json::Value = client
+        .post(format!("{base}/api/sync/config"))
+        .json(&serde_json::json!({
+            "direction": "bidirectional",
+            "youtube_channel_id": "UC-SYNC-TEST",
+            "upload_api_base_url": sync_mock.base_url(),
+            "bearer_token": "offline-test-token"
+        }))
+        .send()
+        .await
+        .expect("save sync cfg")
+        .json()
+        .await
+        .expect("sync cfg json");
+    assert_eq!(cfg_res["direction"].as_str(), Some("bidirectional"));
+    assert_eq!(cfg_res["has_bearer_token"].as_bool(), Some(true));
+
+    // Per-video push (`LocalPeer -> YouTube`): uploads bytes to mock-youtube & saves `remote_id`.
+    let per_video_push: serde_json::Value = client
+        .post(format!("{base}/api/sync/push-video"))
+        .json(&serde_json::json!({ "slug": push_slug, "dry_run": false }))
+        .send()
+        .await
+        .expect("per video push")
+        .json()
+        .await
+        .expect("per video push json");
+    assert!(
+        per_video_push["remote_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "per-video push must return remote_id from mock-youtube"
+    );
+
+    // Reverse direction (`YouTube -> LocalPeer` Pull Audit via offline mock-youtube Atom RSS):
+    let pull_url = format!("{}/feeds/videos.xml?channel_id=UC-SYNC-TEST", sync_mock.base_url());
+    let pull_audit: serde_json::Value = client
+        .post(format!("{base}/api/sync/run"))
+        .json(&serde_json::json!({
+            "direction": "youtube_to_localpeer",
+            "feed_url_override": pull_url
+        }))
+        .send()
+        .await
+        .expect("pull audit")
+        .json()
+        .await
+        .expect("pull audit json");
+    assert_eq!(
+        pull_audit["youtube_videos"][0]["video_id"].as_str(),
+        Some("yt_only_999")
+    );
+    assert_eq!(
+        pull_audit["youtube_videos"][0]["status"].as_str(),
+        Some("missing_locally")
+    );
+
+    // Outbox Auto-Sync Folder test: drop a new `.mp4` into an outbox dir & scan!
+    let outbox_dir = TempDir::new().unwrap();
+    std::fs::write(outbox_dir.path().join("Fresh_Outbox_Render.mp4"), b"OUTBOX-MP4").unwrap();
+    let _ = client
+        .post(format!("{base}/api/sync/config"))
+        .json(&serde_json::json!({
+            "direction": "localpeer_to_youtube",
+            "outbox_folder": outbox_dir.path().to_string_lossy()
+        }))
+        .send()
+        .await
+        .expect("save outbox");
+    let outbox_res: serde_json::Value = client
+        .post(format!("{base}/api/sync/scan-outbox"))
+        .send()
+        .await
+        .expect("scan outbox")
+        .json()
+        .await
+        .expect("outbox json");
+    assert_eq!(outbox_res["published"].as_u64(), Some(1));
+
+    sync_mock.shutdown();
     handle.abort();
 }
