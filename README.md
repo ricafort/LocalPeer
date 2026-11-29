@@ -126,6 +126,14 @@ cargo test --workspace
 
 ---
 
+## Support & Contribute
+
+LocalPeer is 100% free, open-source (`MIT OR Apache-2.0`), and charges **0% platform fees** forever.
+- **Sponsor Development:** Click the **`♥ Sponsor`** button at the top of this GitHub repository (via [`.github/FUNDING.yml`](./.github/FUNDING.yml)) to support ongoing maintenance, macOS/Linux/mobile builds, and P2P R&D.
+- **Contribute Code or Packaging:** Read [CONTRIBUTING.md](./CONTRIBUTING.md) for dev setup, verification gates, and open areas like Umbrel/CasaOS packages, macOS/Linux tray icons, and hardware encoder presets.
+
+---
+
 ## License
 
 Dual-licensed under either of:
