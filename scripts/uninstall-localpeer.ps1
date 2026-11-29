@@ -1,4 +1,4 @@
-﻿# LocalPeer Per-User Windows Uninstaller
+# LocalPeer Per-User Windows Uninstaller
 #
 # Safety invariant:
 # By default, this script removes ONLY the installed binaries, shortcuts, and HKCU

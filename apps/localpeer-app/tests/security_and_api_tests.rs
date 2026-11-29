@@ -819,5 +819,85 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     );
     assert!(analytics["swarm_health"]["peers_by_source"]["lan_mdns"].is_u64());
 
+    // 22. Layer-2 Official Domain Verification Kit + Offline `.well-known/localpeer.json` & DNS TXT Verification:
+    let kit: serde_json::Value = client
+        .get(format!("{base}/api/domain-verify/kit?domain=https://ricafort.github.io/LocalPeer"))
+        .send()
+        .await
+        .expect("domain kit")
+        .json()
+        .await
+        .expect("kit json");
+    assert_eq!(kit["domain"].as_str(), Some("ricafort.github.io"));
+    assert_eq!(kit["dns_txt_host"].as_str(), Some("_localpeer.ricafort.github.io"));
+    let wk_json = kit["well_known_json"].as_str().expect("well_known_json").to_string();
+    let dns_txt_val = kit["dns_txt_value"].as_str().expect("dns_txt_value").to_string();
+
+    // Serve the signed `/.well-known/localpeer.json` from a 100% offline local `127.0.0.1` server.
+    let wk_clone = wk_json.clone();
+    let wk_app = axum::Router::new().route(
+        "/.well-known/localpeer.json",
+        axum::routing::get(move || {
+            let body = wk_clone.clone();
+            async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            }
+        }),
+    );
+    let wk_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let wk_addr = wk_listener.local_addr().unwrap();
+    let wk_handle = tokio::spawn(async move {
+        let _ = axum::serve(wk_listener, wk_app).await;
+    });
+
+    // Valid `.well-known/localpeer.json` MUST verify cleanly!
+    let wk_ok: serde_json::Value = client
+        .post(format!("{base}/api/domain-verify/check"))
+        .json(&serde_json::json!({
+            "domain": "ricafort.github.io",
+            "custom_base_url": format!("http://{wk_addr}")
+        }))
+        .send()
+        .await
+        .expect("check well-known")
+        .json()
+        .await
+        .expect("wk ok json");
+    assert_eq!(wk_ok["verified"].as_bool(), Some(true));
+
+    // Wrong domain MUST fail cryptographic `VanityDomainProof` check!
+    let wk_wrong_domain: serde_json::Value = client
+        .post(format!("{base}/api/domain-verify/check"))
+        .json(&serde_json::json!({
+            "domain": "impersonator.example",
+            "custom_base_url": format!("http://{wk_addr}")
+        }))
+        .send()
+        .await
+        .expect("check wrong domain")
+        .json()
+        .await
+        .expect("wk wrong json");
+    assert_eq!(wk_wrong_domain["verified"].as_bool(), Some(false));
+
+    // Valid DNS TXT (`v=lp1; id=...`) MUST verify cleanly!
+    let dns_ok: serde_json::Value = client
+        .post(format!("{base}/api/domain-verify/check"))
+        .json(&serde_json::json!({
+            "domain": "ricafort.github.io",
+            "dns_txt_override": dns_txt_val
+        }))
+        .send()
+        .await
+        .expect("check dns txt")
+        .json()
+        .await
+        .expect("dns json");
+    assert_eq!(dns_ok["verified"].as_bool(), Some(true));
+
+    wk_handle.abort();
     handle.abort();
 }

@@ -36,6 +36,24 @@ localpeerd --vault ./seedbox start --pin-budget-gb 50 --mirror <YOUR_64_HEX_CHAN
 
 ---
 
+## Protecting Your Channel Identity (`LP1-...` Recovery Key)
+
+> **Full Step-by-Step Guide:** Read [docs/CHANNEL_SECURITY_GUIDE.md](./docs/CHANNEL_SECURITY_GUIDE.md) for the complete 2-minute walkthrough on Recovery Keys, Printable Paper Cards, and Free GitHub Pages / DNS Domain Verification.
+
+Because LocalPeer has **zero central servers**, nobody can ban your channel—and nobody has a "Forgot Password" button if your hard drive dies. **Your one security responsibility is backing up your private `LP1-...` Recovery Key:**
+
+1. **Back Up in 1 Click (Livestream-Safe):** Open **Studio → 1. Dashboard** (or **6. Customization**) and click **1-Click Download Backup (.txt)** or **Print Paper Recovery Card**. You do not even need to reveal the key on screen while screen-sharing.
+2. **Store Safely Offline:** Save it in a password manager (1Password, Bitwarden, KeePass), on an encrypted USB drive, or as a printed paper card.
+3. **Never Share It:** Never post your `LP1-...` key in chat, screenshot it on stream, or commit it to GitHub—whoever holds that key controls your channel.
+4. **Restore on Any New PC:** Open **Studio → 6. Customization → Restore Identity**, paste your `LP1-...` Recovery Key (or 12+ word passphrase), and restart LocalPeer. Your previous `identity.key` is automatically backed up to `identity.key.bak.*`.
+
+### How LocalPeer Protects Your Channel Name From Impersonators
+- **Layer 1 (`@handle#TAG`):** Every handle includes a cryptographic 4-character suffix derived from your Ed25519 `ChannelId`. Subscribers follow your permanent `ChannelId`, so a copycat using the same display name can never hijack your audience.
+- **Layer 2 (Verified Domain):** Bind your `ChannelId` to a domain you control (e.g., DNS TXT `_localpeer.<domain>` or `.well-known/localpeer.json`) for unmistakable official proof.
+- **Layer 3 (Lookalike Shield & First-Seen `pHash`):** Newer mimic channels are flagged locally, and re-uploaded videos display **`⚠ Earlier Original Detected (pHash)`** pointing viewers back to the original creator.
+
+---
+
 ## What's Inside
 
 ### Viewer & Discovery (Zero Central Servers)

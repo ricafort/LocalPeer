@@ -449,9 +449,10 @@
             <button class="btn secondary sm" id="btn-dismiss-welcome">Dismiss</button>
           </div>
           <div class="row" style="margin-top:14px">
-            <button class="btn sm" id="btn-welcome-name">1. Name Your Channel</button>
-            <button class="btn secondary sm" id="btn-welcome-import">2. Upload or Import Takeout .zip</button>
-            <button class="btn secondary sm" id="btn-welcome-lifeboat">3. Copy YouTube Lifeboat Link</button>
+            <button class="btn sm" id="btn-welcome-backup">1. Back Up Recovery Key (1-Click)</button>
+            <button class="btn secondary sm" id="btn-welcome-name">2. Name Your Channel</button>
+            <button class="btn secondary sm" id="btn-welcome-import">3. Upload or Import Takeout .zip</button>
+            <button class="btn secondary sm" id="btn-welcome-lifeboat">4. Copy YouTube Lifeboat Link</button>
           </div>
         </div>
 
@@ -705,8 +706,11 @@
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
                   <h2 id="ch-display-name">Channel</h2>
                   <span class="pill" id="ch-online-pill">Offline</span>
+                  <span class="badge live" id="ch-verified-badge" style="display:none;margin-left:0"></span>
+                  <button class="btn secondary sm" id="btn-ch-verify-domain" style="display:none"></button>
                 </div>
                 <div class="mono muted" id="ch-handle" style="margin-top:3px">@creator</div>
+                <div id="ch-lookalike-banner" class="card" style="display:none;margin-top:8px;padding:10px 12px;border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.10);color:var(--amber);font-size:12.5px"></div>
                 <div class="muted" id="ch-bio" style="margin-top:6px;max-width:620px"></div>
                 <div id="ch-tip-links" class="row" style="margin-top:8px"></div>
               </div>
@@ -725,6 +729,23 @@
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
           <h2>Channel Dashboard</h2>
           <button class="btn" id="btn-dash-upload">+ Upload Video</button>
+        </div>
+
+        <!-- Friendly persistent reminder until the creator downloads/prints their LP1-... Recovery Key -->
+        <div id="recovery-reminder-banner" class="card" style="display:none;border-color:rgba(245,158,11,0.55);background:linear-gradient(135deg,rgba(245,158,11,0.10),rgba(15,23,42,0.95));margin-bottom:16px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+            <div style="flex:1;min-width:260px">
+              <strong style="color:var(--amber)">Important: Back Up Your Channel Recovery Key (30 Seconds)</strong>
+              <p class="muted" style="margin-top:4px">
+                Because LocalPeer has zero central servers, there is no "Forgot Password" button. Save your private <code>LP1-...</code> Recovery Key offline (password manager, USB, or paper) so you never lose your channel if your PC breaks—and <strong>never</strong> share it.
+              </p>
+            </div>
+            <div class="row" style="margin-top:0">
+              <button class="btn sm" id="btn-banner-download-key">1-Click Download Backup (.txt)</button>
+              <button class="btn secondary sm" id="btn-banner-print-key">Print Paper Card</button>
+              <button class="btn secondary sm" id="btn-banner-open-key">Manage Key</button>
+            </div>
+          </div>
         </div>
         <div class="dash-grid">
           <div class="card">
@@ -954,6 +975,56 @@
           </div>
         </div>
 
+        <div class="card" style="border-color:rgba(16,185,129,0.45)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>Official Channel Verification — Stop Impersonators (Free Forever)</h3>
+            <span class="pill" id="domain-verify-pill">Layer 1: @handle#tag</span>
+          </div>
+          <p class="muted" style="margin-top:6px">
+            Because LocalPeer has zero central username servers, anyone can type a similar display name—but <strong>nobody can steal your <code>#tag</code>, subscribers, or verified domain</strong>.
+            Link your free GitHub Pages site (<code>username.github.io</code>) or custom domain below in 60 seconds to earn a cryptographic <code>✓ Verified @domain</code> badge!
+          </p>
+          <div class="row" style="margin-top:10px">
+            <input id="prof-vanity-domain" class="mono" placeholder="e.g. ricafort.github.io or yourdomain.com" style="flex:1;min-width:240px" />
+            <button class="btn sm" id="btn-generate-domain-kit">1. Save &amp; Generate Proof</button>
+            <button class="btn secondary sm" id="btn-check-domain-live">2. Verify Live Now</button>
+          </div>
+          <div class="muted" id="domain-verify-status" style="margin-top:8px"></div>
+
+          <div id="domain-kit-box" style="display:none;margin-top:14px">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+              <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
+                <strong style="font-size:13px;color:var(--emerald)">Option A · Free GitHub Pages / Any Website (Easiest)</strong>
+                <p class="muted" style="margin:6px 0">Download this signed file and place it at <code id="kit-wk-url">https://.../.well-known/localpeer.json</code> (for GitHub Pages, put it inside <code>docs/.well-known/localpeer.json</code>).</p>
+                <div class="row" style="margin-top:8px">
+                  <button class="btn sm" id="btn-download-wk-json">Download localpeer.json</button>
+                  <button class="btn secondary sm" id="btn-copy-wk-json">Copy JSON</button>
+                </div>
+              </div>
+              <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
+                <strong style="font-size:13px;color:var(--cyan)">Option B · Custom Domain DNS TXT Record</strong>
+                <p class="muted" style="margin:6px 0">In your DNS registrar (Cloudflare, Namecheap, etc.), add one TXT record:</p>
+                <div class="row" style="margin-top:6px">
+                  <input id="kit-dns-host" class="mono" readonly style="flex:1" />
+                  <button class="btn secondary sm" id="btn-copy-dns-host">Copy Host</button>
+                </div>
+                <div class="row" style="margin-top:6px">
+                  <input id="kit-dns-val" class="mono" readonly style="flex:1" />
+                  <button class="btn secondary sm" id="btn-copy-dns-val">Copy TXT</button>
+                </div>
+              </div>
+              <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
+                <strong style="font-size:13px">Option C · GitHub README / Bio Identity Proof</strong>
+                <p class="muted" style="margin:6px 0">Paste your exact handle + ChannelId into your GitHub README or social bios:</p>
+                <textarea id="kit-readme-md" class="mono" rows="3" readonly style="margin-top:4px"></textarea>
+                <div class="row" style="margin-top:6px">
+                  <button class="btn secondary sm" id="btn-copy-readme-md">Copy Markdown Snippet</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="card" style="border-color:rgba(16,185,129,0.35)">
           <h3>24/7 Background Seeding &amp; System Tray</h3>
           <p class="muted" style="margin-top:4px">
@@ -1038,17 +1109,35 @@
         </div>
 
         <div class="card" style="border-color:rgba(34,211,238,0.35)">
-          <h3>Channel Identity Recovery Key (Back Up Before Upgrading or Switching PCs)</h3>
-          <p class="muted" style="margin-top:4px">
-            Your checksummed <code>LP1-...</code> Recovery Key restores your permanent <code>@handle#tag</code> Ed25519 identity on any new device.
-            Hidden by default so you never leak it while screen-sharing or livestreaming.
-          </p>
-          <div class="row">
-            <input id="recovery-key-box" class="mono" readonly value="••••••••••••••••••••••••••••••••••••••••••••••••••••" style="flex:1;min-width:260px" />
-            <button class="btn secondary" id="btn-reveal-recovery">Reveal Key</button>
-            <button class="btn secondary" id="btn-copy-recovery" style="display:none">Copy Key</button>
-            <button class="btn secondary" id="btn-download-recovery" style="display:none">Download .txt</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>Channel Identity Recovery Key (Your #1 Security Responsibility)</h3>
+            <span class="pill" id="recovery-backup-badge">Not Backed Up Yet</span>
           </div>
+          <p class="muted" style="margin-top:6px">
+            Your checksummed <code>LP1-...</code> Recovery Key is the master cryptographic key to your permanent <code>@handle#tag</code> channel.
+            Because LocalPeer has <strong>zero central servers</strong>, nobody can ban you—and nobody can reset a lost key.
+          </p>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin:12px 0;font-size:12.5px">
+            <div style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);border-radius:8px;padding:10px">
+              <strong style="color:var(--emerald)">✓ Safe Places to Store It</strong>
+              <div class="muted" style="margin-top:4px">1Password / Bitwarden / KeePass, an encrypted USB drive, or a printed paper card stored in a drawer.</div>
+            </div>
+            <div style="background:rgba(244,63,94,0.08);border:1px solid rgba(244,63,94,0.3);border-radius:8px;padding:10px">
+              <strong style="color:var(--rose)">✕ Never Share or Expose It</strong>
+              <div class="muted" style="margin-top:4px">Never post it online, commit it to GitHub, paste it in chat, or reveal it on a livestream—anyone with it controls your channel.</div>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn sm" id="btn-quick-download-recovery" title="Downloads your backup .txt without revealing the key on screen (safe while screen-sharing!)">1-Click Download Backup (.txt)</button>
+            <button class="btn secondary sm" id="btn-print-recovery">Print Paper Recovery Card</button>
+            <button class="btn secondary sm" id="btn-reveal-recovery">Reveal Key on Screen</button>
+            <button class="btn secondary sm" id="btn-copy-recovery" style="display:none">Copy Key</button>
+            <button class="btn secondary sm" id="btn-download-recovery" style="display:none">Download .txt</button>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <input id="recovery-key-box" class="mono" readonly value="••••••••••••••••••••••••••••••••••••••••••••••••••••" style="flex:1;min-width:260px" />
+          </div>
+          <div class="muted" id="recovery-backup-note" style="margin-top:6px"></div>
           <details class="advanced" style="margin-top:12px">
             <summary>Restore an existing Channel Identity (LP1-... Recovery Key or 12+ Word Passphrase)</summary>
             <div class="row">
@@ -1625,6 +1714,47 @@
       const onlinePill = document.getElementById("ch-online-pill");
       onlinePill.textContent = ch.online ? "Online Now" : "Cached Offline";
       onlinePill.className = "pill " + (ch.online ? "online" : "");
+
+      const verBadge = document.getElementById("ch-verified-badge");
+      const verBtn = document.getElementById("btn-ch-verify-domain");
+      if (ch.verified_domain) {
+        verBadge.style.display = "inline-block";
+        verBadge.textContent = `✓ Verified @${ch.verified_domain}`;
+        verBtn.style.display = "none";
+      } else if (ch.vanity_domain) {
+        verBadge.style.display = "none";
+        verBtn.style.display = "inline-block";
+        verBtn.textContent = `Verify @${ch.vanity_domain}`;
+        verBtn.onclick = async () => {
+          verBtn.textContent = "Verifying...";
+          const r = await fetch("/api/domain-verify/check", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ domain: ch.vanity_domain, channel_id: ch.channel_id }),
+          });
+          if (r.ok) {
+            const info = await r.json();
+            if (info.verified) {
+              verBadge.style.display = "inline-block";
+              verBadge.textContent = `✓ Verified @${info.domain}`;
+              verBtn.style.display = "none";
+            } else {
+              verBtn.textContent = `Unverified (@${ch.vanity_domain})`;
+            }
+          }
+        };
+      } else {
+        verBadge.style.display = "none";
+        verBtn.style.display = "none";
+      }
+
+      const lookalikeBanner = document.getElementById("ch-lookalike-banner");
+      if (ch.lookalike_warning) {
+        lookalikeBanner.style.display = "block";
+        lookalikeBanner.textContent = "⚠ " + ch.lookalike_warning;
+      } else {
+        lookalikeBanner.style.display = "none";
+      }
 
       const tipRow = document.getElementById("ch-tip-links");
       tipRow.innerHTML = "";
@@ -2287,6 +2417,21 @@
       document.getElementById("prof-name").value = statusData.display_name || "";
       document.getElementById("prof-slug").value = (statusData.handle || "").replace(/^@/, "").split("#")[0];
       document.getElementById("prof-bio").value = statusData.bio || "";
+      const domInput = document.getElementById("prof-vanity-domain");
+      if (domInput && statusData.vanity_domain) domInput.value = statusData.vanity_domain;
+      const domPill = document.getElementById("domain-verify-pill");
+      if (domPill) {
+        if (statusData.verified_domain) {
+          domPill.textContent = `✓ Verified @${statusData.verified_domain}`;
+          domPill.className = "pill online";
+        } else if (statusData.vanity_domain) {
+          domPill.textContent = `Claimed: @${statusData.vanity_domain} (Click Verify)`;
+          domPill.className = "pill";
+        } else {
+          domPill.textContent = `Layer 1: ${statusData.handle}`;
+          domPill.className = "pill";
+        }
+      }
       const fiat = (statusData.payment_links || []).find((p) => p.kind === "fiat");
       const b12 = (statusData.payment_links || []).find((p) => p.kind === "bolt12");
       document.getElementById("prof-fiat-url").value = fiat ? fiat.value : "";
@@ -2301,6 +2446,7 @@
       const welcomeCard = document.getElementById("welcome-card");
       const dismissed = localStorage.getItem("lp_welcome_dismissed") === "1";
       welcomeCard.style.display = (!dismissed && statusData.creations.length === 0) ? "block" : "none";
+      updateRecoveryBackupUI();
 
       const tbody = document.getElementById("catalog-rows");
       tbody.innerHTML = "";
@@ -2982,20 +3128,107 @@
 
     // === Channel Identity Recovery Key Backup & Restore ===
     let revealedRecoveryKey = null;
+    function recoveryBackupStorageKey() {
+      return statusData?.channel_id ? `lp_key_backed_up_${statusData.channel_id}` : "lp_key_backed_up";
+    }
+    function updateRecoveryBackupUI() {
+      const backedUp = localStorage.getItem(recoveryBackupStorageKey()) === "1";
+      const banner = document.getElementById("recovery-reminder-banner");
+      const badge = document.getElementById("recovery-backup-badge");
+      if (banner) banner.style.display = backedUp ? "none" : "block";
+      if (badge) {
+        badge.textContent = backedUp ? "Backed Up ✓" : "Action Needed: Back Up Key";
+        badge.className = "pill " + (backedUp ? "online" : "");
+      }
+    }
+    function markRecoveryBackedUp(msg) {
+      localStorage.setItem(recoveryBackupStorageKey(), "1");
+      updateRecoveryBackupUI();
+      const note = document.getElementById("recovery-backup-note");
+      if (note && msg) note.textContent = msg;
+    }
+    async function fetchRecoveryKeyRaw() {
+      const res = await fetch("/api/recovery/export", { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      return (await res.json()).recovery_key;
+    }
+    // Safe 1-click offline .txt backup without revealing the secret key on screen (livestream-safe).
+    async function downloadRecoveryBackupTxt() {
+      if (!statusData) return;
+      const key = revealedRecoveryKey || (await fetchRecoveryKeyRaw());
+      const txt = [
+        "============================================================",
+        "LOCALPEER CHANNEL IDENTITY RECOVERY BACKUP (PRIVATE)",
+        "============================================================",
+        `Handle       : ${statusData.handle}`,
+        `ChannelId    : ${statusData.channel_id}`,
+        `Recovery Key : ${key}`,
+        `Exported At  : ${new Date().toISOString()}`,
+        "",
+        "SECURITY RULES:",
+        "1. Store this file in a password manager (1Password/Bitwarden/KeePass),",
+        "   an encrypted USB drive, or print it and keep it in a safe place.",
+        "2. NEVER share this key, screenshot it on stream, or commit it to GitHub.",
+        "   Anyone with this key controls your channel. LocalPeer has zero central",
+        "   servers and cannot recover a lost key.",
+        "",
+        "HOW TO RESTORE ON A NEW PC:",
+        "Open LocalPeer -> Studio -> 6. Customization -> Restore Identity,",
+        "paste the Recovery Key above, and restart LocalPeer.",
+        "============================================================",
+        "",
+      ].join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
+      a.download = `localpeer-recovery-${statusData.channel_id.slice(0, 8)}.txt`;
+      a.click();
+      markRecoveryBackedUp("Backup .txt downloaded! Move it to a password manager or encrypted USB and delete it from Downloads.");
+    }
+    async function printRecoveryPaperCard() {
+      if (!statusData) return;
+      const key = revealedRecoveryKey || (await fetchRecoveryKeyRaw());
+      const w = window.open("", "_blank", "width=760,height=560");
+      if (!w) return;
+      w.document.write(`<!DOCTYPE html><html><head><title>LocalPeer Paper Recovery Card</title><style>
+        body{font-family:system-ui,sans-serif;padding:32px;color:#0f172a;max-width:680px;margin:0 auto}
+        .card{border:2px solid #0f172a;border-radius:12px;padding:24px}
+        .key{font-family:monospace;font-size:15px;font-weight:700;background:#f1f5f9;padding:14px;border-radius:8px;word-break:break-all;margin:14px 0;border:1px dashed #334155}
+        .warn{font-size:13px;color:#991b1b;background:#fef2f2;padding:10px 12px;border-radius:8px;border:1px solid #fecaca}
+      </style></head><body><div class="card">
+        <h2 style="margin:0 0 8px">LocalPeer Channel Recovery Card</h2>
+        <div><strong>Handle:</strong> ${escapeHtml(statusData.handle)}</div>
+        <div style="font-size:12px;color:#475569;word-break:break-all;margin-top:4px"><strong>ChannelId:</strong> ${escapeHtml(statusData.channel_id)}</div>
+        <div class="key">${escapeHtml(key)}</div>
+        <div class="warn"><strong>KEEP PRIVATE &amp; OFFLINE:</strong> Whoever holds this LP1 key owns this channel. LocalPeer has zero central servers and cannot reset lost keys. To restore on a new PC: Studio &rarr; 6. Customization &rarr; Restore Identity.</div>
+      </div></body></html>`);
+      w.document.close();
+      w.focus();
+      w.print();
+      markRecoveryBackedUp("Paper Recovery Card sent to printer! Store it somewhere safe offline.");
+    }
+
+    document.getElementById("btn-quick-download-recovery").addEventListener("click", downloadRecoveryBackupTxt);
+    document.getElementById("btn-banner-download-key").addEventListener("click", downloadRecoveryBackupTxt);
+    document.getElementById("btn-print-recovery").addEventListener("click", printRecoveryPaperCard);
+    document.getElementById("btn-banner-print-key").addEventListener("click", printRecoveryPaperCard);
+    document.getElementById("btn-banner-open-key").addEventListener("click", () => switchTab("settings"));
+    document.getElementById("btn-welcome-backup")?.addEventListener("click", () => {
+      setMode(true);
+      switchTab("settings");
+      document.getElementById("recovery-key-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+
     document.getElementById("btn-reveal-recovery").addEventListener("click", async (e) => {
       const box = document.getElementById("recovery-key-box");
       if (revealedRecoveryKey) {
         revealedRecoveryKey = null;
         box.value = "••••••••••••••••••••••••••••••••••••••••••••••••••••";
-        e.target.textContent = "Reveal Key";
+        e.target.textContent = "Reveal Key on Screen";
         document.getElementById("btn-copy-recovery").style.display = "none";
         document.getElementById("btn-download-recovery").style.display = "none";
         return;
       }
-      const res = await fetch("/api/recovery/export", { method: "POST" });
-      if (!res.ok) return;
-      const data = await res.json();
-      revealedRecoveryKey = data.recovery_key;
+      revealedRecoveryKey = await fetchRecoveryKeyRaw();
       box.value = revealedRecoveryKey;
       e.target.textContent = "Hide Key";
       document.getElementById("btn-copy-recovery").style.display = "inline-block";
@@ -3005,16 +3238,10 @@
       if (!revealedRecoveryKey) return;
       navigator.clipboard?.writeText(revealedRecoveryKey);
       e.target.textContent = "Copied!";
+      markRecoveryBackedUp("Copied to clipboard! Paste into your password manager and clear your clipboard.");
       setTimeout(() => (e.target.textContent = "Copy Key"), 1500);
     });
-    document.getElementById("btn-download-recovery").addEventListener("click", () => {
-      if (!revealedRecoveryKey || !statusData) return;
-      const txt = `LocalPeer Channel Recovery Backup\nHandle: ${statusData.handle}\nChannelId: ${statusData.channel_id}\nRecovery Key: ${revealedRecoveryKey}\n\nKEEP THIS FILE PRIVATE AND OFFLINE.\n`;
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
-      a.download = `localpeer-recovery-${statusData.channel_id.slice(0, 8)}.txt`;
-      a.click();
-    });
+    document.getElementById("btn-download-recovery").addEventListener("click", downloadRecoveryBackupTxt);
     document.getElementById("btn-restore-recovery").addEventListener("click", async () => {
       const recovery_input = document.getElementById("recovery-restore-input").value.trim();
       const out = document.getElementById("recovery-status");
@@ -3753,6 +3980,96 @@
       } else {
         out.textContent = "Error: " + (await res.text());
       }
+    });
+
+    // === 1-Click Layer-2 Official Domain Verification Wizard ===
+    let latestDomainKit = null;
+    async function loadDomainVerifyKit(domain) {
+      const out = document.getElementById("domain-verify-status");
+      const res = await fetch(`/api/domain-verify/kit?domain=${encodeURIComponent(domain)}`);
+      if (!res.ok) {
+        out.textContent = "Error: " + (await res.text());
+        return null;
+      }
+      const kit = await res.json();
+      latestDomainKit = kit;
+      document.getElementById("domain-kit-box").style.display = "block";
+      document.getElementById("kit-wk-url").textContent = kit.well_known_url;
+      document.getElementById("kit-dns-host").value = kit.dns_txt_host;
+      document.getElementById("kit-dns-val").value = kit.dns_txt_value;
+      document.getElementById("kit-readme-md").value = kit.readme_badge_md;
+      return kit;
+    }
+
+    document.getElementById("btn-generate-domain-kit").addEventListener("click", async () => {
+      const rawDom = document.getElementById("prof-vanity-domain").value.trim();
+      const out = document.getElementById("domain-verify-status");
+      if (!rawDom) { out.textContent = "Enter your GitHub Pages or domain first (e.g. ricafort.github.io)."; return; }
+      out.textContent = "Saving domain to signed ChannelProfile & generating proof...";
+      // Save claimed vanity_domain on profile so peers know which domain to verify.
+      await fetch("/api/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          display_name: document.getElementById("prof-name").value.trim() || statusData?.display_name || "LocalPeer Creator",
+          slug: document.getElementById("prof-slug").value.trim() || (statusData?.handle || "creator").replace(/^@/, "").split("#")[0],
+          bio: document.getElementById("prof-bio").value.trim() || statusData?.bio || "",
+          vanity_domain: rawDom,
+        }),
+      });
+      const kit = await loadDomainVerifyKit(rawDom);
+      if (kit) {
+        out.textContent = `Proof ready for @${kit.domain}! Upload localpeer.json (Option A) or add the DNS TXT record (Option B), then click 'Verify Live Now'.`;
+        await refresh();
+      }
+    });
+
+    document.getElementById("btn-check-domain-live").addEventListener("click", async () => {
+      const rawDom = document.getElementById("prof-vanity-domain").value.trim();
+      const out = document.getElementById("domain-verify-status");
+      if (!rawDom) { out.textContent = "Enter your domain first."; return; }
+      out.textContent = `Checking https://${rawDom}/.well-known/localpeer.json ...`;
+      const res = await fetch("/api/domain-verify/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: rawDom }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = info.message;
+        await refresh();
+      } else {
+        out.textContent = "Error: " + (await res.text());
+      }
+    });
+
+    document.getElementById("btn-download-wk-json").addEventListener("click", () => {
+      if (!latestDomainKit) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([latestDomainKit.well_known_json], { type: "application/json" }));
+      a.download = "localpeer.json";
+      a.click();
+    });
+    document.getElementById("btn-copy-wk-json").addEventListener("click", (e) => {
+      if (!latestDomainKit) return;
+      navigator.clipboard?.writeText(latestDomainKit.well_known_json);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy JSON"), 1400);
+    });
+    document.getElementById("btn-copy-dns-host").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("kit-dns-host").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Host"), 1400);
+    });
+    document.getElementById("btn-copy-dns-val").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("kit-dns-val").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy TXT"), 1400);
+    });
+    document.getElementById("btn-copy-readme-md").addEventListener("click", (e) => {
+      navigator.clipboard?.writeText(document.getElementById("kit-readme-md").value);
+      e.target.textContent = "Copied!";
+      setTimeout(() => (e.target.textContent = "Copy Markdown Snippet"), 1400);
     });
 
     refresh().then(async () => {

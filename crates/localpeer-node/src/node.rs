@@ -24,8 +24,8 @@ use localpeer_proto::{
     BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment, CommentEntry,
     CreationManifest, CreationRef, DisputeNotice, LicenseKind, LiveSegmentAnnouncement, MediaKind,
     MediaRendition, MembershipPass, PaymentMethod, PerceptualHash, ReactionEntry, SignedBoost,
-    SignedEnvelope, SigningIdentity, SponsorSlotManifest, ThreadModerationList,
-    canonical_cbor_bytes, compute_pow, format_handle, normalize_slug,
+    SignedEnvelope, SigningIdentity, SponsorSlotManifest, ThreadModerationList, VanityDomainProof,
+    canonical_cbor_bytes, compute_pow, format_dns_txt_record, format_handle, normalize_slug,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
@@ -1159,6 +1159,93 @@ impl LocalPeerNode {
             }
         }
         Ok(env)
+    }
+
+    /// Update or clear this channel's Layer-2 claimed `vanity_domain` (e.g. `"ricafort.github.io"`),
+    /// re-sign `ChannelProfile`, and broadcast over `iroh-gossip`.
+    pub async fn set_channel_vanity_domain(
+        &self,
+        vanity_domain: Option<String>,
+    ) -> Result<SignedEnvelope<ChannelProfile>, NodeError> {
+        let local_ch = self.identity.channel_id();
+        let existing = self
+            .store
+            .get_channel_profile(&local_ch)
+            .await
+            .ok()
+            .flatten()
+            .map(|e| e.payload);
+        let now = unix_now();
+        let mut profile = existing.unwrap_or_else(|| ChannelProfile {
+            display_name: "LocalPeer Creator".to_string(),
+            slug: "creator".to_string(),
+            vanity_domain: None,
+            bio: String::new(),
+            avatar_blob: None,
+            avatar_phash: None,
+            banner_blob: None,
+            topics: vec![],
+            blossom_mirrors: vec![],
+            payment_links: vec![],
+            seq: 0,
+        });
+        profile.vanity_domain = vanity_domain;
+        profile.seq = profile.seq.saturating_add(1).max(now);
+
+        let env = SignedEnvelope::sign(&self.identity, now, profile)?;
+        self.store.put_channel_profile(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Profile(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
+    /// Generate a signed Layer-2 `.well-known/localpeer.json` verification payload and DNS TXT record
+    /// binding `domain` to this channel's permanent Ed25519 `ChannelId`.
+    pub fn generate_domain_verification_proof(
+        &self,
+        domain: &str,
+    ) -> Result<(String, String, String), NodeError> {
+        let now = unix_now();
+        let proof = VanityDomainProof {
+            domain: domain.to_string(),
+            seq: now,
+        };
+        let env = SignedEnvelope::sign(&self.identity, now, proof)?;
+        let cbor = canonical_cbor_bytes(&env)?;
+        let proof_cbor_hex = bytes_to_hex(&cbor);
+        let dns_txt = format_dns_txt_record(&self.identity.channel_id());
+        let well_known_json = serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "domain": domain,
+            "channel_id": self.identity.channel_id().to_hex(),
+            "dns_txt": dns_txt,
+            "proof_cbor_hex": proof_cbor_hex,
+        }))
+        .map_err(|e| NodeError::Storage(format!("serialize well-known proof: {e}")))?;
+        Ok((dns_txt, proof_cbor_hex, well_known_json))
+    }
+
+    /// Cryptographically verify a hex-encoded CBOR `SignedEnvelope<VanityDomainProof>` against
+    /// `expected_channel` and `expected_domain`.
+    pub fn verify_domain_proof_cbor_hex(
+        proof_cbor_hex: &str,
+        expected_channel: &ChannelId,
+        expected_domain: &str,
+    ) -> bool {
+        let Some(bytes) = hex_to_bytes(proof_cbor_hex) else {
+            return false;
+        };
+        let Ok(env) =
+            ciborium::from_reader::<SignedEnvelope<VanityDomainProof>, _>(bytes.as_slice())
+        else {
+            return false;
+        };
+        env.verify().is_ok()
+            && env.author == *expected_channel
+            && env.payload.domain.eq_ignore_ascii_case(expected_domain)
     }
 
     /// Search human-friendly keywords, `@handle`, or `#topic` across the live public BitTorrent

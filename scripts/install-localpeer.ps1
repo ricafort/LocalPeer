@@ -1,4 +1,4 @@
-﻿# LocalPeer 1-Click Per-User Windows Installer (Zero UAC / Admin Required)
+# LocalPeer 1-Click Per-User Windows Installer (Zero UAC / Admin Required)
 #
 # Why per-user `%LOCALAPPDATA%\Programs\LocalPeer`:
 # Allows non-technical Windows creators to install Start Menu + Desktop shortcuts,

@@ -1,4 +1,4 @@
-﻿# Builds optimized Windows release binaries and packages a zero-terminal portable bundle
+# Builds optimized Windows release binaries and packages a zero-terminal portable bundle
 # including LocalPeer.exe, localpeerd.exe, the MV3 YouTube Lifeboat Browser Companion,
 # and SHA256SUMS.txt verification checksums.
 # Usage: .\scripts\build-release.ps1

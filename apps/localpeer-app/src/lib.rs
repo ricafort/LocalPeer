@@ -46,7 +46,7 @@ use localpeer_node::{
 use localpeer_proto::{
     BlobHash, ChannelId, ChapterSegment, CreationManifest, CreationRef, MediaKind, PaymentMethod,
     SignedEnvelope, SponsorSlotManifest, SponsorTarget, decode_recovery_key,
-    derive_identity_from_passphrase, format_handle,
+    derive_identity_from_passphrase, format_handle, parse_dns_txt_record,
 };
 use localpeerd::{DaemonRpc, LocalDaemon};
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,7 @@ struct UiState {
     search: Arc<TantivySearchIndex>,
     top_encoder: Option<String>,
     imported_subs: RwLock<Vec<ImportedSubscription>>,
+    verified_domains: RwLock<HashMap<ChannelId, String>>,
     rtmp_ingest: tokio::sync::Mutex<Option<RunningRtmpIngest>>,
     lan_companion: tokio::sync::Mutex<Option<RunningLanCompanion>>,
     shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
@@ -341,6 +342,7 @@ pub async fn build_studio_router_with_shutdown(
         search,
         top_encoder,
         imported_subs: RwLock::new(Vec::new()),
+        verified_domains: RwLock::new(HashMap::new()),
         rtmp_ingest: tokio::sync::Mutex::new(None),
         lan_companion: tokio::sync::Mutex::new(None),
         shutdown_tx,
@@ -397,6 +399,8 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/disputes", get(api_list_disputes))
         .route("/api/disputes/submit", post(api_submit_dispute))
         .route("/api/disputes/resolve", post(api_resolve_dispute))
+        .route("/api/domain-verify/kit", get(api_domain_verify_kit))
+        .route("/api/domain-verify/check", post(api_domain_verify_check))
         .route("/api/status", get(api_status))
         .route("/api/profile", post(api_update_profile))
         .route("/api/channel/{creator}", get(api_channel))
@@ -959,12 +963,31 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let peer_ticket = serde_json::to_string(&state.daemon.node().endpoint_addr()).unwrap_or_default();
     let discovered_peers = state.daemon.node().discovered_peers();
     let online_peer_count = discovered_peers.iter().filter(|p| p.online).count();
+    let local_profile = state
+        .daemon
+        .node()
+        .store()
+        .get_channel_profile(&status.channel_id)
+        .await
+        .ok()
+        .flatten();
+    let vanity_domain = local_profile
+        .as_ref()
+        .and_then(|p| p.payload.vanity_domain.clone());
+    let verified_domain = state
+        .verified_domains
+        .read()
+        .await
+        .get(&status.channel_id)
+        .cloned();
 
     Json(serde_json::json!({
         "channel_id": status.channel_id.to_hex(),
         "handle": handle,
         "display_name": display_name,
         "bio": bio,
+        "vanity_domain": vanity_domain,
+        "verified_domain": verified_domain,
         "avatar_url": avatar_url,
         "banner_url": banner_url,
         "payment_links": payment_links,
@@ -1170,6 +1193,41 @@ async fn api_channel(
         .as_ref()
         .map(|p| p.payload.payment_links.iter().map(payment_to_dto).collect())
         .unwrap_or_default();
+    let vanity_domain = profile.as_ref().and_then(|p| p.payload.vanity_domain.clone());
+    let verified_domain = state.verified_domains.read().await.get(&channel).cloned();
+    let viewed_slug = profile
+        .as_ref()
+        .map(|p| p.payload.slug.clone())
+        .unwrap_or_else(|| {
+            handle
+                .trim_start_matches('@')
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        });
+    // Layer-3 Lookalike Shield: warn viewers (strictly advisory, never banning) if an unverified,
+    // unsubscribed channel uses the exact same handle slug as your own or a subscribed channel.
+    let mut lookalike_warning: Option<String> = None;
+    if !is_self && !is_subscribed && verified_domain.is_none() && !viewed_slug.is_empty() {
+        let mut trusted_ids = vec![self_ch];
+        trusted_ids.extend(subs.iter().copied());
+        for trusted in trusted_ids {
+            if trusted == channel {
+                continue;
+            }
+            if let Ok(Some(tprof)) = state.daemon.node().store().get_channel_profile(&trusted).await
+                && tprof.payload.slug.eq_ignore_ascii_case(&viewed_slug)
+            {
+                let trusted_handle =
+                    format_handle(&tprof.payload.slug, &trusted).unwrap_or_else(|_| tprof.payload.slug.clone());
+                lookalike_warning = Some(format!(
+                    "Unverified lookalike: this channel uses the same name '@{viewed_slug}' as {trusted_handle}, which has a different cryptographic ChannelId. Verify their domain or #tag before trusting."
+                ));
+                break;
+            }
+        }
+    }
     let bio = profile.map(|p| p.payload.bio).unwrap_or_default();
     let online = is_self || peer_info.is_some_and(|p| p.online);
 
@@ -1196,6 +1254,9 @@ async fn api_channel(
         "handle": handle,
         "display_name": display_name,
         "bio": bio,
+        "vanity_domain": vanity_domain,
+        "verified_domain": verified_domain,
+        "lookalike_warning": lookalike_warning,
         "avatar_url": avatar_url,
         "banner_url": banner_url,
         "payment_links": payment_links,
@@ -1214,6 +1275,8 @@ struct UpdateProfileBody {
     slug: String,
     #[serde(default)]
     bio: String,
+    #[serde(default)]
+    vanity_domain: Option<String>,
     #[serde(default)]
     avatar_path: Option<String>,
     #[serde(default)]
@@ -1296,13 +1359,32 @@ async fn api_update_profile(
     }
 
     match res {
-        Ok(env) => {
+        Ok(mut env) => {
+            if let Some(ref raw_dom) = body.vanity_domain {
+                let normalized = normalize_domain_name(raw_dom);
+                if !raw_dom.trim().is_empty() && normalized.is_none() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        "invalid domain (use e.g. ricafort.github.io or mychannel.com)",
+                    )
+                        .into_response();
+                }
+                if let Ok(updated) = state
+                    .daemon
+                    .node()
+                    .set_channel_vanity_domain(normalized)
+                    .await
+                {
+                    env = updated;
+                }
+            }
             let handle = format_handle(&env.payload.slug, &env.author).unwrap_or_default();
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
                     "handle": handle,
                     "display_name": env.payload.display_name,
+                    "vanity_domain": env.payload.vanity_domain,
                 })),
             )
                 .into_response()
@@ -5155,6 +5237,248 @@ async fn api_resolve_dispute(
             .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// Normalize a creator-entered domain or URL (e.g. `https://ricafort.github.io/LocalPeer` -> `ricafort.github.io`).
+pub fn normalize_domain_name(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+        }
+    }
+    let host = s.split('/').next().unwrap_or("").trim().trim_end_matches('.');
+    // Strip optional port only if non-empty host remains (reject IP literals & spaces).
+    let host_no_port = host.split(':').next().unwrap_or("");
+    if host_no_port.len() < 4 || host_no_port.len() > 253 || !host_no_port.contains('.') {
+        return None;
+    }
+    if !host_no_port
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return None;
+    }
+    if host_no_port.starts_with('.')
+        || host_no_port.starts_with('-')
+        || host_no_port.contains("..")
+    {
+        return None;
+    }
+    Some(host_no_port.to_string())
+}
+
+#[derive(Deserialize)]
+struct DomainKitQuery {
+    #[serde(default)]
+    domain: String,
+}
+
+/// Generate a 1-click Layer-2 Domain Verification Kit (`.well-known/localpeer.json`, DNS TXT record,
+/// and Markdown README identity badge) so any creator can lock down their official channel name.
+async fn api_domain_verify_kit(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<DomainKitQuery>,
+) -> impl IntoResponse {
+    let (handle, _, _, _, _, _) = current_local_profile(&state).await;
+    let ch_hex = state.daemon.node().channel_id().to_hex();
+    let domain = if q.domain.trim().is_empty() {
+        state
+            .daemon
+            .node()
+            .store()
+            .get_channel_profile(&state.daemon.node().channel_id())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|p| p.payload.vanity_domain)
+            .unwrap_or_else(|| "yourdomain.com".to_string())
+    } else {
+        match normalize_domain_name(&q.domain) {
+            Some(d) => d,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "invalid domain (example: ricafort.github.io or mychannel.com)",
+                )
+                    .into_response();
+            }
+        }
+    };
+
+    let Ok((dns_txt, proof_cbor_hex, well_known_json)) = state
+        .daemon
+        .node()
+        .generate_domain_verification_proof(&domain)
+    else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to sign domain verification proof",
+        )
+            .into_response();
+    };
+
+    let readme_badge_md = format!(
+        "**Official LocalPeer Channel:** `{handle}` (`@{domain}`)  \n**Permanent ChannelId:** `{ch_hex}`  \n*Verify at `https://{domain}/.well-known/localpeer.json`*"
+    );
+
+    Json(serde_json::json!({
+        "domain": domain,
+        "handle": handle,
+        "channel_id": ch_hex,
+        "dns_txt_host": format!("_localpeer.{domain}"),
+        "dns_txt_value": dns_txt,
+        "well_known_url": format!("https://{domain}/.well-known/localpeer.json"),
+        "well_known_json": well_known_json,
+        "proof_cbor_hex": proof_cbor_hex,
+        "readme_badge_md": readme_badge_md,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct DomainVerifyCheckBody {
+    domain: String,
+    #[serde(default)]
+    channel_id: Option<String>,
+    /// Optional loopback-only base URL (`http://127.0.0.1:<port>`) for 100% offline testing.
+    #[serde(default)]
+    custom_base_url: Option<String>,
+    /// Optional raw DNS TXT string (`v=lp1; id=...`) for offline DNS verification tests.
+    #[serde(default)]
+    dns_txt_override: Option<String>,
+}
+
+/// Cryptographically verify a channel's Layer-2 domain binding via `/.well-known/localpeer.json`
+/// (Ed25519 `SignedEnvelope<VanityDomainProof>` + matching `ChannelId`) or DNS TXT (`v=lp1; id=...`).
+async fn api_domain_verify_check(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<DomainVerifyCheckBody>,
+) -> impl IntoResponse {
+    let Some(domain) = normalize_domain_name(&body.domain) else {
+        return (StatusCode::BAD_REQUEST, "invalid domain").into_response();
+    };
+    let target_ch = match body.channel_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hex) => match ChannelId::from_hex(hex) {
+            Ok(ch) => ch,
+            Err(_) => return (StatusCode::BAD_REQUEST, "invalid channel_id hex").into_response(),
+        },
+        None => state.daemon.node().channel_id(),
+    };
+
+    // Fast path: explicit DNS TXT record verification (`v=lp1; id=<hex>`).
+    if let Some(ref raw_txt) = body.dns_txt_override {
+        let matched = parse_dns_txt_record(raw_txt).is_ok_and(|parsed| parsed == target_ch);
+        if matched {
+            state
+                .verified_domains
+                .write()
+                .await
+                .insert(target_ch, domain.clone());
+        }
+        return Json(serde_json::json!({
+            "verified": matched,
+            "domain": domain,
+            "method": "dns_txt",
+            "message": if matched {
+                format!("Verified @{domain} via DNS TXT record!")
+            } else {
+                "DNS TXT record does not match this channel's cryptographic ChannelId.".to_string()
+            }
+        }))
+        .into_response();
+    }
+
+    // Security: `custom_base_url` is strictly restricted to loopback `127.0.0.1` so arbitrary SSRF is impossible.
+    let fetch_url = if let Some(ref custom) = body.custom_base_url {
+        let trimmed = custom.trim().trim_end_matches('/');
+        if !trimmed.starts_with("http://127.0.0.1:") {
+            return (
+                StatusCode::BAD_REQUEST,
+                "custom_base_url is restricted strictly to http://127.0.0.1:<port>",
+            )
+                .into_response();
+        }
+        format!("{trimmed}/.well-known/localpeer.json")
+    } else {
+        format!("https://{domain}/.well-known/localpeer.json")
+    };
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+
+    let resp = match client.get(&fetch_url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            return Json(serde_json::json!({
+                "verified": false,
+                "domain": domain,
+                "method": "well_known",
+                "message": format!("Could not find {fetch_url} (HTTP {}). Upload localpeer.json there first.", r.status().as_u16()),
+            }))
+            .into_response();
+        }
+        Err(e) => {
+            return Json(serde_json::json!({
+                "verified": false,
+                "domain": domain,
+                "method": "well_known",
+                "message": format!("Could not reach {fetch_url}: {e}"),
+            }))
+            .into_response();
+        }
+    };
+
+    let Ok(doc) = resp.json::<serde_json::Value>().await else {
+        return Json(serde_json::json!({
+            "verified": false,
+            "domain": domain,
+            "method": "well_known",
+            "message": "Invalid JSON at /.well-known/localpeer.json",
+        }))
+        .into_response();
+    };
+
+    let json_ch_matches = doc["channel_id"]
+        .as_str()
+        .and_then(|s| ChannelId::from_hex(s).ok())
+        .is_some_and(|c| c == target_ch);
+
+    // If a signed Ed25519 `VanityDomainProof` CBOR hex is present, cryptographically verify it too!
+    let proof_ok = match doc["proof_cbor_hex"].as_str() {
+        Some(hex) => localpeer_node::LocalPeerNode::verify_domain_proof_cbor_hex(
+            hex,
+            &target_ch,
+            &domain,
+        ),
+        None => true,
+    };
+
+    let verified = json_ch_matches && proof_ok;
+    if verified {
+        state
+            .verified_domains
+            .write()
+            .await
+            .insert(target_ch, domain.clone());
+    }
+
+    Json(serde_json::json!({
+        "verified": verified,
+        "domain": domain,
+        "method": "well_known",
+        "message": if verified {
+            format!("Cryptographically verified @{domain} via /.well-known/localpeer.json!")
+        } else {
+            "Verification failed: channel_id or Ed25519 proof signature did not match this channel.".to_string()
+        }
+    }))
+    .into_response()
 }
 
 fn unix_now() -> u64 {
