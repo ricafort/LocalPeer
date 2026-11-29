@@ -127,4 +127,10 @@ Keep the core app and protocol **100% free & `MIT OR Apache-2.0`** forever, whil
 >
 > Would love any feedback or Rust/P2P contributors interested in decentralized creator tools!
 
+---
+
+## 8. Stage 1 Free Organic Launch Posts & Anti-Spam Calendar
+
+For the complete ready-to-paste free promotion kit — including why to skip GoFundMe/Kickstarter in favor of GitHub Sponsors + 0%-equity OSS grants, a 14-day anti-spam launch calendar, and tailored posts for **`iroh` Discord**, **`Show HN`**, **Reddit (`r/selfhosted`, `r/rust`, `r/LocalLLaMA`, `r/degoogle`/`r/PartneredYoutube`)**, **X/Bluesky/Mastodon**, **Facebook niche groups**, **Homelab/Tech YouTuber outreach** (organic YouTube workaround), and **`AlternativeTo.net` / `awesome-*` directories** — see [`artifacts/launch_posts_pack.md`](./launch_posts_pack.md).
+
 
