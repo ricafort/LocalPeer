@@ -1,0 +1,25 @@
+manifestVersion: 1
+id: localpeer
+category: media
+name: LocalPeer Seedbox
+version: "0.4.1"
+tagline: Zero-server 24/7 P2P video & creator channel seedbox built on iroh 1.5
+description: >-
+  Keep your LocalPeer channel, 4K videos, devlogs, and asset drops online 24/7 from your
+  home server with zero cloud hosting fees and zero platform bans. Pairs directly with
+  LocalPeer Desktop Studio over QUIC (iroh 1.5) and mirrors your chosen ChannelId inside
+  a configurable disk budget.
+developer: LocalPeer Open-Source Project
+website: https://ricafort.github.io/LocalPeer
+dependencies: []
+repo: https://github.com/ricafort/LocalPeer
+support: https://github.com/ricafort/LocalPeer/issues
+port: 4780
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: >-
+  Initial Umbrel package for LocalPeer v0.4.1 headless 24/7 P2P seedbox (localpeerd).
+submitter: ricafort
+submission: https://github.com/ricafort/LocalPeer

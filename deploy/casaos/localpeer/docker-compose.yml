@@ -1,0 +1,51 @@
+# CasaOS & ZimaOS (IceWhale ZimaBoard / ZimaBlade / ZimaCube) 1-Click LocalPeer Seedbox
+# Import directly via CasaOS / ZimaOS -> App Store -> Custom Install -> Import!
+name: localpeer
+
+services:
+  localpeerd:
+    image: ghcr.io/ricafort/localpeerd:0.4.1
+    container_name: localpeer-seedbox
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /DATA/AppData/localpeer/vault
+        target: /data
+    environment:
+      LOCALPEER_PIN_BUDGET_GB: "100"
+    command:
+      - "start"
+      - "--pin-budget-gb"
+      - "100"
+    x-casaos:
+      volumes:
+        - container: /data
+          description:
+            en_us: Persistent LocalPeer Ed25519 identity, SQLite catalog & BLAKE3 media vault.
+      envs:
+        - container: LOCALPEER_PIN_BUDGET_GB
+          description:
+            en_us: Maximum disk budget (GiB) for auto-pinned mirrored channel media.
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: localpeerd
+  author: LocalPeer Open-Source Project
+  developer: ricafort
+  category: Media
+  icon: https://ricafort.github.io/LocalPeer/favicon.svg
+  tagline:
+    en_us: Zero-server 24/7 P2P creator video & asset seedbox (iroh 1.5)
+  title:
+    en_us: LocalPeer Seedbox
+  description:
+    en_us: >-
+      Keep your LocalPeer channel, 4K videos, Markdown devlogs, and signed asset drops online
+      24/7 from your ZimaBoard, ZimaCube, or Mini PC with zero cloud fees and zero AI bans.
+  tips:
+    before_install:
+      en_us: >-
+        After installing, open LocalPeer Studio on your main PC -> 6. Customization ->
+        Pair & Sync to Your 24/7 Headless Seedbox to push your channel catalog over iroh 1.5.

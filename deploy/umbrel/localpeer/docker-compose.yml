@@ -1,0 +1,22 @@
+# Umbrel 24/7 LocalPeer Seedbox service manifest (`umbrelOS`)
+# Set `MIRROR_CHANNEL` in your environment (or pair from LocalPeer Studio -> Customization).
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: localpeer_server_1
+      APP_PORT: 4780
+
+  server:
+    image: ghcr.io/ricafort/localpeerd:0.4.1
+    restart: on-failure
+    stop_grace_period: 30s
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      LOCALPEER_PIN_BUDGET_GB: "${LOCALPEER_PIN_BUDGET_GB:-100}"
+    command:
+      - "start"
+      - "--pin-budget-gb"
+      - "${LOCALPEER_PIN_BUDGET_GB:-100}"

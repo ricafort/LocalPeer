@@ -120,6 +120,8 @@ cargo test --workspace
 
 ## Documentation
 
+- **[docs/CHANNEL_SECURITY_GUIDE.md](./docs/CHANNEL_SECURITY_GUIDE.md)** — 2-minute guide to 1-click `LP1-...` Recovery Key backups and Free GitHub Pages / DNS Domain Verification.
+- **[docs/HARDWARE_GUIDE.md](./docs/HARDWARE_GUIDE.md)** — Recommended 24/7 low-wattage seedboxes & Mini AI PCs (Mac mini M4, Intel N100/N150, UGREEN NASync, AMD Strix Halo) + 1-click Umbrel & CasaOS/ZimaOS manifests in [`deploy/`](./deploy/).
 - **[VISION_AND_PRD.md](./VISION_AND_PRD.md)** — Product vision, personas, non-ban philosophy, monetization, and reference hardware.
 - **[SPEC.md](./SPEC.md)** — Canonical Rust wire schemas, ALPN protocols, Studio architecture, and roadmap.
 - **[AGENTS.md](./AGENTS.md)** — Engineering invariants, dependency baseline, and workspace guardrails.
