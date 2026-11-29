@@ -104,3 +104,27 @@ Keep the core app and protocol **100% free & `MIT OR Apache-2.0`** forever, whil
 >
 > Because it's permissively licensed (`MIT OR Apache-2.0`), your team can self-host it free today—and I also offer turnkey on-prem setup, corporate sponsorship tiers, and annual support SLAs. Happy to send a 2-minute walkthrough!
 
+---
+
+## 7. `iroh 1.5` (`n0`) & Rust Ecosystem Outreach (High-Leverage Contributors + Relay Etiquette)
+
+- **Why reach out to `n0` (`number0`, creators of `iroh`):**
+  1. **Zero Legal Friction:** `iroh 1.5`, `iroh-blobs 0.105`, `iroh-gossip 0.103`, and `irpc 1.0` are dual-licensed **`MIT OR Apache-2.0`** (matching LocalPeer). No license or API key is required.
+  2. **Free Exposure to Rust/P2P Contributors:** `n0` actively spotlights flagship production apps built on `iroh 1.5` in their Discord (`#showcase`), blog, X/Twitter, and Rust talks.
+  3. **Good-Citizen Relay Etiquette & `iroh-live` Guidance:** Reaching out proactively *before* LocalPeer drives heavy video traffic avoids getting throttled on n0's free default public relays and opens direct engineering advice on self-hosted `iroh-relay` fleets, multi-peer `iroh-blobs` swarming, and `iroh-live` (MoQ). *(Full technical traffic plan & Master To-Do List live in [`artifacts/scale_and_roadmap.md`](./scale_and_roadmap.md).)*
+
+### Ready-to-Paste `iroh` Discord `#showcase` Message (Send Right After Tagging `v0.4.2`)
+
+> Hey everyone! Sharing **LocalPeer** — a 100% open-source (`MIT OR Apache-2.0`), zero-server P2P video platform, local-GPU Studio, and live streaming app built entirely in Rust on **`iroh 1.5` + `iroh-blobs 0.105` + `iroh-gossip 0.103` + `irpc 1.0` + `pkarr 9.0`**.
+>
+> - **Repo:** https://github.com/ricafort/LocalPeer
+> - **Site:** https://ricafort.github.io/LocalPeer
+> - **What works today (`v0.4.2`):** Progressive 4K HTTP `206` Bao byte-range streaming via local gateway, hardware AV1/HEVC encoding, zero-server LAN mDNS + gossip + Mainline DHT discovery, 2-second CMAF P2P live streaming with signed live chat & 0%-cut Ko-fi/Stripe donation alerts, offline Whisper captions + `tantivy` search, and 24/7 headless `localpeerd` seedbox (`CLI` + `irpc` + `MCP`).
+>
+> Two quick architecture questions for the `iroh` team as we prepare for `v0.5.0` scale:
+> 1. What's the recommended self-hosted `iroh-relay` deployment blueprint for media-heavy apps so we stay great citizens and never overload n0's default public relays?
+> 2. We have a `LiveTransport` trait ready for **`iroh-live` (MoQ)** and are upgrading our `HttpRangeGateway` to multi-peer `iroh-blobs` chunk swarming — any canonical `iroh 1.5` patterns or examples you'd recommend we follow?
+>
+> Would love any feedback or Rust/P2P contributors interested in decentralized creator tools!
+
+
