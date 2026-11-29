@@ -532,6 +532,35 @@ struct SponsorDto {
     promo_code: Option<String>,
 }
 
+/// JSON-friendly representation of a discovered P2P peer (always exposes hex `channel_id`
+/// instead of raw `[u8; 32]` byte arrays so UI peer chips render cleanly and click through).
+#[derive(Serialize)]
+struct PeerDto {
+    channel_id: String,
+    handle: Option<String>,
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+    source: String,
+    online: bool,
+    last_seen_unix: u64,
+}
+
+fn peer_to_dto(p: &localpeer_node::DiscoveredPeer) -> PeerDto {
+    let ch_hex = p.channel_id.to_hex();
+    let avatar_url = p
+        .avatar_blob
+        .map(|b| format!("/api/thumb/{}/{}", ch_hex, b.to_hex()));
+    PeerDto {
+        channel_id: ch_hex,
+        handle: p.handle.clone(),
+        display_name: p.display_name.clone(),
+        avatar_url,
+        source: p.source.clone(),
+        online: p.online,
+        last_seen_unix: p.last_seen_unix,
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct PaymentLinkDto {
     kind: String,
@@ -966,8 +995,9 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         .collect();
 
     let peer_ticket = serde_json::to_string(&state.daemon.node().endpoint_addr()).unwrap_or_default();
-    let discovered_peers = state.daemon.node().discovered_peers();
-    let online_peer_count = discovered_peers.iter().filter(|p| p.online).count();
+    let raw_peers = state.daemon.node().discovered_peers();
+    let online_peer_count = raw_peers.iter().filter(|p| p.online).count();
+    let discovered_peers: Vec<PeerDto> = raw_peers.iter().map(peer_to_dto).collect();
     let local_profile = state
         .daemon
         .node()
@@ -1718,8 +1748,9 @@ async fn api_discover(
         });
     }
 
-    let peers = state.daemon.node().discovered_peers();
-    let online_peer_count = peers.iter().filter(|p| p.online).count();
+    let raw_peers = state.daemon.node().discovered_peers();
+    let online_peer_count = raw_peers.iter().filter(|p| p.online).count();
+    let peers: Vec<PeerDto> = raw_peers.iter().map(peer_to_dto).collect();
 
     Json(serde_json::json!({
         "items": results,

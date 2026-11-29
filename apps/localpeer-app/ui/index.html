@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LocalPeer — Sovereign Video &amp; Studio</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%2310b981'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='%230f0f12' stroke='url(%23g)' stroke-width='2'/%3E%3Cpolygon points='13,9 24,16 13,23' fill='url(%23g)'/%3E%3Ccircle cx='9' cy='10' r='2.2' fill='%2322d3ee'/%3E%3Ccircle cx='9' cy='22' r='2.2' fill='%2310b981'/%3E%3C/svg%3E" />
   <style>
     /* Default: Clean-Room Obsidian Cinema Dark (neutral charcoal makes thumbnails pop, Cyan/Emerald LocalPeer brand) */
     :root {
@@ -97,7 +98,23 @@
       background: linear-gradient(135deg, var(--cyan), var(--emerald));
       box-shadow: 0 0 10px rgba(34, 211, 238, 0.55);
     }
-    .brand strong { font-size: 16.5px; letter-spacing: -0.025em; white-space: nowrap; }
+    .brand strong { font-size: 17px; font-weight: 800; letter-spacing: -0.03em; white-space: nowrap; }
+    .brand-logo { width: 28px; height: 28px; flex-shrink: 0; display: block; }
+    h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+    h3 { font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; }
+    .dur-badge, .stat-num, #like-count, #dislike-count, #peers-pill {
+      font-variant-numeric: tabular-nums;
+    }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn.contrast-pill {
+      background: var(--text); color: var(--bg);
+      border: 1px solid var(--text); border-radius: 999px;
+      padding: 8px 16px; font-weight: 700;
+    }
+    .btn.contrast-pill:hover { opacity: 0.9; }
+    .btn-ico { width: 16px; height: 16px; flex-shrink: 0; }
     .mode-badge {
       font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700;
       padding: 2px 6px; border-radius: 5px;
@@ -470,7 +487,19 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
       <div class="brand" id="brand-home">
-        <span class="brand-dot"></span>
+        <svg class="brand-logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="lp-brand-g" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+              <stop offset="0" stop-color="#22d3ee"/>
+              <stop offset="1" stop-color="#10b981"/>
+            </linearGradient>
+          </defs>
+          <rect x="1" y="1" width="30" height="30" rx="8.5" fill="var(--surface)" stroke="url(#lp-brand-g)" stroke-width="1.8"/>
+          <polygon points="13.5,9.5 23.5,16 13.5,22.5" fill="url(#lp-brand-g)"/>
+          <circle cx="9.2" cy="10.5" r="2.1" fill="#22d3ee"/>
+          <circle cx="9.2" cy="21.5" r="2.1" fill="#10b981"/>
+          <line x1="9.2" y1="12.6" x2="9.2" y2="19.4" stroke="url(#lp-brand-g)" stroke-width="1.4" stroke-linecap="round"/>
+        </svg>
         <strong>LocalPeer</strong>
         <span class="mode-badge" id="mode-badge" style="display:none">Studio</span>
       </div>
@@ -576,13 +605,19 @@
     <header class="topbar">
       <div class="search-shell">
         <input id="global-search" placeholder="Search videos, @creators, or #topics..." />
-        <button class="btn" id="btn-global-search">Search</button>
+        <button class="btn secondary" id="btn-global-search" title="Search" style="border-radius:999px;padding:6px 14px">
+          <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span>Search</span>
+        </button>
       </div>
       <div class="top-actions">
         <button class="btn secondary pill-btn" id="btn-go-live"><span class="live-dot"></span> Go Live</button>
-        <button class="btn pill-btn" id="btn-open-upload">+ Create</button>
+        <button class="btn pill-btn" id="btn-open-upload">
+          <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>Create</span>
+        </button>
         <button class="btn secondary pill-btn" id="btn-mode-toggle">Studio</button>
-        <select id="theme-switcher" title="Switch UI theme" style="width:auto;padding:5px 10px;border-radius:999px;font-size:12px">
+        <select id="theme-switcher" title="Switch UI theme" style="width:auto;padding:6px 11px;border-radius:999px;font-size:12px">
           <option value="cinema" selected>Obsidian Cinema</option>
           <option value="midnight">Midnight Slate</option>
           <option value="light">Daylight Light</option>
@@ -596,7 +631,7 @@
     <main>
       <!-- Viewer 1: Home & Discover -->
       <section id="tab-discover" class="panel active">
-        <div id="welcome-card" class="card" style="display:none;border-color:rgba(34,211,238,0.45);background:linear-gradient(135deg,#0d1d34,#0d2732)">
+        <div id="welcome-card" class="card" style="display:none;border-left:3px solid var(--cyan)">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
             <div>
               <h3 style="font-size:17px">Welcome to LocalPeer — Insure Your Channel in 60 Seconds</h3>
@@ -779,16 +814,25 @@
                   <strong id="watch-creator" class="link-handle">@creator</strong>
                   <div class="muted" style="font-size:12px" id="watch-creator-sub">Click to view channel</div>
                 </div>
-                <button class="btn pill-btn" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
+                <button class="btn contrast-pill" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
                 <button class="btn secondary pill-btn" id="btn-watch-tip" style="display:none">Support (0% Cut)</button>
               </div>
               <div class="row" style="margin-top:0">
                 <div class="action-pill-group">
-                  <button id="btn-like" title="Like">👍 <span id="like-count">0</span></button>
+                  <button id="btn-like" title="Like">
+                    <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.3a2 2 0 0 0 2-1.7l1.4-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+                    <span id="like-count">0</span>
+                  </button>
                   <span class="action-pill-divider"></span>
-                  <button id="btn-dislike" title="Dislike">👎 <span id="dislike-count">0</span></button>
+                  <button id="btn-dislike" title="Dislike">
+                    <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9a2 2 0 0 0 2 2.3zm7-13h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>
+                    <span id="dislike-count">0</span>
+                  </button>
                 </div>
-                <button class="btn secondary pill-btn" id="btn-share">Share</button>
+                <button class="btn secondary pill-btn" id="btn-share">
+                  <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+                  <span>Share</span>
+                </button>
                 <label class="pill" style="cursor:pointer">
                   <input type="checkbox" id="support-mode" checked style="width:auto" /> Support Mode
                 </label>
@@ -875,7 +919,7 @@
               </div>
             </div>
             <div class="row" style="margin-top:0">
-              <button class="btn pill-btn" id="btn-ch-subscribe" style="display:none">Subscribe</button>
+              <button class="btn contrast-pill" id="btn-ch-subscribe" style="display:none">Subscribe</button>
               <button class="btn secondary pill-btn" id="btn-ch-customize" style="display:none">Customize Channel</button>
             </div>
           </div>
@@ -2061,9 +2105,10 @@
       for (const p of peers || []) {
         const chip = document.createElement("button");
         chip.className = "peer-chip";
-        const label = p.handle || (p.channel_id.slice(0, 12) + "…");
+        const idStr = typeof p.channel_id === "string" ? p.channel_id : "";
+        const label = p.handle || p.display_name || (idStr ? `Peer ${idStr.slice(0, 8)}…` : "Online Peer");
         chip.innerHTML = `<span class="dot ${p.online ? "" : "off"}"></span><span>${escapeHtml(label)}</span>`;
-        chip.addEventListener("click", () => openChannelPage(p.channel_id));
+        if (idStr) chip.addEventListener("click", () => openChannelPage(idStr));
         strip.appendChild(chip);
       }
     }
