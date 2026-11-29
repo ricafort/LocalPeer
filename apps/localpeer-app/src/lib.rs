@@ -440,6 +440,11 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/moderate", post(api_moderate))
         .route("/api/analytics", get(api_analytics))
         .route("/api/sponsor", post(api_sponsor))
+        .route(
+            "/api/network/settings",
+            get(api_get_network_settings).post(api_save_network_settings),
+        )
+        .route("/api/network/topics/join", post(api_join_topic_mesh))
         .merge(upload_routes)
         .layer(middleware::from_fn(security_middleware))
         .with_state(state)
@@ -6290,6 +6295,180 @@ async fn api_sync_scan_outbox(State(state): State<Arc<UiState>>) -> impl IntoRes
         "failed": failed,
     }))
     .into_response()
+}
+
+/// Persisted node-level network scaling settings stored in `<data_dir>/network_settings.json`.
+///
+/// Why persisted separately from `ChannelProfile`:
+/// Relay topology (`default` vs. self-hosted `custom` `iroh-relay` URLs vs. `disabled`) is a
+/// local transport setting read before `LocalPeerNode::start` boots the QUIC endpoint, whereas
+/// `blossom_mirrors` lives on the creator's publicly signed `ChannelProfile`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PersistedNetworkSettings {
+    /// `"default"` | `"custom"` | `"disabled"`
+    #[serde(default)]
+    pub relay_mode: String,
+    /// Self-hosted or regional `iroh-relay` HTTPS/HTTP URLs used when `relay_mode == "custom"`.
+    #[serde(default)]
+    pub custom_relay_urls: Vec<String>,
+}
+
+/// Load persisted relay settings from `<data_dir>/network_settings.json` (defaults cleanly if missing).
+pub fn load_persisted_network_settings(data_dir: &std::path::Path) -> PersistedNetworkSettings {
+    let path = data_dir.join("network_settings.json");
+    let mut cfg: PersistedNetworkSettings = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if cfg.relay_mode.trim().is_empty() {
+        cfg.relay_mode = "default".to_string();
+    }
+    cfg
+}
+
+/// Convert persisted network settings into a `localpeer_node::RelaySetting` for node startup.
+pub fn relay_setting_from_persisted(cfg: &PersistedNetworkSettings) -> localpeer_node::RelaySetting {
+    match cfg.relay_mode.trim().to_ascii_lowercase().as_str() {
+        "disabled" => localpeer_node::RelaySetting::Disabled,
+        "custom" if !cfg.custom_relay_urls.is_empty() => {
+            localpeer_node::RelaySetting::Custom(cfg.custom_relay_urls.clone())
+        }
+        _ => localpeer_node::RelaySetting::Default,
+    }
+}
+
+fn save_persisted_network_settings(
+    data_dir: &std::path::Path,
+    cfg: &PersistedNetworkSettings,
+) -> Result<(), String> {
+    let path = data_dir.join("network_settings.json");
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("serialize network_settings.json: {e}"))?;
+    std::fs::write(&path, json).map_err(|e| format!("write network_settings.json: {e}"))
+}
+
+#[derive(Deserialize)]
+struct SaveNetworkSettingsReq {
+    relay_mode: String,
+    #[serde(default)]
+    custom_relay_urls: Vec<String>,
+    #[serde(default)]
+    blossom_mirrors: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct JoinTopicReq {
+    topic: String,
+}
+
+async fn api_get_network_settings(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let node = state.daemon.node();
+    let persisted = load_persisted_network_settings(node.data_dir());
+    let active_relay = match node.relay_setting() {
+        localpeer_node::RelaySetting::Disabled => "disabled".to_string(),
+        localpeer_node::RelaySetting::Default => "default".to_string(),
+        localpeer_node::RelaySetting::Custom(urls) => format!("custom ({})", urls.join(", ")),
+    };
+    let self_ch = node.channel_id();
+    let blossom_mirrors = node
+        .store()
+        .get_channel_profile(&self_ch)
+        .await
+        .ok()
+        .flatten()
+        .map(|env| env.payload.blossom_mirrors)
+        .unwrap_or_default();
+    let subscribed_topics = node.subscribed_topics().await;
+
+    Json(serde_json::json!({
+        "relay_mode": persisted.relay_mode,
+        "custom_relay_urls": persisted.custom_relay_urls,
+        "active_relay": active_relay,
+        "blossom_mirrors": blossom_mirrors,
+        "subscribed_topics": subscribed_topics,
+    }))
+}
+
+async fn api_save_network_settings(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<SaveNetworkSettingsReq>,
+) -> impl IntoResponse {
+    let mode = req.relay_mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "default" | "custom" | "disabled") {
+        return (
+            StatusCode::BAD_REQUEST,
+            "relay_mode must be 'default', 'custom', or 'disabled'",
+        )
+            .into_response();
+    }
+
+    let mut clean_relays = Vec::new();
+    for raw in req.custom_relay_urls {
+        let u = raw.trim().trim_end_matches('/').to_string();
+        if u.is_empty() {
+            continue;
+        }
+        let lower = u.to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("custom relay URL must start with https:// or http://: {u}"),
+            )
+                .into_response();
+        }
+        if !clean_relays.contains(&u) {
+            clean_relays.push(u);
+        }
+    }
+    if mode == "custom" && clean_relays.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Provide at least one https:// custom iroh-relay URL when relay_mode is 'custom'",
+        )
+            .into_response();
+    }
+
+    let node = state.daemon.node();
+    let persisted = PersistedNetworkSettings {
+        relay_mode: mode.clone(),
+        custom_relay_urls: clean_relays.clone(),
+    };
+    if let Err(e) = save_persisted_network_settings(node.data_dir(), &persisted) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+
+    // Apply passive Blossom / Cloudflare R2 fallback mirrors live onto the signed ChannelProfile.
+    let updated_mirrors = match node.set_blossom_mirrors(req.blossom_mirrors).await {
+        Ok(env) => env.payload.blossom_mirrors,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+
+    Json(serde_json::json!({
+        "saved": true,
+        "restart_required_for_relay": true,
+        "relay_mode": mode,
+        "custom_relay_urls": clean_relays,
+        "blossom_mirrors": updated_mirrors,
+    }))
+    .into_response()
+}
+
+async fn api_join_topic_mesh(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<JoinTopicReq>,
+) -> impl IntoResponse {
+    let node = state.daemon.node();
+    match node.join_topic_mesh(&req.topic, vec![]).await {
+        Ok(norm) => {
+            let topics = node.subscribed_topics().await;
+            Json(serde_json::json!({
+                "joined": norm,
+                "subscribed_topics": topics,
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
 }
 
 fn unix_now() -> u64 {

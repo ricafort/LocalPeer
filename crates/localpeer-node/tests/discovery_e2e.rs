@@ -185,18 +185,15 @@ fn dht_directory_slots_encode_under_1000_bytes_and_map_human_queries() {
     assert_eq!(decoded[0], channels[0]);
     assert_eq!(decoded[11], channels[11]);
 
-    // Human-friendly search queries map to handle, topic, and keyword slots without hex IDs.
+    // Human-friendly search queries map to handle, sharded topic, and keyword slots without hex IDs.
     assert_eq!(query_to_dht_slots("@alice#vpd4", None), vec!["handle:alice"]);
-    assert_eq!(
-        query_to_dht_slots("WiCi One RTX 5090", Some("local-ai")),
-        vec![
-            "word:wici",
-            "word:one",
-            "word:rtx",
-            "word:5090",
-            "topic:local-ai"
-        ]
+    let mapped = query_to_dht_slots("WiCi One RTX 5090", Some("local-ai"));
+    assert_eq!(&mapped[..4], &["word:wici", "word:one", "word:rtx", "word:5090"]);
+    assert!(
+        mapped.iter().any(|s| s.starts_with("topic:local-ai:d")),
+        "expected rotating daily sharded topic slot in {mapped:?}"
     );
+    assert!(mapped.contains(&"topic:local-ai".to_string()));
     assert_eq!(query_to_dht_slots("", None), vec!["global"]);
 
     let kws = extract_search_keywords("How to build Local AI on RTX 5090 with 4TB VRAM");

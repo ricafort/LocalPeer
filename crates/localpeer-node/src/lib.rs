@@ -29,11 +29,11 @@ use thiserror::Error;
 
 pub use dht_directory::{
     DhtDirectory, MAX_SLOT_CHANNELS, encode_directory_packet, extract_search_keywords,
-    parse_directory_packet, query_to_dht_slots, slot_keypair,
+    parse_directory_packet, query_to_dht_slots, sharded_topic_slot, slot_keypair,
 };
 pub use discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
-    LiveStreamSnapshot, global_directory_topic_id, tag_topic_id,
+    LiveStreamSnapshot, global_directory_topic_id, normalize_topic_tag, tag_topic_id,
 };
 pub use gateway::HttpRangeGateway;
 pub use live::{ChunkedBlobLive, verify_release_artifact};

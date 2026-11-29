@@ -140,8 +140,24 @@ pub fn parse_directory_packet(packet: &SignedPacket) -> Vec<ChannelId> {
     out
 }
 
+/// Computes a rotating 7-day sharded BEP-44 DHT slot for a `#topic` (`topic:<tag>:d<0..6>`).
+///
+/// Why daily-sharded topic slots:
+/// A single BEP-44 packet holds at most 12 `ChannelId`s (1,000-byte DHT limit). Rotating
+/// announcements across 7 daily shards increases active topic capacity 7x while keeping each
+/// slot strictly under 1,000 bytes.
+pub fn sharded_topic_slot(tag: &str, unix_secs: u64) -> String {
+    let clean = tag.trim().trim_start_matches('#').to_ascii_lowercase();
+    let day_bucket = (unix_secs / 86_400) % 7;
+    format!("topic:{clean}:d{day_bucket}")
+}
+
 /// Computes the deterministic DHT lookup slots for a human-friendly search query and/or topic.
 pub fn query_to_dht_slots(query: &str, topic: Option<&str>) -> Vec<String> {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let mut slots = Vec::new();
     let q = query.trim();
 
@@ -160,6 +176,7 @@ pub fn query_to_dht_slots(query: &str, topic: Option<&str>) -> Vec<String> {
         } else if let Some(stripped) = q.strip_prefix('#') {
             let tag = stripped.trim().to_ascii_lowercase();
             if !tag.is_empty() {
+                slots.push(sharded_topic_slot(&tag, now_secs));
                 slots.push(format!("topic:{tag}"));
             }
         } else {
@@ -167,6 +184,7 @@ pub fn query_to_dht_slots(query: &str, topic: Option<&str>) -> Vec<String> {
             // Single-word queries like "alice" could be a creator handle OR a topic OR a video word.
             if words.len() == 1 {
                 slots.push(format!("handle:{}", words[0]));
+                slots.push(sharded_topic_slot(&words[0], now_secs));
                 slots.push(format!("topic:{}", words[0]));
             }
             for w in words.into_iter().take(4) {
@@ -178,9 +196,10 @@ pub fn query_to_dht_slots(query: &str, topic: Option<&str>) -> Vec<String> {
     if let Some(t) = topic {
         let clean = t.trim().trim_start_matches('#').to_ascii_lowercase();
         if !clean.is_empty() && clean != "all" {
-            let slot = format!("topic:{clean}");
-            if !slots.contains(&slot) {
-                slots.push(slot);
+            for slot in [sharded_topic_slot(&clean, now_secs), format!("topic:{clean}")] {
+                if !slots.contains(&slot) {
+                    slots.push(slot);
+                }
             }
         }
     }

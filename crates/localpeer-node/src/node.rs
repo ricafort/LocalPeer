@@ -31,11 +31,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, info, warn};
 
-use crate::dht_directory::{DhtDirectory, extract_search_keywords};
+use crate::dht_directory::{DhtDirectory, extract_search_keywords, sharded_topic_slot};
 use crate::discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
     LiveStreamSnapshot, MAX_DISCOVERY_GOSSIP_BYTES, NetworkDiscoveryState,
-    global_directory_topic_id,
+    global_directory_topic_id, normalize_topic_tag, tag_topic_id,
 };
 use crate::gateway::{HttpRangeGateway, RemoteBlobHint};
 use crate::live::ChunkedBlobLive;
@@ -379,6 +379,7 @@ impl LocalPeerNode {
                     if let Ok(creations) = st.list_creations(&local_channel).await {
                         for env in creations.iter().take(10) {
                             for tag in &env.payload.tags {
+                                slots.push(sharded_topic_slot(tag, unix_now()));
                                 slots.push(format!("topic:{tag}"));
                             }
                             for kw in extract_search_keywords(&env.payload.title) {
@@ -1607,17 +1608,137 @@ impl LocalPeerNode {
         Ok(true)
     }
 
+    /// Current `RelaySetting` active on this node (`Default`, `Custom(urls)`, or `Disabled`).
+    pub fn relay_setting(&self) -> &RelaySetting {
+        &self.config.relay
+    }
+
+    /// Return the sorted list of normalized `#topic` gossip shards this node is actively joined to.
+    pub async fn subscribed_topics(&self) -> Vec<String> {
+        self.discovery.subscribed_topics().await
+    }
+
+    /// Join a sharded `#topic` `iroh-gossip` mesh (e.g., `"#local-ai"` -> `tag_topic_id("local-ai")`).
+    ///
+    /// Why sharded topic meshes exist:
+    /// At 10k-100k+ nodes, broadcasting every catalog update to one global topic saturates
+    /// gossip fan-out. Subscribing to focused `#topic` shards lets creators & viewers discover
+    /// each other inside interest rooms with bounded bandwidth and Ed25519 signature verification.
+    pub async fn join_topic_mesh(
+        &self,
+        tag: &str,
+        bootstrap_peers: Vec<EndpointId>,
+    ) -> Result<String, NodeError> {
+        let norm = normalize_topic_tag(tag)
+            .ok_or_else(|| NodeError::Storage(format!("invalid empty topic tag '{tag}'")))?;
+
+        if let Some(existing_tx) = self.discovery.topic_sender(&norm).await {
+            if !bootstrap_peers.is_empty() {
+                let _ = existing_tx.join_peers(bootstrap_peers).await;
+            }
+            return Ok(norm);
+        }
+
+        let topic_id = tag_topic_id(&norm);
+        let topic = self
+            .gossip
+            .subscribe(topic_id, bootstrap_peers)
+            .await
+            .map_err(|e| NodeError::Transport(format!("subscribe topic #{norm}: {e}")))?;
+        let (tx, mut rx) = topic.split();
+        self.discovery.set_topic_sender(norm.clone(), tx.clone()).await;
+
+        let disc = self.discovery.clone();
+        let ep = self.endpoint.clone();
+        let st = self.store.clone();
+        let local_ch = self.identity.channel_id();
+        let topic_label = format!("topic:#{norm}");
+        tokio::spawn(async move {
+            while let Some(item) = rx.next().await {
+                match item {
+                    Ok(GossipEvent::NeighborUp(peer_id)) => {
+                        let peer_ch = ChannelId::from_bytes(*peer_id.as_bytes());
+                        disc.upsert_peer(peer_ch, &topic_label, true, None);
+                        if disc.is_public_broadcast_enabled() {
+                            let _ = broadcast_catalog_from_store(&st, &local_ch, &tx).await;
+                        }
+                        let ep_pull = ep.clone();
+                        let disc_pull = disc.clone();
+                        let src_label = topic_label.clone();
+                        tokio::spawn(async move {
+                            let _ = pull_peer_metadata_into_discovery(
+                                &ep_pull,
+                                &disc_pull,
+                                peer_ch,
+                                EndpointAddr::from(peer_id),
+                                &src_label,
+                            )
+                            .await;
+                        });
+                    }
+                    Ok(GossipEvent::NeighborDown(peer_id)) => {
+                        let peer_ch = ChannelId::from_bytes(*peer_id.as_bytes());
+                        disc.mark_peer_offline(&peer_ch);
+                    }
+                    Ok(GossipEvent::Received(msg)) => {
+                        if msg.content.len() > MAX_DISCOVERY_GOSSIP_BYTES {
+                            continue;
+                        }
+                        if let Ok(decoded) =
+                            ciborium::from_reader::<DiscoveryGossipMessage, _>(msg.content.as_ref())
+                        {
+                            match decoded {
+                                DiscoveryGossipMessage::Profile(env) => {
+                                    disc.ingest_profile(env, &topic_label);
+                                }
+                                DiscoveryGossipMessage::Creation(env) => {
+                                    disc.ingest_creation(env, &topic_label);
+                                }
+                                DiscoveryGossipMessage::LiveSegment(env) => {
+                                    disc.ingest_live_segment(env, &topic_label);
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        debug!("topic gossip stream ({topic_label}) ended: {e}");
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok(norm)
+    }
+
     async fn gossip_broadcast_message(
         &self,
         msg: &DiscoveryGossipMessage,
     ) -> Result<(), NodeError> {
-        let Some(tx) = self.discovery.gossip_sender().await else {
-            return Ok(());
-        };
-        let encoded = canonical_cbor_bytes(msg)?;
-        tx.broadcast(Bytes::from(encoded))
-            .await
-            .map_err(|e| NodeError::Transport(format!("gossip broadcast: {e}")))
+        let encoded = Bytes::from(canonical_cbor_bytes(msg)?);
+
+        // 1. Broadcast into the global directory mesh if active.
+        if let Some(tx) = self.discovery.gossip_sender().await {
+            let _ = tx.broadcast(encoded.clone()).await;
+        }
+
+        // 2. Fan out creations into their matching `#topic` gossip shards (joining lazily)
+        //    so viewers subscribed strictly to interest shards receive updates in real time.
+        if let DiscoveryGossipMessage::Creation(env) = msg {
+            for raw_tag in &env.payload.tags {
+                if let Some(norm) = normalize_topic_tag(raw_tag) {
+                    if self.discovery.topic_sender(&norm).await.is_none() {
+                        let _ = self.join_topic_mesh(&norm, vec![]).await;
+                    }
+                    if let Some(topic_tx) = self.discovery.topic_sender(&norm).await {
+                        let _ = topic_tx.broadcast(encoded.clone()).await;
+                    }
+                }
+            }
+        }
+
+        Ok(())
     }
 
     /// Import a local file into `iroh-blobs`, sign a `CreationManifest`, and persist it locally.
@@ -1804,7 +1925,8 @@ impl LocalPeerNode {
                     slots.push(format!("handle:{}", prof.payload.slug));
                 }
                 for tag in &env.payload.tags {
-                    slots.push(format!("topic:{tag}"));
+                    slots.push(sharded_topic_slot(tag, unix_now()));
+                                slots.push(format!("topic:{tag}"));
                 }
                 for kw in extract_search_keywords(&env.payload.title) {
                     slots.push(format!("word:{kw}"));
@@ -1896,7 +2018,8 @@ impl LocalPeerNode {
                 let ch = self.identity.channel_id();
                 let mut slots = vec!["global".to_string()];
                 for tag in &env.payload.tags {
-                    slots.push(format!("topic:{tag}"));
+                    slots.push(sharded_topic_slot(tag, unix_now()));
+                                slots.push(format!("topic:{tag}"));
                 }
                 for kw in extract_search_keywords(&env.payload.title) {
                     slots.push(format!("word:{kw}"));
@@ -2268,7 +2391,8 @@ impl LocalPeerNode {
                 let dir_c = dir.clone();
                 let mut slots = vec!["global".to_string()];
                 for tag in &env.payload.tags {
-                    slots.push(format!("topic:{tag}"));
+                    slots.push(sharded_topic_slot(tag, unix_now()));
+                                slots.push(format!("topic:{tag}"));
                 }
                 for kw in extract_search_keywords(&env.payload.title) {
                     slots.push(format!("word:{kw}"));

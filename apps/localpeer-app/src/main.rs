@@ -17,8 +17,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::Parser;
-use localpeer_app::{parse_localpeer_uri, serve_local_shell_with_shutdown};
-use localpeer_node::NodeConfig;
+use localpeer_app::{
+    load_persisted_network_settings, parse_localpeer_uri, relay_setting_from_persisted,
+    serve_local_shell_with_shutdown,
+};
+use localpeer_node::{NodeConfig, RelaySetting};
 use localpeerd::{DaemonRpc, LocalDaemon};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -70,6 +73,11 @@ struct AppArgs {
     /// Optional initial peer(s) to join on startup (64-hex `ChannelId` or Peer Ticket JSON).
     #[arg(long = "bootstrap")]
     bootstrap_peers: Vec<String>,
+
+    /// Optional custom self-hosted `iroh-relay` URL(s) (overrides persisted network settings).
+    /// Example: `--relay-url https://relay.yourcompany.com`
+    #[arg(long = "relay-url")]
+    relay_urls: Vec<String>,
 }
 
 /// Resolves a persistent, OS-standard default data directory when `--data-dir` is omitted.
@@ -310,9 +318,16 @@ async fn main() {
 
     let data_dir = args.data_dir.unwrap_or_else(default_os_data_dir);
     let chosen_port = pick_loopback_port(args.port);
+    let persisted_net = load_persisted_network_settings(&data_dir);
+    let relay_setting = if !args.relay_urls.is_empty() {
+        RelaySetting::Custom(args.relay_urls)
+    } else {
+        relay_setting_from_persisted(&persisted_net)
+    };
 
     let config = NodeConfig {
         data_dir: data_dir.clone(),
+        relay: relay_setting,
         enable_mdns: !args.internet_only,
         enable_mainline_dht: true,
         public_discovery: !args.private_channel,

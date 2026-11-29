@@ -1,0 +1,38 @@
+# Self-Hosted LocalPeer `iroh-relay` Server (1-Click Stateless NAT-Fallback Relay)
+#
+# Why run your own `iroh-relay`:
+# ~85-90% of LocalPeer peers connect directly peer-to-peer over UDP/QUIC. The remaining
+# ~10-15% behind strict corporate firewalls or symmetric CGNAT route encrypted packets
+# through a stateless `iroh-relay`. Hosting your own relay on a $10-$20/mo Hetzner/OVH
+# box gives your community or company dedicated bandwidth without ever relying on n0's
+# rate-limited public test relays.
+#
+# Quick start:
+#   RELAY_DOMAIN=relay.yourcompany.com docker compose up -d
+# Then paste `https://relay.yourcompany.com` into LocalPeer Studio -> 6. Customization ->
+# Network Scale (Custom iroh-relay), or pass `--relay-url https://relay.yourcompany.com`.
+
+services:
+  iroh-relay:
+    image: n0computer/iroh-relay:latest
+    container_name: localpeer-iroh-relay
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "3478:3478/udp"
+      - "127.0.0.1:9090:9090"
+    environment:
+      - IROH_RELAY_ENABLE_RELAY=true
+      - IROH_RELAY_ENABLE_QUIC_ADDR_DISCOVERY=true
+      - IROH_RELAY_HTTP_BIND_ADDR=0.0.0.0:80
+      - IROH_RELAY_HTTPS_BIND_ADDR=0.0.0.0:443
+      - IROH_RELAY_QUIC_BIND_ADDR=0.0.0.0:3478
+      - IROH_RELAY_TLS_CERT_MODE=lets_encrypt
+      - IROH_RELAY_TLS_HOSTNAME=${RELAY_DOMAIN:?Set RELAY_DOMAIN=relay.yourdomain.com}
+      - IROH_RELAY_METRICS_ADDR=0.0.0.0:9090
+    volumes:
+      - iroh_relay_certs:/var/lib/iroh-relay/certs
+
+volumes:
+  iroh_relay_certs:

@@ -1302,6 +1302,38 @@
         </div>
 
         <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>Network Scale: Custom <code>iroh-relay</code>, Blossom/R2 Mirrors &amp; <code>#topic</code> Shards</h3>
+            <span class="pill" id="net-active-relay-pill">Relay: loading...</span>
+          </div>
+          <p class="muted" style="margin-top:4px">
+            Direct QUIC hole-punching handles ~85–90% of connections peer-to-peer. For high-traffic communities or strict corporate firewalls, configure your own self-hosted <code>iroh-relay</code> (see <code>deploy/iroh-relay/docker-compose.yml</code>) or passive Cloudflare R2 / Blossom fallback mirrors (BLAKE3-verified by every viewer).
+          </p>
+          <div class="row" style="margin-top:10px">
+            <label style="font-size:13px">Relay Mode:
+              <select id="net-relay-mode" style="width:auto;margin-left:6px">
+                <option value="default">Default Public Relays (iroh)</option>
+                <option value="custom">Custom Self-Hosted iroh-relay URL(s)</option>
+                <option value="disabled">LAN / Direct Only (Relays Disabled)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <input id="net-custom-relays" class="mono" placeholder="Custom iroh-relay URLs (comma-separated, e.g. https://relay.yourcompany.com)" style="flex:1;min-width:260px" />
+          </div>
+          <div class="row" style="margin-top:8px">
+            <input id="net-blossom-mirrors" class="mono" placeholder="Optional passive Blossom / R2 HTTP fallback mirrors (e.g. https://cdn.example.com/blobs)" style="flex:1;min-width:260px" />
+            <button class="btn sm" id="btn-save-network-settings">Save Network Settings</button>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <input id="net-join-topic" placeholder="Join sharded #topic discovery room (e.g. local-ai, hardware, rust)" style="flex:1;min-width:220px" />
+            <button class="btn secondary sm" id="btn-join-topic-shard">Join #topic Shard</button>
+          </div>
+          <div class="muted" id="net-subscribed-topics" style="margin-top:6px">Active #topic shards: none yet</div>
+          <div class="muted" id="net-settings-status" style="margin-top:6px"></div>
+        </div>
+
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
           <h3>Storage Vault Manager &amp; Co-Seeding Disk Budget</h3>
           <div class="muted" id="vault-summary-line" style="margin-top:4px">Loading storage breakdown...</div>
           <div class="row" style="margin-top:10px">
@@ -4671,8 +4703,69 @@
       }
     });
 
+    async function loadNetworkScaleSettings() {
+      try {
+        const res = await fetch("/api/network/settings");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        const modeEl = document.getElementById("net-relay-mode");
+        const relaysEl = document.getElementById("net-custom-relays");
+        const mirrorsEl = document.getElementById("net-blossom-mirrors");
+        const pillEl = document.getElementById("net-active-relay-pill");
+        const topicsEl = document.getElementById("net-subscribed-topics");
+        if (modeEl) modeEl.value = cfg.relay_mode || "default";
+        if (relaysEl) relaysEl.value = (cfg.custom_relay_urls || []).join(", ");
+        if (mirrorsEl) mirrorsEl.value = (cfg.blossom_mirrors || []).join(", ");
+        if (pillEl) pillEl.textContent = "Relay: " + (cfg.active_relay || "default");
+        if (topicsEl) {
+          const t = cfg.subscribed_topics || [];
+          topicsEl.textContent = "Active #topic shards: " + (t.length ? t.map((x) => "#" + x).join(" · ") : "joined automatically when you publish tagged videos");
+        }
+      } catch {}
+    }
+
+    document.getElementById("btn-save-network-settings")?.addEventListener("click", async () => {
+      const out = document.getElementById("net-settings-status");
+      const mode = document.getElementById("net-relay-mode").value;
+      const customRelays = document.getElementById("net-custom-relays").value.split(",").map((s) => s.trim()).filter(Boolean);
+      const mirrors = document.getElementById("net-blossom-mirrors").value.split(",").map((s) => s.trim()).filter(Boolean);
+      try {
+        const res = await fetch("/api/network/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ relay_mode: mode, custom_relay_urls: customRelays, blossom_mirrors: mirrors }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        out.textContent = "Saved! Passive Blossom/R2 mirrors are live now; restart LocalPeer to apply relay mode changes.";
+        await loadNetworkScaleSettings();
+      } catch (e) {
+        out.textContent = "Save failed: " + e.message;
+      }
+    });
+
+    document.getElementById("btn-join-topic-shard")?.addEventListener("click", async () => {
+      const out = document.getElementById("net-settings-status");
+      const input = document.getElementById("net-join-topic");
+      const topic = (input.value || "").trim();
+      if (!topic) return;
+      try {
+        const res = await fetch("/api/network/topics/join", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+        input.value = "";
+        out.textContent = `Joined sharded #${info.joined} discovery mesh!`;
+        await loadNetworkScaleSettings();
+      } catch (e) {
+        out.textContent = "Join failed: " + e.message;
+      }
+    });
+
     refresh().then(async () => {
-      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus(), loadSyncConfig()]);
+      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus(), loadSyncConfig(), loadNetworkScaleSettings()]);
       await handleInitialDeepLink();
       refreshDiscover(true);
     });

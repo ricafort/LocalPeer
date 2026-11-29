@@ -12,7 +12,10 @@ use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
-use localpeer_node::{LocalPeerNode, NodeConfig, RelaySetting};
+use localpeer_node::{
+    LocalPeerNode, NodeConfig, RelaySetting, encode_directory_packet, query_to_dht_slots,
+    sharded_topic_slot,
+};
 use localpeer_proto::{MediaKind, SigningIdentity};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -259,4 +262,91 @@ async fn passive_blossom_mirror_fallback_verifies_blake3_and_rejects_tampering()
     assert_eq!(slice.as_ref(), &payload[65536..=98303]);
 
     node_b.shutdown().await.expect("shutdown viewer");
+}
+
+#[tokio::test]
+async fn sharded_topic_gossip_delivers_tagged_creation_and_dht_shards_rotate() {
+    let dir_a = TempDir::new().expect("tempdir a");
+    let dir_b = TempDir::new().expect("tempdir b");
+
+    let mut cfg_a = offline_config(&dir_a);
+    cfg_a.public_discovery = true;
+    let mut cfg_b = offline_config(&dir_b);
+    cfg_b.public_discovery = true;
+
+    let node_a = LocalPeerNode::start(SigningIdentity::from_seed([0x81; 32]), cfg_a)
+        .await
+        .expect("start creator a");
+    let node_b = LocalPeerNode::start(SigningIdentity::from_seed([0x82; 32]), cfg_b)
+        .await
+        .expect("start viewer b");
+
+    // Both nodes join the `#local-ai` sharded gossip room cleanly.
+    let norm_a = node_a
+        .join_topic_mesh("#Local-AI", vec![])
+        .await
+        .expect("node a joins #local-ai");
+    assert_eq!(norm_a, "local-ai");
+
+    let ticket_a = serde_json::to_string(&node_a.endpoint_addr()).expect("ticket a");
+    node_b
+        .connect_and_discover_peer(&ticket_a)
+        .await
+        .expect("node b connects to a");
+    let norm_b = node_b
+        .join_topic_mesh("local-ai", vec![node_a.endpoint_addr().id])
+        .await
+        .expect("node b joins #local-ai");
+    assert_eq!(norm_b, "local-ai");
+    assert_eq!(node_a.subscribed_topics().await, vec!["local-ai".to_string()]);
+    assert_eq!(node_b.subscribed_topics().await, vec!["local-ai".to_string()]);
+
+    // Verify rotating 7-day BEP-44 topic shards stay strictly under 1,000 bytes and appear in lookup queries.
+    let day0 = sharded_topic_slot("local-ai", 0);
+    let day1 = sharded_topic_slot("local-ai", 86_400);
+    assert_eq!(day0, "topic:local-ai:d0");
+    assert_eq!(day1, "topic:local-ai:d1");
+    let pkt = encode_directory_packet(&day0, &[node_a.channel_id(), node_b.channel_id()], None)
+        .expect("encode sharded DHT packet");
+    assert!(pkt.encoded_packet().len() <= 1000);
+    let lookup_slots = query_to_dht_slots("#local-ai", None);
+    assert!(
+        lookup_slots.iter().any(|s| s.starts_with("topic:local-ai:d")),
+        "expected sharded daily slot in query_to_dht_slots, got {lookup_slots:?}"
+    );
+
+    // Creator publishes a tagged video; sharded gossip delivers it live to Node B.
+    let media_path = dir_a.path().join("rust-ai.mp4");
+    std::fs::write(&media_path, b"LOCALPEER-SHARDED-TOPIC-VIDEO-BYTES").expect("write video");
+    node_a
+        .publish_media_with_thumbnail(
+            &media_path,
+            None,
+            "Sharded Local AI Demo".to_string(),
+            "Delivered over #local-ai shard".to_string(),
+            MediaKind::Video,
+            Some("sharded-ai-demo".to_string()),
+            vec!["local-ai".to_string()],
+            Some(45_000),
+        )
+        .await
+        .expect("publish tagged video");
+
+    // Wait briefly for gossip propagation.
+    let mut found = false;
+    for _ in 0..30 {
+        if node_b
+            .discovered_creations()
+            .iter()
+            .any(|c| c.payload.slug == "sharded-ai-demo")
+        {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(found, "viewer in #local-ai shard should discover tagged video");
+
+    node_b.shutdown().await.expect("shutdown b");
+    node_a.shutdown().await.expect("shutdown a");
 }

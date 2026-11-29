@@ -30,9 +30,27 @@ pub fn global_directory_topic_id() -> TopicId {
     TopicId::from_bytes(*hash.as_bytes())
 }
 
+/// Normalize a hashtag or topic string into a canonical lowercase discovery shard key
+/// (e.g., `"#Local-AI "` -> `"local-ai"`). Returns `None` if empty after normalization.
+pub fn normalize_topic_tag(tag: &str) -> Option<String> {
+    let cleaned: String = tag
+        .trim()
+        .trim_start_matches('#')
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    if cleaned.is_empty() || cleaned == "all" {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
 /// Deterministic `iroh-gossip` topic for a normalized hashtag (e.g., `"local-ai"` -> `#local-ai`).
 pub fn tag_topic_id(tag: &str) -> TopicId {
-    let normalized = tag.trim().trim_start_matches('#').to_ascii_lowercase();
+    let normalized = normalize_topic_tag(tag).unwrap_or_else(|| "general".to_string());
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"localpeer/discovery/topic/v1\0");
     hasher.update(normalized.as_bytes());
@@ -130,6 +148,10 @@ pub(crate) struct NetworkDiscoveryState {
     remote_creations: RwLock<HashMap<(ChannelId, String), SignedEnvelope<CreationManifest>>>,
     live_streams: RwLock<HashMap<(ChannelId, String), TrackedLiveStream>>,
     gossip_sender: tokio::sync::RwLock<Option<GossipSender>>,
+    /// Per-hashtag sharded `iroh-gossip` senders (`"local-ai"` -> `GossipSender`).
+    /// Sharding discovery by `#topic` prevents a single global gossip room from becoming noisy
+    /// as the network scales past tens of thousands of online nodes.
+    topic_senders: tokio::sync::RwLock<HashMap<String, GossipSender>>,
     events_tx: broadcast::Sender<DiscoveryNotification>,
 }
 
@@ -143,6 +165,7 @@ impl NetworkDiscoveryState {
             remote_creations: RwLock::new(HashMap::new()),
             live_streams: RwLock::new(HashMap::new()),
             gossip_sender: tokio::sync::RwLock::new(None),
+            topic_senders: tokio::sync::RwLock::new(HashMap::new()),
             events_tx,
         })
     }
@@ -161,6 +184,20 @@ impl NetworkDiscoveryState {
 
     pub(crate) async fn gossip_sender(&self) -> Option<GossipSender> {
         self.gossip_sender.read().await.clone()
+    }
+
+    pub(crate) async fn set_topic_sender(&self, tag: String, sender: GossipSender) {
+        self.topic_senders.write().await.insert(tag, sender);
+    }
+
+    pub(crate) async fn topic_sender(&self, tag: &str) -> Option<GossipSender> {
+        self.topic_senders.read().await.get(tag).cloned()
+    }
+
+    pub(crate) async fn subscribed_topics(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.topic_senders.read().await.keys().cloned().collect();
+        keys.sort();
+        keys
     }
 
     pub(crate) fn subscribe_events(&self) -> broadcast::Receiver<DiscoveryNotification> {

@@ -86,8 +86,8 @@
 ### Phase 2 — Scale Foundations & Multi-Platform (`v0.5.0`)
 - [x] **Disk-Backed Live VOD Finalization (`live.rs`):** Eliminated in-memory `Vec<u8>` segment buffering (`BTreeMap<u64, iroh_blobs::Hash>` + streaming on-disk concatenation so multi-hour 4K livestreams use near-zero RAM).
 - [x] **Multi-Peer Swarm Fetching + Blossom/R2 Mirror Fallback (`gateway.rs` & `node.rs`):** Fetches missing 2 MiB Bao windows from co-seeding fans/seedboxes first (offloading creator's upload pipe and failing over seamlessly if the creator goes offline), falling back to BLAKE3-verified passive HTTP `blossom_mirrors` (proven by 3-node swarm & tamper-rejection offline tests).
-- [ ] **Custom `iroh-relay` Settings UI + `deploy/iroh-relay/docker-compose.yml`:** Let power users, companies, and community volunteers configure or self-host relays cleanly.
-- [ ] **Sharded `#topic` Gossip & Sharded BEP-44 DHT Discovery (`discovery.rs` / `dht.rs`):** Prevent global topic noise as node counts grow past 5,000+.
+- [x] **Custom `iroh-relay` Settings UI + `deploy/iroh-relay/docker-compose.yml`:** Persisted `network_settings.json`, `--relay-url` CLI flag, Studio Network Scale UI (`GET/POST /api/network/settings`), live Blossom/R2 mirrors, and 1-click stateless TLS `iroh-relay` Docker Compose.
+- [x] **Sharded `#topic` Gossip & Sharded BEP-44 DHT Discovery (`discovery.rs` / `dht_directory.rs` / `node.rs`):** Per-hashtag `tag_topic_id("#topic")` gossip rooms (`join_topic_mesh`, `POST /api/network/topics/join`, auto-fan-out on tagged publish) + rotating 7-day BEP-44 topic shards (`topic:<tag>:d<0..6>`), verified offline.
 - [ ] **macOS (Apple Silicon M1–M4) & Linux (`x86_64` + `arm64`) Release Builds:** Unlock Mac Mini 24/7 seedboxes and Raspberry Pi / Linux Mini PC adopters (unblocking hardware partnerships).
 - [ ] **Publish Multi-Arch Docker Image (`ghcr.io/ricafort/localpeerd:latest`):** Required before submitting official PRs to Umbrel App Store & CasaOS/ZimaOS BigBear store.
 
