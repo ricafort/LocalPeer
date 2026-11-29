@@ -5,19 +5,51 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LocalPeer — Sovereign Video &amp; Studio</title>
   <style>
+    /* Default: Clean-Room Obsidian Cinema Dark (neutral charcoal makes thumbnails pop, Cyan/Emerald LocalPeer brand) */
     :root {
+      --bg: #0f0f12;
+      --surface: #18181d;
+      --surface-2: #222229;
+      --surface-3: #2c2c35;
+      --border: #2a2a33;
+      --topbar-bg: rgba(15, 15, 18, 0.94);
+      --text: #f3f4f6;
+      --muted: #a1a1aa;
+      --cyan: #22d3ee;
+      --emerald: #10b981;
+      --rose: #f43f5e;
+      --amber: #f59e0b;
+      --slate: #3f3f46;
+      --btn-fg: #041019;
+    }
+    /* Optional Theme 2: Midnight Slate */
+    [data-theme="midnight"] {
       --bg: #070b14;
       --surface: #0f172a;
       --surface-2: #162033;
       --surface-3: #1e293b;
       --border: #24324a;
+      --topbar-bg: rgba(7, 11, 20, 0.94);
       --text: #f1f5f9;
       --muted: #94a3b8;
-      --cyan: #22d3ee;
-      --emerald: #10b981;
-      --rose: #f43f5e;
-      --amber: #f59e0b;
       --slate: #334155;
+    }
+    /* Optional Theme 3: Clean Daylight Light Mode */
+    [data-theme="light"] {
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --surface-2: #f1f5f9;
+      --surface-3: #e2e8f0;
+      --border: #e2e8f0;
+      --topbar-bg: rgba(255, 255, 255, 0.95);
+      --text: #0f172a;
+      --muted: #475569;
+      --cyan: #0284c7;
+      --emerald: #059669;
+      --rose: #e11d48;
+      --amber: #d97706;
+      --slate: #cbd5e1;
+      --btn-fg: #ffffff;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -25,53 +57,80 @@
       background: var(--bg);
       color: var(--text);
       display: grid;
-      grid-template-columns: 232px 1fr;
+      grid-template-columns: 236px 1fr;
       min-height: 100vh;
+      transition: grid-template-columns 0.16s ease, background 0.16s ease;
+    }
+    body.sidebar-collapsed {
+      grid-template-columns: 74px 1fr;
     }
     aside {
-      background: var(--surface);
+      background: var(--bg);
       border-right: 1px solid var(--border);
-      padding: 14px 10px;
+      padding: 10px 10px 18px;
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 2px;
       position: sticky;
       top: 0;
       height: 100vh;
       overflow-y: auto;
+      overflow-x: hidden;
     }
+    .brand-row {
+      display: flex; align-items: center; gap: 6px;
+      padding: 4px 4px 12px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
+    }
+    .icon-btn {
+      width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+      background: transparent; border: none; color: var(--text);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.14s;
+    }
+    .icon-btn:hover { background: var(--surface-2); }
     .brand {
-      display: flex; align-items: center; gap: 10px;
-      padding: 6px 10px 14px; border-bottom: 1px solid var(--border); margin-bottom: 8px;
-      cursor: pointer;
+      display: flex; align-items: center; gap: 8px;
+      cursor: pointer; min-width: 0; flex: 1; padding: 2px 4px;
     }
     .brand-dot {
-      width: 12px; height: 12px; border-radius: 50%;
+      width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0;
       background: linear-gradient(135deg, var(--cyan), var(--emerald));
-      box-shadow: 0 0 12px rgba(34, 211, 238, 0.75);
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.55);
     }
-    .brand strong { font-size: 16.5px; letter-spacing: -0.02em; }
+    .brand strong { font-size: 16.5px; letter-spacing: -0.025em; white-space: nowrap; }
     .mode-badge {
       font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 700;
       padding: 2px 6px; border-radius: 5px;
       background: rgba(34, 211, 238, 0.14); color: var(--cyan);
     }
     .nav-group {
-      font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
-      color: var(--muted); padding: 12px 10px 4px;
+      font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em;
+      color: var(--muted); padding: 10px 12px 4px;
     }
     .nav-btn {
       width: 100%; text-align: left; background: transparent; color: var(--text);
-      border: 1px solid transparent; border-radius: 9px; padding: 9px 11px;
+      border: 1px solid transparent; border-radius: 10px; padding: 9px 12px;
       cursor: pointer; font-size: 13.5px; font-weight: 500;
-      display: flex; align-items: center; gap: 10px; transition: background 0.14s;
+      display: flex; align-items: center; gap: 14px; transition: background 0.14s, color 0.14s;
+      white-space: nowrap;
     }
+    .nav-ico { width: 18px; height: 18px; flex-shrink: 0; opacity: 0.88; }
     .nav-btn:hover { background: var(--surface-2); }
     .nav-btn.active {
-      background: rgba(34, 211, 238, 0.12);
-      border-color: rgba(34, 211, 238, 0.35);
+      background: var(--surface-2);
+      border-color: transparent;
       color: var(--cyan);
+      font-weight: 600;
     }
+    .nav-btn.active .nav-ico { opacity: 1; stroke: var(--cyan); }
+    body.sidebar-collapsed .brand,
+    body.sidebar-collapsed .nav-label,
+    body.sidebar-collapsed .nav-group,
+    body.sidebar-collapsed .studio-ch-meta { display: none; }
+    body.sidebar-collapsed .brand-row { justify-content: center; }
+    body.sidebar-collapsed .nav-btn { justify-content: center; padding: 11px 0; }
+    body.sidebar-collapsed .studio-ch-card { padding: 8px 0; }
+    body.sidebar-collapsed #studio-side-avatar { width: 36px !important; height: 36px !important; font-size: 14px !important; margin-bottom: 0 !important; }
     .nav-divider { height: 1px; background: var(--border); margin: 10px 8px; }
     .studio-ch-card {
       text-align: center; padding: 14px 8px 10px; margin-bottom: 6px;
@@ -80,24 +139,24 @@
     .shell { display: flex; flex-direction: column; min-width: 0; }
     header.topbar {
       position: sticky; top: 0; z-index: 25;
-      background: rgba(7, 11, 20, 0.94); backdrop-filter: blur(10px);
+      background: var(--topbar-bg); backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
-      padding: 10px 22px;
+      padding: 9px 22px;
       display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
     }
     .search-shell {
-      display: flex; align-items: center; flex: 1; max-width: 580px; min-width: 220px;
+      display: flex; align-items: center; flex: 1; max-width: 600px; min-width: 220px;
       background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
-      padding: 3px 5px 3px 16px; gap: 8px;
+      padding: 2px 4px 2px 16px; gap: 8px;
     }
     .search-shell:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.16); }
     .search-shell input {
       background: transparent; border: none; outline: none; color: var(--text);
-      font-size: 13.5px; flex: 1; padding: 6px 0; width: 100%;
+      font-size: 14px; flex: 1; padding: 7px 0; width: 100%;
     }
-    .search-shell .btn { border-radius: 999px; padding: 6px 15px; font-size: 12.5px; }
-    .top-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-    main { padding: 18px 24px 44px; flex: 1; }
+    .search-shell .btn { border-radius: 999px; padding: 7px 16px; font-size: 12.5px; }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    main { padding: 18px 24px 48px; flex: 1; }
     .pill {
       display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
       padding: 5px 10px; border-radius: 999px;
@@ -105,15 +164,15 @@
     }
     .pill.online { color: var(--emerald); border-color: rgba(16, 185, 129, 0.4); }
     .pill.net { color: var(--cyan); border-color: rgba(34, 211, 238, 0.45); }
-    .chip-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+    .chip-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 18px; }
     .topic-pill, .scope-pill {
-      cursor: pointer; background: var(--surface); color: var(--text);
-      border: 1px solid var(--border); border-radius: 999px; padding: 6px 13px;
-      font-size: 12.5px; font-weight: 500; transition: all 0.14s;
+      cursor: pointer; background: var(--surface-2); color: var(--text);
+      border: 1px solid transparent; border-radius: 8px; padding: 6px 13px;
+      font-size: 13px; font-weight: 500; transition: all 0.14s;
     }
-    .topic-pill:hover, .scope-pill:hover { background: var(--surface-2); }
+    .topic-pill:hover, .scope-pill:hover { background: var(--surface-3); }
     .topic-pill.active, .scope-pill.active {
-      background: var(--cyan); color: #041019; border-color: var(--cyan); font-weight: 600;
+      background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600;
     }
     .panel { display: none; }
     .panel.active { display: block; }
@@ -121,19 +180,21 @@
       background: var(--surface); border: 1px solid var(--border);
       border-radius: 14px; padding: 18px; margin-bottom: 16px;
     }
+    /* Frameless Modern Video Feed Grid (Thumbnails Pop Cleanly) */
     .video-grid {
-      display: grid; grid-template-columns: repeat(auto-fill, minmax(285px, 1fr)); gap: 18px;
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(295px, 1fr)); gap: 22px 16px;
     }
     .video-card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-      overflow: hidden; cursor: pointer; transition: transform 0.14s, border-color 0.14s;
+      background: transparent; border: none; border-radius: 12px;
+      overflow: visible; cursor: pointer; transition: transform 0.14s ease;
       display: flex; flex-direction: column;
     }
-    .video-card:hover { transform: translateY(-2px); border-color: rgba(34, 211, 238, 0.55); }
+    .video-card:hover .thumb-wrap { transform: translateY(-2px); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32); }
     .thumb-wrap {
-      position: relative; width: 100%; aspect-ratio: 16 / 9;
-      background: linear-gradient(135deg, #0b192f, #0f2c38);
+      position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px;
+      background: linear-gradient(135deg, #162235, #122e38);
       overflow: hidden; display: flex; align-items: center; justify-content: center;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
     }
     .thumb-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .thumb-fallback {
@@ -141,13 +202,13 @@
       color: var(--cyan); font-weight: 600; font-size: 12px; opacity: 0.9;
     }
     .dur-badge {
-      position: absolute; right: 8px; bottom: 8px;
-      background: rgba(4, 10, 20, 0.88); color: #fff; font-size: 11px; font-weight: 600;
+      position: absolute; right: 7px; bottom: 7px;
+      background: rgba(0, 0, 0, 0.84); color: #fff; font-size: 11.5px; font-weight: 600;
       padding: 2px 6px; border-radius: 5px;
     }
     .wl-card-btn {
       position: absolute; right: 8px; top: 8px; opacity: 0;
-      background: rgba(7, 11, 20, 0.88); color: #fff; border: 1px solid var(--border);
+      background: rgba(0, 0, 0, 0.82); color: #fff; border: 1px solid rgba(255,255,255,0.18);
       border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
       transition: opacity 0.14s;
     }
@@ -156,11 +217,37 @@
     .origin-badge {
       position: absolute; left: 8px; top: 8px;
       font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 700;
-      padding: 3px 8px; border-radius: 999px;
-      background: rgba(7, 11, 20, 0.82); border: 1px solid rgba(34, 211, 238, 0.45); color: var(--cyan);
+      padding: 3px 8px; border-radius: 6px;
+      background: rgba(0, 0, 0, 0.74); border: 1px solid rgba(34, 211, 238, 0.45); color: #67e8f9;
     }
-    .origin-badge.local { border-color: rgba(16, 185, 129, 0.5); color: var(--emerald); }
-    .card-body { padding: 11px 13px 13px; display: flex; gap: 11px; align-items: flex-start; }
+    .origin-badge.local { border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; }
+    .card-body { padding: 11px 2px 4px; display: flex; gap: 12px; align-items: flex-start; }
+    /* Joined Watch Page Pill Action Group (👍 Like | 👎 Dislike) */
+    .action-pill-group {
+      display: inline-flex; align-items: center;
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 999px; overflow: hidden;
+    }
+    .action-pill-group button {
+      background: transparent; color: var(--text); border: none;
+      padding: 8px 14px; font-size: 13px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; transition: background 0.14s;
+    }
+    .action-pill-group button:hover { background: var(--surface-3); }
+    .action-pill-divider { width: 1px; height: 20px; background: var(--border); }
+    .pill-btn { border-radius: 999px !important; padding: 8px 16px !important; }
+    /* Underlined Channel Navigation Tabs (Videos | Shorts | Posts | Asset Drops) */
+    .channel-tabs {
+      display: flex; gap: 6px; border-bottom: 1px solid var(--border);
+      padding: 0 22px; background: var(--surface);
+    }
+    .ch-tab-btn {
+      background: transparent; border: none; border-bottom: 2px solid transparent;
+      color: var(--muted); padding: 12px 14px; font-size: 14px; font-weight: 600;
+      cursor: pointer; transition: color 0.14s, border-color 0.14s;
+    }
+    .ch-tab-btn:hover { color: var(--text); }
+    .ch-tab-btn.active { color: var(--text); border-bottom-color: var(--cyan); }
     .avatar {
       width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; overflow: hidden;
       background: linear-gradient(135deg, #0ea5e9, #10b981);
@@ -317,7 +404,7 @@
     input:focus, textarea:focus, select:focus { outline: none; border-color: var(--cyan); }
     .btn {
       background: linear-gradient(135deg, var(--cyan), var(--emerald));
-      color: #041019; border: none; border-radius: 9px; padding: 8px 14px;
+      color: var(--btn-fg); border: none; border-radius: 9px; padding: 8px 14px;
       font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap;
     }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -378,59 +465,128 @@
 </head>
 <body>
   <aside>
-    <div class="brand" id="brand-home">
-      <span class="brand-dot"></span>
-      <strong>LocalPeer</strong>
-      <span class="mode-badge" id="mode-badge" style="display:none">Studio</span>
+    <div class="brand-row">
+      <button class="icon-btn" id="btn-toggle-sidebar" title="Toggle sidebar">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div class="brand" id="brand-home">
+        <span class="brand-dot"></span>
+        <strong>LocalPeer</strong>
+        <span class="mode-badge" id="mode-badge" style="display:none">Studio</span>
+      </div>
     </div>
 
-    <!-- Clean Viewer Mode Navigation (YouTube mental model) -->
+    <!-- Clean Viewer Mode Navigation (Familiar ergonomics + crisp clean-room stroke icons) -->
     <div id="nav-viewer-mode">
-      <button class="nav-btn active" data-tab="discover" data-kind="all">Home</button>
-      <button class="nav-btn" data-tab="discover" data-kind="short">Shorts</button>
-      <button class="nav-btn" data-tab="discover" data-kind="article">Posts &amp; Devlogs</button>
-      <button class="nav-btn" data-tab="discover" data-kind="bundle">Asset Drops</button>
-      <button class="nav-btn" data-tab="subscriptions">Subscriptions</button>
+      <button class="nav-btn active" data-tab="discover" data-kind="all" title="Home">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+        <span class="nav-label">Home</span>
+      </button>
+      <button class="nav-btn" data-tab="discover" data-kind="short" title="Shorts">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span class="nav-label">Shorts</span>
+      </button>
+      <button class="nav-btn" data-tab="discover" data-kind="article" title="Posts & Devlogs">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+        <span class="nav-label">Posts</span>
+      </button>
+      <button class="nav-btn" data-tab="discover" data-kind="bundle" title="Asset Drops">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+        <span class="nav-label">Asset Drops</span>
+      </button>
+      <button class="nav-btn" data-tab="subscriptions" title="Subscriptions">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="12" rx="2"/><line x1="6" y1="4" x2="18" y2="4"/><polygon points="10 11 15 14 10 17 10 11"/></svg>
+        <span class="nav-label">Subscriptions</span>
+      </button>
       <div class="nav-divider"></div>
       <div class="nav-group">You</div>
-      <button class="nav-btn" id="btn-my-channel">Your Channel</button>
-      <button class="nav-btn" data-tab="history">History</button>
-      <button class="nav-btn" data-tab="watchlater">Watch Later</button>
-      <button class="nav-btn" data-tab="liked">Liked Videos</button>
-      <button class="nav-btn" data-tab="playlists">Playlists</button>
+      <button class="nav-btn" id="btn-my-channel" title="Your Channel">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-6 8-6s8 2 8 6"/></svg>
+        <span class="nav-label">Your Channel</span>
+      </button>
+      <button class="nav-btn" data-tab="history" title="History">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+        <span class="nav-label">History</span>
+      </button>
+      <button class="nav-btn" data-tab="watchlater" title="Watch Later">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+        <span class="nav-label">Watch Later</span>
+      </button>
+      <button class="nav-btn" data-tab="liked" title="Liked Videos">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.3a2 2 0 0 0 2-1.7l1.4-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+        <span class="nav-label">Liked Videos</span>
+      </button>
+      <button class="nav-btn" data-tab="playlists" title="Playlists">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="15" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="11" y2="18"/><polygon points="16 14 21 17 16 20 16 14"/></svg>
+        <span class="nav-label">Playlists</span>
+      </button>
       <div class="nav-divider"></div>
-      <button class="nav-btn" id="btn-enter-studio" style="color:var(--cyan)">LocalPeer Studio →</button>
+      <button class="nav-btn" id="btn-enter-studio" style="color:var(--cyan)" title="LocalPeer Studio">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        <span class="nav-label">Creator Studio</span>
+      </button>
     </div>
 
-    <!-- Clean Studio Mode Navigation (YouTube Studio mental model) -->
+    <!-- Clean Studio Mode Navigation (Familiar Creator Studio Sidebar with Icons) -->
     <div id="nav-studio-mode" style="display:none">
       <div class="studio-ch-card">
-        <div class="avatar" id="studio-side-avatar" style="width:54px;height:54px;font-size:20px;margin:0 auto 8px">L</div>
-        <div style="font-size:13.5px;font-weight:700" id="studio-side-name">Your Channel</div>
-        <div class="muted mono" style="font-size:11px;margin-top:2px" id="studio-side-handle">@creator</div>
+        <div class="avatar" id="studio-side-avatar" style="width:58px;height:58px;font-size:22px;margin:0 auto 8px">L</div>
+        <div class="studio-ch-meta">
+          <div style="font-size:13.5px;font-weight:700" id="studio-side-name">Your Channel</div>
+          <div class="muted mono" style="font-size:11px;margin-top:2px" id="studio-side-handle">@creator</div>
+        </div>
       </div>
-      <button class="nav-btn" data-tab="dashboard">1. Dashboard</button>
-      <button class="nav-btn" data-tab="content">2. Content</button>
-      <button class="nav-btn" data-tab="live-studio">● Go Live (OBS / Web)</button>
-      <button class="nav-btn" data-tab="analytics">3. Swarm Analytics</button>
-      <button class="nav-btn" data-tab="community">4. Community</button>
-      <button class="nav-btn" data-tab="earn">5. Earn &amp; Sponsors</button>
-      <button class="nav-btn" data-tab="settings">6. Customization</button>
+      <button class="nav-btn" data-tab="dashboard" title="Dashboard">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+        <span class="nav-label">Dashboard</span>
+      </button>
+      <button class="nav-btn" data-tab="content" title="Content">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>
+        <span class="nav-label">Content</span>
+      </button>
+      <button class="nav-btn" data-tab="live-studio" title="Go Live">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
+        <span class="nav-label">Go Live</span>
+      </button>
+      <button class="nav-btn" data-tab="analytics" title="Analytics">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        <span class="nav-label">Analytics</span>
+      </button>
+      <button class="nav-btn" data-tab="community" title="Community">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span class="nav-label">Community</span>
+      </button>
+      <button class="nav-btn" data-tab="earn" title="Earn">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+        <span class="nav-label">Earn</span>
+      </button>
+      <button class="nav-btn" data-tab="settings" title="Customization">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="nav-label">Customization</span>
+      </button>
       <div class="nav-divider"></div>
-      <button class="nav-btn" id="btn-exit-studio" style="color:var(--emerald)">← Back to LocalPeer</button>
+      <button class="nav-btn" id="btn-exit-studio" style="color:var(--emerald)" title="Back to Viewer">
+        <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+        <span class="nav-label">Back to Viewer</span>
+      </button>
     </div>
   </aside>
 
   <div class="shell">
     <header class="topbar">
       <div class="search-shell">
-        <input id="global-search" placeholder="Search videos, @creators, or #topics across the P2P internet..." />
+        <input id="global-search" placeholder="Search videos, @creators, or #topics..." />
         <button class="btn" id="btn-global-search">Search</button>
       </div>
       <div class="top-actions">
-        <button class="btn secondary" id="btn-go-live"><span class="live-dot"></span> Go Live</button>
-        <button class="btn" id="btn-open-upload">+ Create</button>
-        <button class="btn secondary" id="btn-mode-toggle">Studio</button>
+        <button class="btn secondary pill-btn" id="btn-go-live"><span class="live-dot"></span> Go Live</button>
+        <button class="btn pill-btn" id="btn-open-upload">+ Create</button>
+        <button class="btn secondary pill-btn" id="btn-mode-toggle">Studio</button>
+        <select id="theme-switcher" title="Switch UI theme" style="width:auto;padding:5px 10px;border-radius:999px;font-size:12px">
+          <option value="cinema" selected>Obsidian Cinema</option>
+          <option value="midnight">Midnight Slate</option>
+          <option value="light">Daylight Light</option>
+        </select>
         <span class="pill online" id="peers-pill">Online · 0</span>
         <span class="pill" id="encoder-pill">GPU</span>
         <div class="avatar sm" id="top-avatar" style="cursor:pointer" title="Your Channel">L</div>
@@ -623,13 +779,16 @@
                   <strong id="watch-creator" class="link-handle">@creator</strong>
                   <div class="muted" style="font-size:12px" id="watch-creator-sub">Click to view channel</div>
                 </div>
-                <button class="btn" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
-                <button class="btn secondary" id="btn-watch-tip" style="display:none">Support (0% Cut)</button>
+                <button class="btn pill-btn" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
+                <button class="btn secondary pill-btn" id="btn-watch-tip" style="display:none">Support (0% Cut)</button>
               </div>
               <div class="row" style="margin-top:0">
-                <button class="btn secondary" id="btn-like">Like (<span id="like-count">0</span>)</button>
-                <button class="btn secondary" id="btn-dislike">Dislike (<span id="dislike-count">0</span>)</button>
-                <button class="btn secondary" id="btn-share">Share</button>
+                <div class="action-pill-group">
+                  <button id="btn-like" title="Like">👍 <span id="like-count">0</span></button>
+                  <span class="action-pill-divider"></span>
+                  <button id="btn-dislike" title="Dislike">👎 <span id="dislike-count">0</span></button>
+                </div>
+                <button class="btn secondary pill-btn" id="btn-share">Share</button>
                 <label class="pill" style="cursor:pointer">
                   <input type="checkbox" id="support-mode" checked style="width:auto" /> Support Mode
                 </label>
@@ -716,9 +875,16 @@
               </div>
             </div>
             <div class="row" style="margin-top:0">
-              <button class="btn" id="btn-ch-subscribe" style="display:none">Subscribe &amp; Co-Seed</button>
-              <button class="btn secondary" id="btn-ch-customize" style="display:none">Customize Channel</button>
+              <button class="btn pill-btn" id="btn-ch-subscribe" style="display:none">Subscribe</button>
+              <button class="btn secondary pill-btn" id="btn-ch-customize" style="display:none">Customize Channel</button>
             </div>
+          </div>
+          <div class="channel-tabs" id="ch-tabs">
+            <button class="ch-tab-btn active" data-ch-kind="all">Home</button>
+            <button class="ch-tab-btn" data-ch-kind="video">Videos</button>
+            <button class="ch-tab-btn" data-ch-kind="short">Shorts</button>
+            <button class="ch-tab-btn" data-ch-kind="article">Posts</button>
+            <button class="ch-tab-btn" data-ch-kind="bundle">Asset Drops</button>
           </div>
         </div>
         <div id="ch-videos-grid" class="video-grid"></div>
@@ -1830,14 +1996,59 @@
       custBtn.style.display = ch.is_self ? "inline-block" : "none";
       custBtn.onclick = () => { setMode(true); switchTab("settings"); };
 
+      currentChannelCreations = ch.creations || [];
+      activeChannelKind = "all";
+      document.querySelectorAll("#ch-tabs .ch-tab-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.chKind === "all");
+      });
+      renderChannelGrid();
+    }
+
+    let currentChannelCreations = [];
+    let activeChannelKind = "all";
+    function renderChannelGrid() {
       const grid = document.getElementById("ch-videos-grid");
       grid.innerHTML = "";
-      if (!ch.creations?.length) {
-        grid.innerHTML = `<div class="card" style="grid-column:1/-1"><span class="muted">No videos published on this channel yet.</span></div>`;
+      const filtered = activeChannelKind === "all"
+        ? currentChannelCreations
+        : currentChannelCreations.filter((item) => item.kind === activeChannelKind);
+      if (!filtered.length) {
+        grid.innerHTML = `<div class="card" style="grid-column:1/-1"><span class="muted">No items in this channel tab yet.</span></div>`;
         return;
       }
-      for (const item of ch.creations) grid.appendChild(buildVideoCard(item));
+      for (const item of filtered) grid.appendChild(buildVideoCard(item));
     }
+    document.querySelectorAll("#ch-tabs .ch-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeChannelKind = btn.dataset.chKind || "all";
+        document.querySelectorAll("#ch-tabs .ch-tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderChannelGrid();
+      });
+    });
+
+    // === Persistent Theme Switcher (Obsidian Cinema / Midnight Slate / Daylight Light) & Collapsible Sidebar ===
+    (function initAppearancePrefs() {
+      const savedTheme = localStorage.getItem("lp_ui_theme") || "cinema";
+      const sel = document.getElementById("theme-switcher");
+      function applyTheme(t) {
+        if (t === "midnight" || t === "light") document.documentElement.setAttribute("data-theme", t);
+        else document.documentElement.removeAttribute("data-theme");
+        if (sel) sel.value = t;
+      }
+      applyTheme(savedTheme);
+      sel?.addEventListener("change", (e) => {
+        const val = e.target.value;
+        localStorage.setItem("lp_ui_theme", val);
+        applyTheme(val);
+      });
+      if (localStorage.getItem("lp_sidebar_collapsed") === "1") {
+        document.body.classList.add("sidebar-collapsed");
+      }
+      document.getElementById("btn-toggle-sidebar")?.addEventListener("click", () => {
+        document.body.classList.toggle("sidebar-collapsed");
+        localStorage.setItem("lp_sidebar_collapsed", document.body.classList.contains("sidebar-collapsed") ? "1" : "0");
+      });
+    })();
 
     function renderPeersStrip(peers, onlineCount) {
       const pill = document.getElementById("peers-pill");
