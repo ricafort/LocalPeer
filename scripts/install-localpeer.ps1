@@ -101,7 +101,7 @@ $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Local
 New-Item -Path $uninstallKey -Force | Out-Null
 $uninstallScript = Join-Path $installDir "Uninstall-LocalPeer.ps1"
 Set-ItemProperty -Path $uninstallKey -Name "DisplayName" -Value "LocalPeer"
-Set-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "0.4.0"
+Set-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "0.4.1"
 Set-ItemProperty -Path $uninstallKey -Name "Publisher" -Value "LocalPeer Open-Source Project"
 Set-ItemProperty -Path $uninstallKey -Name "InstallLocation" -Value $installDir
 Set-ItemProperty -Path $uninstallKey -Name "URLInfoAbout" -Value "https://ricafort.github.io/LocalPeer"
