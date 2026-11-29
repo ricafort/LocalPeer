@@ -366,6 +366,12 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/live/segments/{creator}/{slug}", get(api_live_segments))
         .route("/api/live/segment/{creator}/{blob}", get(api_live_segment_bytes))
         .route("/api/live/boost", post(api_live_boost))
+        .route(
+            "/api/live/webhooks/config",
+            get(api_live_webhooks_get).post(api_live_webhooks_save),
+        )
+        .route("/api/webhooks/kofi", post(api_webhook_kofi))
+        .route("/api/webhooks/stripe", post(api_webhook_stripe))
         .route("/api/ai/status", get(api_ai_status))
         .route("/api/ai/suggest-chapters", post(api_ai_suggest_chapters))
         .route("/api/ai/auto-caption", post(api_ai_auto_caption))
@@ -3685,24 +3691,299 @@ async fn api_live_segments(
         .unwrap_or_default()
         .into_iter()
         .map(|b| {
+            let tier = classify_superchat_tier(&b.display_amount);
             serde_json::json!({
                 "sender": b.sender.to_hex(),
                 "message": b.message,
                 "display_amount": b.display_amount,
                 "payment_rail": b.payment_rail,
+                "tier": tier,
                 "verified_at": b.verified_at,
             })
         })
         .collect();
 
+    let online_viewers = state
+        .daemon
+        .node()
+        .discovered_peers()
+        .iter()
+        .filter(|p| p.online)
+        .count()
+        + 1;
+    let payment_links: Vec<PaymentLinkDto> = state
+        .daemon
+        .node()
+        .store()
+        .get_channel_profile(&creator)
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.payload.payment_links.iter().map(payment_to_dto).collect())
+        .unwrap_or_default();
+
     Json(serde_json::json!({
         "creator": creator_hex,
         "slug": slug,
         "ended": ended,
+        "online_viewers": online_viewers,
+        "payment_links": payment_links,
         "segments": seg_dtos,
         "boosts": boosts,
     }))
     .into_response()
+}
+
+/// Map a human-readable donation amount (e.g. `"$25.00"`, `"5,000 sats"`, `"€10"`) to a clean-room
+/// color tier (`"amber"` high, `"emerald"` mid, `"cyan"` standard) for Live Chat & OBS alerts.
+fn classify_superchat_tier(display_amount: &str) -> &'static str {
+    let lower = display_amount.to_ascii_lowercase();
+    let numeric_str: String = lower
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let val = numeric_str.parse::<f64>().unwrap_or(0.0);
+    if lower.contains("sat") {
+        if val >= 20_000.0 {
+            "amber"
+        } else if val >= 5_000.0 {
+            "emerald"
+        } else {
+            "cyan"
+        }
+    } else if val >= 20.0 {
+        "amber"
+    } else if val >= 5.0 {
+        "emerald"
+    } else {
+        "cyan"
+    }
+}
+
+async fn api_live_webhooks_get(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let configured = state
+        .daemon
+        .node()
+        .store()
+        .get_setting("live_webhook_token")
+        .ok()
+        .flatten()
+        .is_some_and(|s| !s.trim().is_empty());
+    Json(serde_json::json!({
+        "configured": configured,
+        "kofi_path": "/api/webhooks/kofi",
+        "stripe_path": "/api/webhooks/stripe",
+    }))
+}
+
+#[derive(Deserialize)]
+struct SaveWebhookConfigBody {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    generate_random: bool,
+}
+
+async fn api_live_webhooks_save(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SaveWebhookConfigBody>,
+) -> impl IntoResponse {
+    let token = if body.generate_random {
+        let rand = localpeer_node::iroh_secret_key_random();
+        let mut hex = String::with_capacity(32);
+        for b in &rand[..16] {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        format!("lp_wh_{hex}")
+    } else {
+        body.token.unwrap_or_default().trim().to_string()
+    };
+    if token.len() < 8 {
+        return (
+            StatusCode::BAD_REQUEST,
+            "webhook secret token must be at least 8 characters (or set generate_random: true)",
+        )
+            .into_response();
+    }
+    if let Err(e) = state
+        .daemon
+        .node()
+        .store()
+        .set_setting("live_webhook_token", &token)
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    Json(serde_json::json!({
+        "configured": true,
+        "token": token,
+        "kofi_path": "/api/webhooks/kofi",
+        "stripe_path": "/api/webhooks/stripe",
+    }))
+    .into_response()
+}
+
+fn verify_stored_webhook_token(state: &UiState, supplied: &str) -> bool {
+    let Ok(Some(expected)) = state
+        .daemon
+        .node()
+        .store()
+        .get_setting("live_webhook_token")
+    else {
+        return false;
+    };
+    !expected.trim().is_empty() && expected.trim() == supplied.trim()
+}
+
+#[derive(Deserialize)]
+struct KofiWebhookBody {
+    verification_token: String,
+    #[serde(default)]
+    from_name: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    amount: String,
+    #[serde(default = "default_usd")]
+    currency: String,
+    #[serde(default)]
+    slug: Option<String>,
+}
+
+fn default_usd() -> String {
+    "USD".to_string()
+}
+
+/// Hands-free Ko-fi donation webhook receiver: verifies the creator's secret `verification_token`,
+/// countersigns an Ed25519 `SignedBoost`, persists it in SQLite, and pops the OBS SuperChat alert.
+async fn api_webhook_kofi(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<KofiWebhookBody>,
+) -> impl IntoResponse {
+    if !verify_stored_webhook_token(&state, &body.verification_token) {
+        return (StatusCode::UNAUTHORIZED, "invalid Ko-fi verification_token").into_response();
+    }
+    let slug = match body.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s.to_string(),
+        None => state
+            .daemon
+            .node()
+            .active_live_session()
+            .await
+            .map(|s| s.slug)
+            .unwrap_or_else(|| "live-channel".to_string()),
+    };
+    let display_amount = format!("{} {}", body.amount.trim(), body.currency.trim())
+        .trim()
+        .to_string();
+    let display_amount = if display_amount.is_empty() {
+        "$5.00".to_string()
+    } else {
+        display_amount
+    };
+    let clean_msg = if body.from_name.trim().is_empty() {
+        body.message.trim().to_string()
+    } else if body.message.trim().is_empty() {
+        format!("{} sent a Ko-fi support tip!", body.from_name.trim())
+    } else {
+        format!("{}: {}", body.from_name.trim(), body.message.trim())
+    };
+    let sender = state.daemon.node().channel_id();
+    match state
+        .daemon
+        .node()
+        .issue_superchat_boost(
+            slug.clone(),
+            sender,
+            clean_msg.chars().take(400).collect(),
+            display_amount.chars().take(40).collect(),
+            "kofi".to_string(),
+        )
+        .await
+    {
+        Ok(boost) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "slug": slug,
+                "receipt_hash": boost.receipt_hash.to_hex(),
+                "display_amount": boost.display_amount,
+                "tier": classify_superchat_tier(&boost.display_amount),
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct StripeWebhookBody {
+    webhook_token: String,
+    #[serde(default)]
+    sender_name: String,
+    #[serde(default)]
+    message: String,
+    display_amount: String,
+    #[serde(default = "default_stripe_rail")]
+    payment_rail: String,
+    #[serde(default)]
+    slug: Option<String>,
+}
+
+fn default_stripe_rail() -> String {
+    "stripe".to_string()
+}
+
+/// Hands-free Stripe / BTCPay / custom donation webhook receiver: verifies `webhook_token`,
+/// countersigns an Ed25519 `SignedBoost`, and fires the live Chat & OBS SuperChat alert.
+async fn api_webhook_stripe(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<StripeWebhookBody>,
+) -> impl IntoResponse {
+    if !verify_stored_webhook_token(&state, &body.webhook_token) {
+        return (StatusCode::UNAUTHORIZED, "invalid webhook_token").into_response();
+    }
+    let slug = match body.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s.to_string(),
+        None => state
+            .daemon
+            .node()
+            .active_live_session()
+            .await
+            .map(|s| s.slug)
+            .unwrap_or_else(|| "live-channel".to_string()),
+    };
+    let msg = if body.sender_name.trim().is_empty() {
+        body.message.trim().to_string()
+    } else {
+        format!("{}: {}", body.sender_name.trim(), body.message.trim())
+    };
+    let sender = state.daemon.node().channel_id();
+    match state
+        .daemon
+        .node()
+        .issue_superchat_boost(
+            slug.clone(),
+            sender,
+            msg.chars().take(400).collect(),
+            body.display_amount.trim().chars().take(40).collect(),
+            body.payment_rail.trim().chars().take(24).collect(),
+        )
+        .await
+    {
+        Ok(boost) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "slug": slug,
+                "receipt_hash": boost.receipt_hash.to_hex(),
+                "display_amount": boost.display_amount,
+                "tier": classify_superchat_tier(&boost.display_amount),
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
 }
 
 /// Serves a single verified 2-second live segment (fetching it on demand over QUIC if remote).

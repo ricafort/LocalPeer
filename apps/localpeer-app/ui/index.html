@@ -469,6 +469,16 @@
       background: linear-gradient(135deg, rgba(16, 185, 129, 0.16), rgba(34, 211, 238, 0.12));
       border: 1px solid rgba(16, 185, 129, 0.45); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px;
     }
+    .boost-card.tier-cyan {
+      background: rgba(34, 211, 238, 0.12); border-color: rgba(34, 211, 238, 0.5);
+    }
+    .boost-card.tier-emerald {
+      background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.55);
+    }
+    .boost-card.tier-amber {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(244, 63, 94, 0.14));
+      border-color: rgba(245, 158, 11, 0.65);
+    }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
     th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -1500,6 +1510,20 @@
               </div>
               <div class="muted" id="boost-status" style="margin-top:6px"></div>
             </div>
+
+            <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+              <strong style="font-size:13.5px">3. Hands-Free Donation Webhooks (Ko-fi / Stripe / BTCPay · 0% Cut)</strong>
+              <p class="muted" style="margin-top:4px">
+                Point Ko-fi or Stripe webhooks at <code>/api/webhooks/kofi</code> or <code>/api/webhooks/stripe</code> with your secret token below so real donations automatically fire Ed25519-verified SuperChats &amp; OBS alerts.
+              </p>
+              <div class="row" style="margin-top:8px">
+                <input id="wh-token-box" class="mono" placeholder="Click Generate Secret or paste your Ko-fi token" style="flex:1" />
+                <button class="btn secondary sm" id="btn-wh-gen">Generate Secret</button>
+                <button class="btn sm" id="btn-wh-save">Save</button>
+                <button class="btn secondary sm" id="btn-wh-test">Test Ko-fi Alert</button>
+              </div>
+              <div class="muted" id="wh-status" style="margin-top:6px"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -1511,14 +1535,32 @@
             <video id="live-player" controls autoplay playsinline style="width:100%;aspect-ratio:16/9;background:#000;border-radius:12px;border:1px solid var(--border)"></video>
             <div class="player-controls-bar">
               <div><span class="live-dot"></span> <strong id="live-watch-status" style="margin-left:6px">Connecting to P2P live stream...</strong></div>
-              <span class="pill" id="live-watch-seg-pill">Seg #0</span>
+              <div class="row" style="margin-top:0;gap:6px">
+                <span class="pill online" id="live-watch-viewers">1 watching</span>
+                <span class="pill" id="live-watch-seg-pill">Seg #0</span>
+              </div>
             </div>
             <div class="watch-title" id="live-watch-title">Live Stream</div>
             <div class="muted" id="live-watch-creator">@creator</div>
           </div>
           <div class="watch-sidebar">
             <div class="card" style="padding:14px">
-              <h4 style="margin-bottom:10px">Live Chat &amp; SuperChats</h4>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+                <h4>Live Chat &amp; SuperChats</h4>
+                <button class="btn sm" id="btn-toggle-live-tip" title="Support this creator with 0% platform cut">$ SuperChat</button>
+              </div>
+              <div id="live-tip-drawer" class="support-drawer" style="display:none;margin-top:0;margin-bottom:10px">
+                <strong style="font-size:12.5px">Send Direct 0%-Cut Tip / SuperChat</strong>
+                <div class="row" style="margin-top:6px;gap:6px">
+                  <button type="button" class="topic-pill live-tip-amt" data-amt="$2">$2</button>
+                  <button type="button" class="topic-pill live-tip-amt active" data-amt="$5">$5</button>
+                  <button type="button" class="topic-pill live-tip-amt" data-amt="$10">$10</button>
+                  <button type="button" class="topic-pill live-tip-amt" data-amt="$25">$25</button>
+                  <button type="button" class="topic-pill live-tip-amt" data-amt="5,000 sats">5k sats</button>
+                </div>
+                <div id="live-tip-links" class="row" style="margin-top:8px"></div>
+                <div class="muted" style="font-size:11.5px;margin-top:6px">Include your handle or message in your tip note so the creator's webhook highlights your SuperChat live!</div>
+              </div>
               <div id="live-boosts-box"></div>
               <div id="live-chat-list" style="max-height:360px;overflow-y:auto;margin-bottom:10px"></div>
               <div class="row" style="margin-top:0">
@@ -3794,21 +3836,81 @@
           statusEl.textContent = "Waiting for broadcaster's first 2s segment...";
         }
 
+        const viewersEl = document.getElementById("live-watch-viewers");
+        if (viewersEl) viewersEl.textContent = `${data.online_viewers || 1} watching`;
+
+        const tipLinksBox = document.getElementById("live-tip-links");
+        if (tipLinksBox) {
+          const links = data.payment_links || [];
+          if (!links.length) {
+            tipLinksBox.innerHTML = `<span class="muted" style="font-size:12px">Creator hasn't added a Ko-fi / Stripe / Lightning link yet (set in Studio → Customization).</span>`;
+          } else {
+            tipLinksBox.innerHTML = "";
+            for (const p of links) {
+              if (p.kind === "fiat") {
+                const a = document.createElement("a");
+                a.className = "btn sm";
+                a.href = safeHref(p.value);
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                a.textContent = `Tip via ${p.label} (0% Cut)`;
+                tipLinksBox.appendChild(a);
+              } else {
+                const b = document.createElement("button");
+                b.className = "btn secondary sm";
+                b.textContent = `Copy ${p.label}`;
+                b.onclick = () => {
+                  navigator.clipboard?.writeText(p.value);
+                  b.textContent = "Copied!";
+                  setTimeout(() => (b.textContent = `Copy ${p.label}`), 1500);
+                };
+                tipLinksBox.appendChild(b);
+              }
+            }
+          }
+        }
+
         const boostsBox = document.getElementById("live-boosts-box");
-        boostsBox.innerHTML = (data.boosts || []).slice(0, 5).map((b) => `
-          <div class="boost-card">
-            <div><strong style="color:var(--emerald)">★ ${escapeHtml(b.display_amount)}</strong> <span class="pill">${escapeHtml(b.payment_rail)} · Verified</span></div>
-            <div style="margin-top:4px;font-size:13px">${escapeHtml(b.message)}</div>
-          </div>
-        `).join("");
+        boostsBox.innerHTML = (data.boosts || []).slice(0, 6).map((b) => {
+          const tierCls = b.tier === "amber" ? "tier-amber" : b.tier === "emerald" ? "tier-emerald" : "tier-cyan";
+          const amtColor = b.tier === "amber" ? "var(--amber)" : b.tier === "emerald" ? "var(--emerald)" : "var(--cyan)";
+          return `
+            <div class="boost-card ${tierCls}">
+              <div><strong style="color:${amtColor}">★ ${escapeHtml(b.display_amount)}</strong> <span class="pill">${escapeHtml(b.payment_rail)} · Verified</span></div>
+              <div style="margin-top:4px;font-size:13px">${escapeHtml(b.message)}</div>
+            </div>
+          `;
+        }).join("");
       }
       if (socRes.ok) {
         const soc = await socRes.json();
         const list = document.getElementById("live-chat-list");
-        const comments = soc.comments || [];
-        list.innerHTML = comments.length
-          ? comments.map((c) => `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:13px"><strong>${escapeHtml(c.author_handle)}</strong>: ${escapeHtml(c.body_md)}</div>`).join("")
-          : `<div class="muted">Live chat is quiet — say hello!</div>`;
+        const comments = (soc.comments || []).filter((c) => !c.hidden);
+        if (!comments.length) {
+          list.innerHTML = `<div class="muted">Live chat is quiet — say hello!</div>`;
+        } else {
+          list.innerHTML = "";
+          for (const c of comments) {
+            const row = document.createElement("div");
+            row.style.cssText = "padding:6px 0;border-bottom:1px solid var(--border);font-size:13px;display:flex;justify-content:space-between;gap:8px;align-items:flex-start";
+            row.innerHTML = `
+              <div style="min-width:0;flex:1">
+                ${c.pinned ? '<span class="badge pin" style="margin-left:0;margin-right:4px">Pinned</span>' : ""}
+                <strong>${escapeHtml(c.author_handle)}</strong>: ${escapeHtml(c.body_md)}
+              </div>
+              ${soc.is_owner ? `<div style="display:flex;gap:4px;flex-shrink:0"><button class="btn secondary sm" style="padding:2px 6px;font-size:10.5px" data-lmod="pin">${c.pinned ? "Unpin" : "Pin"}</button><button class="btn secondary sm" style="padding:2px 6px;font-size:10.5px" data-lmod="hide">Hide</button></div>` : ""}
+            `;
+            row.querySelector('[data-lmod="pin"]')?.addEventListener("click", async () => {
+              await fetch("/api/moderate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ creation_slug: watchingLive.stream_slug, comment_id: c.comment_id, action: "pin" }) });
+              pollLiveWatch();
+            });
+            row.querySelector('[data-lmod="hide"]')?.addEventListener("click", async () => {
+              await fetch("/api/moderate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ creation_slug: watchingLive.stream_slug, comment_id: c.comment_id, action: "hide" }) });
+              pollLiveWatch();
+            });
+            list.appendChild(row);
+          }
+        }
       }
     }
 
@@ -3827,7 +3929,7 @@
       }, 2200);
     }
 
-    document.getElementById("btn-live-chat-send").addEventListener("click", async () => {
+    async function sendLiveChatMessage() {
       if (!watchingLive) return;
       const inp = document.getElementById("live-chat-input");
       const text = inp.value.trim();
@@ -3838,6 +3940,71 @@
         body: JSON.stringify({ creator: watchingLive.creator, slug: watchingLive.stream_slug, body_md: text }),
       });
       if (res.ok) { inp.value = ""; pollLiveWatch(); }
+    }
+    document.getElementById("btn-live-chat-send").addEventListener("click", sendLiveChatMessage);
+    document.getElementById("live-chat-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") sendLiveChatMessage();
+    });
+    document.getElementById("btn-toggle-live-tip").addEventListener("click", () => {
+      const box = document.getElementById("live-tip-drawer");
+      box.style.display = box.style.display === "none" ? "block" : "none";
+    });
+    document.querySelectorAll(".live-tip-amt").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".live-tip-amt").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+      });
+    });
+
+    // Studio Hands-Free Donation Webhook controls.
+    document.getElementById("btn-wh-gen").addEventListener("click", async () => {
+      const out = document.getElementById("wh-status");
+      const res = await fetch("/api/live/webhooks/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ generate_random: true }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        document.getElementById("wh-token-box").value = info.token;
+        out.textContent = "Generated & saved webhook secret token! Paste it into Ko-fi or Stripe webhook settings.";
+      } else {
+        out.textContent = "Error: " + (await res.text());
+      }
+    });
+    document.getElementById("btn-wh-save").addEventListener("click", async () => {
+      const out = document.getElementById("wh-status");
+      const token = document.getElementById("wh-token-box").value.trim();
+      const res = await fetch("/api/live/webhooks/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      out.textContent = res.ok ? "Saved webhook secret token!" : "Error: " + (await res.text());
+    });
+    document.getElementById("btn-wh-test").addEventListener("click", async () => {
+      const out = document.getElementById("wh-status");
+      const token = document.getElementById("wh-token-box").value.trim();
+      if (!token) { out.textContent = "Click 'Generate Secret' first."; return; }
+      const slug = activeLiveSession?.slug || statusData?.creations?.[0]?.slug || "live-channel";
+      const res = await fetch("/api/webhooks/kofi", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          verification_token: token,
+          from_name: "SupporterDemo",
+          message: "Keep building sovereign P2P software!",
+          amount: "25.00",
+          currency: "USD",
+          slug,
+        }),
+      });
+      if (res.ok) {
+        const info = await res.json();
+        out.textContent = `Simulated Ko-fi webhook fired! Verified ${info.display_amount} (${info.tier} tier) sent to OBS Overlay & Live Chat.`;
+      } else {
+        out.textContent = "Webhook test failed: " + (await res.text());
+      }
     });
 
     // Auto-handle deep links from GitHub Pages `#watch/<creator>/<blob>` or MV3 Companion (`?watch=...&t=...` / `?channel=...`).

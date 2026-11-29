@@ -1014,5 +1014,82 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     assert_eq!(outbox_res["published"].as_u64(), Some(1));
 
     sync_mock.shutdown();
+
+    // 24. Hands-Free Live Donation Webhooks (Ko-fi & Stripe) + SuperChat Color Tiers:
+    let wh_cfg: serde_json::Value = client
+        .post(format!("{base}/api/live/webhooks/config"))
+        .json(&serde_json::json!({ "generate_random": true }))
+        .send()
+        .await
+        .expect("gen webhook secret")
+        .json()
+        .await
+        .expect("wh cfg json");
+    let wh_token = wh_cfg["token"].as_str().expect("wh token").to_string();
+
+    // Wrong verification token MUST return 401 Unauthorized.
+    let bad_kofi = client
+        .post(format!("{base}/api/webhooks/kofi"))
+        .json(&serde_json::json!({
+            "verification_token": "wrong-token",
+            "from_name": "Spoofer",
+            "message": "Fake alert",
+            "amount": "999.00",
+            "currency": "USD"
+        }))
+        .send()
+        .await
+        .expect("bad kofi");
+    assert_eq!(bad_kofi.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Valid Ko-fi webhook MUST countersign Ed25519 SignedBoost and assign amber tier for $25.00!
+    let ok_kofi: serde_json::Value = client
+        .post(format!("{base}/api/webhooks/kofi"))
+        .json(&serde_json::json!({
+            "verification_token": wh_token,
+            "from_name": "Alice",
+            "message": "Love the stream!",
+            "amount": "25.00",
+            "currency": "USD",
+            "slug": "live-demo-stream"
+        }))
+        .send()
+        .await
+        .expect("ok kofi")
+        .json()
+        .await
+        .expect("ok kofi json");
+    assert_eq!(ok_kofi["ok"].as_bool(), Some(true));
+    assert_eq!(ok_kofi["tier"].as_str(), Some("amber"));
+
+    // Valid Stripe webhook MUST countersign SignedBoost and appear in `/api/live/segments/...`!
+    let ok_stripe: serde_json::Value = client
+        .post(format!("{base}/api/webhooks/stripe"))
+        .json(&serde_json::json!({
+            "webhook_token": wh_token,
+            "sender_name": "Bob",
+            "message": "0% cut FTW!",
+            "display_amount": "$10.00",
+            "slug": "live-demo-stream"
+        }))
+        .send()
+        .await
+        .expect("ok stripe")
+        .json()
+        .await
+        .expect("ok stripe json");
+    assert_eq!(ok_stripe["tier"].as_str(), Some("emerald"));
+
+    let live_segs: serde_json::Value = client
+        .get(format!("{base}/api/live/segments/{creator}/live-demo-stream"))
+        .send()
+        .await
+        .expect("live segments")
+        .json()
+        .await
+        .expect("live segs json");
+    assert_eq!(live_segs["boosts"].as_array().map(|a| a.len()), Some(2));
+    assert!(live_segs["online_viewers"].as_u64().unwrap_or(0) >= 1);
+
     handle.abort();
 }
