@@ -60,3 +60,47 @@ Do **not** market to generic lifestyle vloggers first. Launch into the 4 technic
 
 - **DO NOT** pitch LocalPeer as an *"unmoderated free-speech/piracy site"* or *"anti-copyright clone."* That attracts spam/piracy rings, alienates mainstream technical creators, and undermines the `qBittorrent`/`Blender` dual-use safe-harbor posture.
 - **DO** pitch LocalPeer as **Creator-Owned Local Publishing, Archiving & Sovereign Backup Software** — built for original educators, engineers, filmmakers, musicians, and indie devs who refuse to let an opaque algorithm erase years of original work.
+
+---
+
+## 6. B2B & Corporate YouTube Channels GTM (Teams, Agencies & Enterprises)
+
+> **B2B Positioning Thesis:** Do **not** pitch Fortune 500 marketing teams to abandon YouTube's ad funnel. Pitch LocalPeer as **Zero-SaaS Sovereign Video Archival, Private On-Prem Training & Anti-Ban Insurance** that saves \$500–\$5,000/month in Vimeo/Wistia/Brightcove fees and passes corporate procurement effortlessly because of its **`MIT OR Apache-2.0`** license (unlike GPL/AGPL tools that legal departments block).
+
+### 6.1 Top 4 Corporate Customer Segments
+
+| B2B Segment | Core Pain Point | Winning LocalPeer Solution |
+| :--- | :--- | :--- |
+| **1. High-Risk & Frequently Flagged Tech Firms** *(Cybersecurity, Ethical Hacking, Fintech, Biotech, AI Labs, Right-to-Repair)* | YouTube's AI routinely deletes security tutorials, crypto/fintech explainers, or repair guides overnight—destroying millions in inbound funnel assets. | 24/7 corporate `localpeerd` seedbox bound to **`✓ Verified @company.com`** (`.well-known/localpeer.json` / DNS TXT) preserving every demo & tutorial permanently. |
+| **2. Companies Paying \$500–\$5,000/mo for Vimeo Enterprise / Wistia / Panopto** | High per-seat & bandwidth egress fees for internal employee onboarding, executive town halls, and private customer workshops—plus cloud AI privacy risk. | 100% on-prem / VPN deployment with **`XChaCha20-Poly1305` team passes**, **on-device Whisper `.vtt` + full-transcript `tantivy` search**, and **LAN P2P co-seeding** (zero WAN bottleneck when 200 staff watch an all-hands recording). |
+| **3. Universities, Schools, Nonprofits & Research Labs** | Massive lecture archives, strict FERPA/GDPR privacy mandates, zero budget for cloud egress, and existing campus servers. | Air-gapped searchable lecture archive running on campus hardware (`localpeerd` Docker) at \$0 per-seat license cost. |
+| **4. Media Agencies & Multi-Channel Networks (MCNs)** | Managing 10–100 creator channels with zero unified offline disaster recovery when a client gets hit by a false strike. | Single agency NAS running `localpeerd` automatically mirroring every client's Takeout backups and master exports. |
+
+### 6.2 B2B & Founder Monetization Stack (Zero Enshittification)
+
+Keep the core app and protocol **100% free & `MIT OR Apache-2.0`** forever, while monetizing convenience, hardware ecosystems, and enterprise peace of mind:
+
+1. **Corporate GitHub Sponsors Tiers (\$250 / \$1,000 / \$2,500 per month):** Logo placement on `README.md` + `docs/index.html` + priority issue triage (ideal for dev-tool, privacy, and hardware companies).
+2. **Turnkey On-Prem Seedbox Setup & Annual Support SLA (\$1,500 – \$10,000 / year):** Hands-on deployment on corporate NAS/Kubernetes/Mac mini, `✓ Verified @company.com` setup, and guaranteed bug-fix SLAs.
+3. **Managed "LocalPeer Business Vault" (\$49 – \$199 / month):** High-availability multi-region seedboxes mirroring corporate channels 24/7 with cryptographic BLAKE3 archival proofs.
+4. **Hardware Ecosystem & 24/7 Mini AI PC Partnerships:** See [`artifacts/hardware_partnership_analysis.md`](./hardware_partnership_analysis.md) and public [`docs/HARDWARE_GUIDE.md`](../docs/HARDWARE_GUIDE.md) (Umbrel, CasaOS/ZimaOS, UGREEN NASync 8–15% affiliate, GMKtec / Minisforum / Beelink).
+
+### 6.3 Enterprise Roadmap Triggers (Build *Only* Once First B2B Leads Ask)
+- **Delegated Team Publisher Keys:** Revocable sub-keys allowing marketing/IT staff to upload and moderate without holding the company's root `LP1-...` key.
+- **Private Organization Discovery Mode:** Restricting catalog sync strictly to a company's LAN/VPN + issued team passes (`public_discovery = false` is already built).
+- **Exportable Compliance / BLAKE3 Provenance Certificates:** Downloadable audit proof of publish timestamps and perceptual hashes.
+
+### 6.4 Ready-to-Send B2B Outreach Pitch
+
+> **Subject:** Anti-Ban Insurance & Zero-SaaS On-Prem Video Vault for [Company]'s YouTube & Training Library
+>
+> Hi [Name],
+>
+> I built **LocalPeer** (`https://github.com/ricafort/LocalPeer`) — a 100% open-source (`MIT OR Apache-2.0`), zero-server Rust video platform, local-GPU Studio, and 24/7 archival seedbox.
+>
+> Teams with technical YouTube channels (especially in security, AI, hardware, and dev-tools) use LocalPeer in two ways:
+> 1. **YouTube Ban Insurance:** Mirror your entire YouTube library onto your own server with a cryptographically verified **`@yourcompany.com`** channel badge so an automated strike can never wipe out your product demos or tutorials.
+> 2. **Private Internal Training Without Vimeo/Wistia Bills:** Host encrypted (`XChaCha20-Poly1305`) onboarding & town hall videos on your own LAN/VPN with 100% offline Whisper captions and instant transcript search—zero cloud AI leaks and zero per-seat SaaS fees.
+>
+> Because it's permissively licensed (`MIT OR Apache-2.0`), your team can self-host it free today—and I also offer turnkey on-prem setup, corporate sponsorship tiers, and annual support SLAs. Happy to send a 2-minute walkthrough!
+
