@@ -8,6 +8,18 @@ Creators run LocalPeer **alongside YouTube today** as free **Channel Insurance**
 
 ---
 
+## Screenshots (Live Desktop & Studio Preview)
+
+| Zero-Server P2P Discovery (`iroh 1.5` + Mainline DHT + `HW: av1_nvenc`) | LocalPeer Studio — 0%-Cut Sponsors & `XChaCha20` Memberships |
+| :---: | :---: |
+| ![LocalPeer Zero-Server P2P Discovery](docs/screenshots/p2p-discovery.png) | ![LocalPeer Studio Earn and Encrypted Memberships](docs/screenshots/studio-earn-memberships.png) |
+
+| YouTube "Lifeboat Link" & Public P2P Channel Setup | Local Media Publishing & BLAKE3 Content-Addressed Vault |
+| :---: | :---: |
+| ![LocalPeer Channel Customization and YouTube Lifeboat Link](docs/screenshots/studio-channel-lifeboat.png) | ![LocalPeer Content Publishing and BLAKE3 Vault](docs/screenshots/studio-publish-vault.png) |
+
+---
+
 ## 60-Second Quick Start
 
 ### Option A — Portable Binary (Zero Terminal)
