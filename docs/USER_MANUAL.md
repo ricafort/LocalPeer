@@ -22,18 +22,22 @@
 
 ---
 
-## 1. Official `@localpeerdemos` Video Tutorial Index
+## 1. Official `@localpeerdemos#tzcz` Video Tutorial Index
 
-| Episode | Topic | Length | Direct P2P Watch Link *(Updated as Episodes Publish)* |
+> **Official Channel Handle:** `@localpeerdemos#tzcz` (`✓ Verified @ricafort.github.io`)  
+> **Permanent `ChannelId`:** `d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a`  
+> *(Paste this `ChannelId` into LocalPeer's Search bar to subscribe & auto-pin all 8 narrated 1080p episodes — ~11.4 MB total!)*
+
+| Episode | Topic | Length | Direct P2P Watch Link (`#watch/<creator>/<blake3>`) |
 | :---: | :--- | :---: | :--- |
-| **Ep 1** | Welcome to LocalPeer — Zero-Server P2P Tour & 3-Theme UI | ~90s | *Coming soon on `@localpeerdemos`* |
-| **Ep 2** | 60-Second Channel Insurance — `LP1-...` Key Backup & Lifeboat Link | ~90s | *Coming soon on `@localpeerdemos`* |
-| **Ep 3** | Publishing 4K AV1, Multi-Quality Switcher & Takeout `.zip` Import | ~2 min | *Coming soon on `@localpeerdemos`* |
-| **Ep 4** | Going Live — OBS RTMP, Live Chat, 0%-Cut SuperChats & Auto-VOD | ~2 min | *Coming soon on `@localpeerdemos`* |
-| **Ep 5** | 0%-Cut Monetization — Sponsor Swaps, `XChaCha20` Passes & Asset Drops | ~90s | *Coming soon on `@localpeerdemos`* |
-| **Ep 6** | Anti-Impersonation — Free `✓ Verified @domain`, Lookalike Shield & `pHash` | ~90s | *Coming soon on `@localpeerdemos`* |
-| **Ep 7** | 100% Offline AI Studio — Whisper Captions, Transcript Search & 9 MCP Tools | ~2 min | *Coming soon on `@localpeerdemos`* |
-| **Ep 8** | 24/7 Seedboxes & Scale — Mac Mini / Mini PC / Umbrel / Custom `iroh-relay` | ~2 min | *Coming soon on `@localpeerdemos`* |
+| **Ep 1** | Welcome to LocalPeer — Zero-Server P2P Tour & 3-Theme UI | 48s | [Watch Ep 1 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/68b75a6861a3c4ec834e42be84e85c9477d865a1383ab88de4fdef582792e695) |
+| **Ep 2** | 60-Second Channel Insurance — `LP1-...` Key Backup & Lifeboat Link | 45s | [Watch Ep 2 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/788edf3b5b00228c3a741df3a8072b50517eccc60b6aefc0946c50f0b7524baf) |
+| **Ep 3** | Publishing 4K AV1, Multi-Quality Switcher & Takeout `.zip` Import | 50s | [Watch Ep 3 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/df1b7b3d3d37f01d584278c0c13fa3790ab94add18a55095406a30e556eb20ba) |
+| **Ep 4** | Going Live — OBS RTMP, Live Chat, 0%-Cut SuperChats & Auto-VOD | 50s | [Watch Ep 4 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/1c97d864a055d6310a3d117c6829d02bcfc3cdb0cf85ba2a9f0c7755b585b0c0) |
+| **Ep 5** | 0%-Cut Monetization — Sponsor Swaps, `XChaCha20` Passes & Asset Drops | 47s | [Watch Ep 5 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/44c0a6bb6ccfb6597616dfa3062fdd25f0f4c3bf091a63acc8f8290116f8eea9) |
+| **Ep 6** | Anti-Impersonation — Free `✓ Verified @domain`, Lookalike Shield & `pHash` | 46s | [Watch Ep 6 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/0083ff954a74b5432eeede547db7e79b47ff535e83c1ab184acd12efa0562275) |
+| **Ep 7** | 100% Offline AI Studio — Whisper Captions, Transcript Search & 9 MCP Tools | 45s | [Watch Ep 7 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/4a5c01a59372bc484788caa6521b4d789174648d3f186651737c1531b456162d) |
+| **Ep 8** | 24/7 Seedboxes & Scale — Mac Mini / Mini PC / Umbrel / Custom `iroh-relay` | 57s | [Watch Ep 8 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/5b0b47c1dca610a09f182d5b9cfb70925149e5adec7d1473bc61da01c6c0a668) |
 
 ---
 
