@@ -2554,7 +2554,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "localpeer-ai"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "localpeer-proto",
  "serde",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-app"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "clap",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-bridge"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "localpeer-proto",
  "mock-youtube",
@@ -2607,7 +2607,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-media"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "localpeer-proto",
  "serde",
@@ -2618,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-node"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "blake3",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "localpeer-proto"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "blake3",
  "ciborium",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "localpeerd"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "clap",
  "irpc",
@@ -2848,7 +2848,7 @@ dependencies = [
 
 [[package]]
 name = "mock-youtube"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "axum",
  "bytes",
