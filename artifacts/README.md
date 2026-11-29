@@ -4,9 +4,9 @@ Persistent research reports, pitch materials, scaling plans, go-to-market playbo
 
 ## Contents
 
-- **[LocalPeer_Pitch_Deck.pptx](./LocalPeer_Pitch_Deck.pptx)** — 14-slide executive Investor & Business Partner PowerPoint presentation (Obsidian Cinema theme, live app screenshots, 3-year revenue charts, cost structure, `$400K` Use of Funds, and embedded Presenter View speaker notes).
+- **[LocalPeer_Pitch_Deck.pptx](./LocalPeer_Pitch_Deck.pptx)** — 15-slide executive Investor & Business Partner PowerPoint presentation (Obsidian Cinema theme, live app screenshots, Zero-CapEx Vault/SLA unit economics, 3-year revenue charts, cost structure, `$400K` Use of Funds, and embedded Presenter View speaker notes on every slide).
 - **[LocalPeer_Pitch_Trailer_90s.mp4](./LocalPeer_Pitch_Trailer_90s.mp4)** — 90-second 1080p (30 fps H.264) animated pitch video trailer ready for investor emails, LinkedIn, X, and partner demos.
-- **[pitch_scripts_and_financials.md](./pitch_scripts_and_financials.md)** — 30-second elevator pitch, timed 90-second video voiceover script, 14-slide live presenter script, bottoms-up 3-year financial model & capital tracks, and investor Q&A cheat sheet.
+- **[pitch_scripts_and_financials.md](./pitch_scripts_and_financials.md)** — 30-second elevator pitch, timed 90-second video voiceover script, 15-slide live presenter script, Zero-CapEx Vault/SLA server specs & math, bottoms-up 3-year financial model, and investor Q&A cheat sheet.
 - **[scale_and_roadmap.md](./scale_and_roadmap.md)** — `iroh 1.5` viral traffic scalability blueprint (multi-peer Bao swarming, `iroh-live` MoQ, self-hosted `iroh-relay` fleet, sharded gossip/DHT discovery) + Master Prioritized To-Do List (`v0.4.2` → `v1.0`).
 - **[creator_gtm_playbook.md](./creator_gtm_playbook.md)** — Creator positioning, parallel "Pre-Ban Channel Insurance" pitch, B2B/corporate YouTube GTM & monetization stack, and `iroh` (`n0`) community showcase outreach.
 - **[hardware_partnership_analysis.md](./hardware_partnership_analysis.md)** — Exhaustive strategy for Apple Mac Mini, 24/7 Mini AI PCs, UGREEN NASync, Umbrel, and CasaOS/ZimaOS 1-click seedbox distribution.
