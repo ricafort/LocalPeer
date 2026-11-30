@@ -1,0 +1,108 @@
+# LocalPeer — Frequently Asked Questions (Q&A)
+
+> Everything creators, viewers, families, media companies, and developers ask about LocalPeer — answered clearly in plain English.
+
+---
+
+## Table of Contents
+1. [General & Getting Started](#1-general--getting-started)
+2. [Monetization, Sponsors & Zero Minimum Subscribers](#2-monetization-sponsors--zero-minimum-subscribers)
+3. [How P2P Streaming & Availability Work](#3-how-p2p-streaming--availability-work)
+4. [Identity, Multi-Device & Channel Insurance](#4-identity-multi-device--channel-insurance)
+5. [Trust, Safety, Anti-Scam & Stopping Bad Actors](#5-trust-safety-anti-scam--stopping-bad-actors)
+6. [Local AI, Privacy & Media Companies](#6-local-ai-privacy--media-companies)
+
+---
+
+## 1. General & Getting Started
+
+### Q: What is LocalPeer in one sentence?
+LocalPeer is a **100% free, open-source (`MIT OR Apache-2.0`), zero-server peer-to-peer video platform and Creator Studio** that runs right beside YouTube and Twitch — giving you permanent ban insurance, 4K local-GPU publishing, and **0%-cut monetization** from Video #1.
+
+### Q: Do I have to quit YouTube, Twitch, or Patreon to use LocalPeer?
+**No!** LocalPeer is designed to run **in parallel** with your existing platforms. Keep 100% of your YouTube, Twitch, and Patreon income, mirror your videos to LocalPeer (via 1-click Google Takeout `.zip` import or your local masters folder), and paste your `localpeer:@yourhandle#tag` Lifeboat link in your bio.
+
+### Q: Does LocalPeer cost anything? Do I need an account or credit card?
+**\$0 forever.** No account signup, no email required, no credit card, and zero platform fees. Download the app from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) and you're live in 60 seconds.
+
+---
+
+## 2. Monetization, Sponsors & Zero Minimum Subscribers
+
+### Q: YouTube requires 1,000 subscribers and 4,000 watch hours to monetize. Does LocalPeer have minimums?
+**NO! LocalPeer has ZERO minimum subscribers and ZERO watch-hour gates.** You can earn from **Video #1 and Subscriber #1** using affiliate links, direct brand sponsors, your own tip jar/merch, paid memberships, signed asset drops, and 0%-cut live SuperChats.
+
+### Q: Can LocalPeer be an *additional* income stream alongside YouTube and Twitch?
+**Yes!** You keep everything you earn on YouTube/Twitch and stack **0%-cut direct income** on LocalPeer:
+- **You keep \$100 out of every \$100** (vs. Twitch taking up to 50%, YouTube taking 30%–45%, and Patreon/Gumroad/Substack taking 10%–12%+).
+- You can even resell your evergreen **back catalog** by swapping fresh sponsors across 500 old videos in 1 second with zero re-encoding.
+
+### Q: I've never had a sponsor or monetized before — how do I start?
+Open **Studio → 5. Earn** and click any of the **3 built-in 1-Click Beginner Examples**:
+1. **Affiliate Link (0 Subs Needed):** Sign up free for an affiliate program for gear or tools you already use (Amazon, B&H, web hosting, software) and paste your referral link. Earn 5%–30% commission when viewers buy.
+2. **Direct Brand Sponsor or Ad Agency:** A brand pays you a flat fee (e.g., \$200–\$1,000+/month) to place their banner + discount code under your videos.
+3. **Your Own Tip Jar, Merch, or Course:** Link your own Ko-fi, Stripe, PayPal, or store directly under every video — no outside brand needed!
+
+### Q: Can I run *multiple* sponsors, affiliate links, and ad agencies at the same time?
+**Yes — unlimited!** In **Studio → 5. Earn**, you can run multiple active campaigns simultaneously:
+- Assign **Brand A** to `#homelab` videos, **Brand B** to `#gaming` videos, **Brand C** to specific videos, and a channel-wide fallback to your **Entire Back Catalog** — and edit or end any campaign in 1 click.
+
+### Q: How are clicks and conversion rates tracked? Who generates the reports — the ad company or my Local AI?
+LocalPeer uses **Two-Sided Zero-Surveillance Attribution**:
+1. **The Brand / Ad Company owns click & conversion truth (100% fraud-proof):** LocalPeer automatically appends clean UTM tags (`?utm_source=localpeer&utm_medium=creator&utm_campaign=...`) and shows your **Unique Promo Code**. The brand's own analytics & checkout server verifies every real click and sale — with **zero viewer spyware** and **zero fake clicks**.
+2. **Your Local LLM owns pricing, pitching & ROI reports (100% private on your GPU):** Click **Copy Brand Media Kit (Markdown)** or **Copy Local-LLM Pitch & Pricing Prompt** in **Studio → 5. Earn** (or connect Ollama/Claude via LocalPeer's 9 MCP tools) to price sponsor packages, match back-catalog `#topics` to brands, and analyze brand sales CSVs offline.
+
+---
+
+## 3. How P2P Streaming & Availability Work
+
+### Q: What happens to my videos when I turn my PC off?
+Because there is no central video server, at least **one copy** needs to be online when a viewer clicks Watch. You have 3 easy options:
+1. **Free Fan Co-Seeding (\$0/mo):** Subscribed fans who enable Auto-Pinning keep copies of your videos online automatically — once even a few fans pin your videos, playback keeps working while your PC sleeps.
+2. **Free-Tier Cloudflare R2 / Blossom Mirror (\$0/mo up to 10 GB, \$0 egress):** Paste your passive mirror URL in **Studio → 6. Customization → Network Scale**. If all P2P peers are offline at 3 AM, viewers seamlessly stream BLAKE3-verified bytes (1-bit tamper is rejected!) and immediately re-seed into P2P.
+3. **24/7 Always-On Seedbox (\$0 hardware you own or \$5/mo VPS):** Run `localpeerd --mirror <YOUR_CHANNEL_ID>` on a 5W Mac Mini, N100 Mini PC, NAS, Umbrel/CasaOS box, or cheap VPS — **without ever putting your private key on that server**.
+
+### Q: Do I have to download a giant 4 GB video before it starts playing?
+**No!** LocalPeer streams progressively using HTTP `206` byte ranges + BLAKE3 Bao verified chunks — playback starts in ~1 second and lets you scrub straight to minute 45 without downloading the middle first.
+
+---
+
+## 4. Identity, Multi-Device & Channel Insurance
+
+### Q: What happens if my computer breaks or I switch to a new PC?
+In **Studio → 1. Dashboard**, back up your **`LP1-...` Recovery Key** once (takes 60 seconds, livestream-safe). Restoring that key on a new PC recovers your exact permanent `ChannelId`, handle, verified domain badge, and encrypted memberships immediately. **Keep your `LP1-...` key strictly offline and secret.**
+
+### Q: Are my subscriptions tied to one device?
+- **Identity & Paid Passes:** Restore your `LP1-...` key on another computer to keep the same identity and unlock all your `LP_PASS1` passes.
+- **Subscriptions & Watch History:** Currently stored locally per device (or access your home PC's LocalPeer over LAN/Tailscale to share the exact same subscriptions from your phone/laptop!). **Zero-server encrypted multi-device sync** (60-second QR pairing + revocable Viewer Sub-Keys) is planned for **`v0.5.0`** (see [`artifacts/scale_and_roadmap.md`](../artifacts/scale_and_roadmap.md)).
+
+### Q: How do viewers find my channel if YouTube bans me tomorrow?
+Paste `localpeer:@yourhandle#tag` in your YouTube/Twitch/X bio **before** any ban happens. Viewers using LocalPeer or the MV3 Browser Companion link straight to your cryptographic `ChannelId` permanently.
+
+---
+
+## 5. Trust, Safety, Anti-Scam & Stopping Bad Actors
+
+> See our full **[Viewer, Creator & Family Safety Guide](./SAFETY_GUIDE.md)** for practical checklists!
+
+### Q: Can LocalPeer stop bad people, scammers, groomers, terrorists, or porn without a central ban button?
+Just like a web browser, BitTorrent, OBS Studio, or Email, no zero-server open-source app can delete software off someone else's personal computer — **and yet LocalPeer uses 6 strong defenses to deter bad actors and protect everyday viewers & families:**
+1. **Zero Unsolicited Private DMs (Stops Groomers):** There is no global private DM inbox where predators can secretly message viewers or kids.
+2. **Zero Central User Profiling (Protects Kids):** LocalPeer stores zero ages, locations, real names, or friend graphs on any server — predators cannot browse or target minors.
+3. **Zero Free Algorithmic Reach ("Empty Room" Deterrent):** Anonymous burner accounts do not get pushed into innocent people's home feeds.
+4. **3-Layer Anti-Impersonation & Anti-Scam Shield (Already Built):** Cryptographic `@handle#TAG`, free **`✓ Verified @domain`**, **`⚠ Unverified Lookalike`** warnings, first-seen **`pHash`** rip detection, and **BLAKE3 Micro-PoW** to stop comment scam bots.
+5. **Safe Auto-Pinning (You Never Accidentally Host Bad Files):** Your computer ONLY co-seeds channels you explicitly subscribed to — never random strangers. Plus, direct P2P QUIC is **not** Tor anonymity against law enforcement.
+6. **On-Device Advisory AI + Creator Moderation + `v0.5.0` Safety Upgrades:** Built-in local Advisory Spam/NSFW Shield, 1-click creator comment hiding (`HideCommentList`), and **`v0.5.0`** PIN-protected **Family/Kids Mode** + **Opt-In Composable Safety Labelers** (NSFW Safe Mode default, scam lists, and client-side illegal hash refusal lists).
+
+### Q: How do copyright disputes work without automated YouTube-style strike bots?
+LocalPeer has **zero automated copyright strikes or channel terminations**. Rights holders submit cryptographically signed `DisputeNotice` messages directly to the creator's **Studio → 4. Community → Dispute Inbox** for human-to-human resolution, backed by first-seen `pHash` provenance detection.
+
+---
+
+## 6. Local AI, Privacy & Media Companies
+
+### Q: Does LocalPeer send my videos, voice, or transcripts to OpenAI or any cloud AI?
+**Never.** `localpeer-ai` runs **100% on-device** using local GGML Whisper models (`.vtt` subtitles), local `tantivy` transcript search, and local MCP tools for Ollama / `llama.cpp`. That makes LocalPeer ideal for **investigative journalists, newsrooms, and enterprises** handling confidential footage.
+
+### Q: Can independent media companies, newsrooms, or universities use LocalPeer?
+**Yes!** LocalPeer is licensed **`MIT OR Apache-2.0`** (enterprise-legal-friendly, zero AGPLv3 friction), cuts 4K hosting/CDN bills by 80%–98% via `localpeerd` seedboxes + LAN/WAN co-seeding + R2 fallback, verifies outlets via **`✓ Verified @newsroom.com`**, and supports encrypted `XChaCha20` paywalls/team access at 0% cut.

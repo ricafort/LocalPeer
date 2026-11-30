@@ -151,6 +151,9 @@ cargo test --workspace
 
 ## Documentation
 
+- **[docs/USER_MANUAL.md](./docs/USER_MANUAL.md)** — Complete Viewer, Creator Studio, Go-Live, 0%-Cut Monetization, Local AI & Seedbox manual (with 9 narrated P2P video walkthroughs).
+- **[docs/SAFETY_GUIDE.md](./docs/SAFETY_GUIDE.md)** — Practical Viewer, Creator, Family & Workplace Safety Guide: avoiding scammers, impersonators, groomers, and unwanted content.
+- **[docs/FAQ.md](./docs/FAQ.md)** — Plain-English Q&A covering 0-sub-minimum monetization, multi-sponsors, offline availability, multi-device sync, safety, and media companies.
 - **[docs/CHANNEL_SECURITY_GUIDE.md](./docs/CHANNEL_SECURITY_GUIDE.md)** — 2-minute guide to 1-click `LP1-...` Recovery Key backups and Free GitHub Pages / DNS Domain Verification.
 - **[docs/HARDWARE_GUIDE.md](./docs/HARDWARE_GUIDE.md)** — Recommended 24/7 low-wattage seedboxes & Mini AI PCs (Mac mini M4, Intel N100/N150, UGREEN NASync, AMD Strix Halo) + 1-click Umbrel & CasaOS/ZimaOS manifests in [`deploy/`](./deploy/).
 - **[VISION_AND_PRD.md](./VISION_AND_PRD.md)** — Product vision, personas, non-ban philosophy, monetization, and reference hardware.

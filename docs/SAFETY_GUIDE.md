@@ -1,0 +1,107 @@
+# LocalPeer — Viewer, Creator & Family Safety Guide
+
+> **Plain-English Guidelines & Practical Tips to Avoid Scammers, Impersonators, Groomers & Unwanted Content**
+>
+> **Watch the 2-Minute Safety Video Inside LocalPeer:** [Ep 9 — Staying Safe on LocalPeer (`@localpeerdemos`)](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/bcab041262a18e1abb225b6e4d1859cf8405df1de12b550792467e597df88c95)
+>
+> LocalPeer is 100% zero-server, open-source (`MIT OR Apache-2.0`) software. Because no corporation controls a central kill-switch, **your safety is protected by cryptographic identity, architectural safeguards (zero unsolicited DMs, zero user profiling), and simple client-side controls you own completely.**
+
+---
+
+## 1. Quick Golden Rules (Read in 30 Seconds)
+
+1. **Never share your `LP1-...` Recovery Key with anyone.** No LocalPeer developer, sponsor, or "support agent" will EVER ask for your recovery key or 12-word passphrase.
+2. **Check the `#TAG` and `✓ Verified @domain` before tipping or buying.** Display names can look similar; cryptographic `@handle#TAG` and `✓ Verified @domain` badges cannot be faked.
+3. **Never trust giveaway comments asking you to message WhatsApp, Telegram, or Discord.** Real creators do not ask winners to pay "shipping fees" or send crypto/seed phrases.
+4. **You ONLY co-seed channels you explicitly Subscribe to.** LocalPeer never secretly stores or relays random strangers' videos from the internet.
+5. **Zero unsolicited private DMs.** Strangers cannot secretly slide into your (or your child's) private inbox on LocalPeer.
+
+---
+
+## 2. How to Spot & Avoid Scammers, Phishers & Impersonators
+
+Scammers rely on copying a popular creator's name and profile photo. LocalPeer includes a **3-Layer Anti-Impersonation Shield** — here is how to use it every time:
+
+### Tip A — Always Check the Cryptographic Identity
+- **Layer 1 (`@handle#TAG`):** Every channel has a permanent 4-character suffix derived from its Ed25519 key (for example, `@localpeerdemos#tzcz`). Even if a scammer copies the name `localpeerdemos`, their `#TAG` and 64-character `ChannelId` will be different.
+- **Layer 2 (`✓ Verified @domain`):** Legitimate creators, newsrooms, and brands link their channel to their real website via `.well-known/localpeer.json` or DNS TXT. Always look for the green **`✓ Verified @domain`** badge before sending tips, buying memberships, or trusting a sponsor link.
+- **Layer 3 (`⚠ Unverified Lookalike` & `⚠ Earlier Original Detected`):**
+  - If LocalPeer shows **`⚠ Unverified Lookalike`**, a newer channel is mimicking an established creator — do **not** send them money!
+  - If LocalPeer shows **`⚠ Earlier Original Detected (pHash)`**, the video is a re-upload of an older creator's video (often used by freebooters to overlay fake crypto QR codes). Click through to the **original creator** instead.
+
+### Tip B — Common Scam Red Flags (Instant Walk-Away List)
+- **Fake Giveaway Replies:** *"Congrats! Text me on Telegram/WhatsApp to claim your prize!"* → **100% scam.**
+- **Double-Your-Crypto / QR Code Overlays:** Any livestream or re-uploaded interview promising to double Bitcoin/ETH/SOL → **100% scam.**
+- **Fake "Support" Asking for `LP1-...` Key or Remote Desktop Access:** LocalPeer has no central account support and will never ask for your key or remote access.
+- **Suspicious Links in Comments:** Only click sponsor/tip buttons from the creator's signed **Sponsor Card** or **Support / Tip Drawer**, never random shortened links pasted by strangers in comments.
+
+---
+
+## 3. Keeping Kids & Families Safe (Stopping Groomers & Unwanted Content)
+
+LocalPeer is **architecturally safer for families** than algorithm-driven social networks:
+- **No Unsolicited Private DMs:** Predators cannot secretly isolate children in private DMs — there is no global stranger inbox.
+- **Zero User Profiling or Tracking:** LocalPeer collects **zero ages, zero real names, zero locations, zero friend lists, and zero watch histories** on any server. Predators cannot search for or browse minor accounts.
+- **Zero Free Algorithmic Rabbit Holes:** LocalPeer does not run engagement-bait recommendation engines that push kids toward extreme or unsafe channels.
+
+### Practical Checklist: How to Protect Yourself & Your Children Every Day
+
+#### For Parents Protecting Children & Teens
+1. **Curate Subscriptions Together:** Only subscribe to known, **`✓ Verified @domain`** educational and family-friendly channels. Review the **Subscriptions** list periodically.
+2. **Teach the "Never Move Off-Platform" Rule (Key Groomer Red Flag):** Predators almost always try to move a child out of public comments/live chat into private apps (*"Add me on Discord / Snapchat / WhatsApp / Telegram — I'll send you free skins or a gift!"*). Make it a strict house rule: **never add strangers from video comments on private chat apps.**
+3. **Zero Personal Info in Comments or Live Chat:** Teach children never to share their real full name, age, school name, neighborhood/city, phone number, daily schedule, or photos in any public comment or livestream chat.
+4. **Watch for Grooming Warning Signs:** Secrecy (*"Don't tell your parents"*), excessive flattery, offers of free money/gift cards/in-game items, or adults asking for private photos/video calls are immediate red flags. Talk openly with your child so they never feel afraid to show you something weird.
+5. **Keep Shared Devices in Common Areas & Keep Safe Shields On:** Leave LocalPeer's 100% on-device **Advisory Spam & NSFW Shield** enabled, and keep **Auto-Pinning** limited to your approved Subscriptions list.
+6. **Coming in `v0.5.0` — PIN-Protected Family / Kids Mode:** Allowlist-only viewing (only parent-approved channels visible), global search locked behind a parent PIN, comments/live chat hidden, and outbound external links disabled — 100% locally on the device.
+
+#### For Loved Ones, Older Family Members, Friends & Colleagues
+1. **Protecting Parents, Grandparents & Less-Technical Loved Ones:**
+   - **Watch Out for AI Deepfake & "Urgent Support / Giveaway" Scams:** Scammers re-upload clips of famous people or news anchors promising "investment returns" or "tech support." Show loved ones how to check for the green **`✓ Verified @domain`** badge and warn them to **close any video asking for gift cards, crypto transfers, bank logins, or remote desktop apps (AnyDesk/TeamViewer)**.
+   - **Pre-Subscribe Trusted Channels for Them:** Set up their LocalPeer Subscriptions list with verified family, news, hobby, and educational channels so their Home feed stays clean and familiar.
+   - **Share Private Family Videos Safely:** Use **`XChaCha20-Poly1305` Passes** (`LP_PASS1`) to share birthdays, graduations, and home videos strictly with invited family members — zero public cloud exposure!
+2. **Protecting Friends:**
+   - **Verify Before Forwarding Links:** Before sending a `#watch/...` link or sponsor deal to friends, check the creator's **`@handle#TAG`** and make sure no **`⚠ Unverified Lookalike`** or **`⚠ Earlier Original Detected`** warning appears.
+   - **Never Share Sensitive Keys in Group Chats:** Remind friends that `LP1-...` is a private key (never share it!), while a 64-character `ChannelId` is safe to share publicly so friends can subscribe.
+3. **Protecting Colleagues & Workplace Teams:**
+   - **Verify `@company.com` Before Accessing Internal Training:** Confirm your organization's green **`✓ Verified @company.com`** badge before opening confidential videos or downloading internal Asset Drops.
+   - **Never Run Unverified Executables:** Treat `.exe`, `.msi`, `.dmg`, or script downloads from strangers just like unknown email attachments — only download Asset Drops from cryptographically verified colleagues/publishers.
+   - **Keep Sensitive Meetings Off Cloud AI:** Use LocalPeer's **100% offline local Whisper + `tantivy`** search and encrypted `XChaCha20` team passes so proprietary company talks never leave your office network.
+
+#### For Adults Protecting Themselves (Privacy, Finances & Devices)
+1. **Guard Your Identity & Wallet:** Never paste your `LP1-...` recovery key, crypto seed phrase, or bank login anywhere. Only send tips or buy memberships through a **`✓ Verified @domain`** creator's signed **Support / Tip Drawer**.
+2. **Verify Before Clicking External Links:** Hover over URLs to inspect the real domain before clicking. Never download executable `.exe` / `.dmg` / `.sh` files from unverified strangers — stick to trusted, verified creators and inspect SHA-256 / BLAKE3 hashes.
+3. **Separate Personal & Creator Vaults:** Keep your personal watching vault separate from any public business/creator channel (via `--data-dir`), and never reveal sensitive local paths or keys while screen-sharing or livestreaming.
+4. **Control Your Disk & Network:** Remember that direct P2P QUIC connects peers directly (it is **not** a Tor anonymity network). Subscribe only to channels you actually want to co-seed, and use **Storage Vault Manager** to cap or clear cached blobs anytime.
+
+---
+
+## 4. Avoiding Unwanted, Mature (`18+`) or Harmful Content
+
+- **You Control Your Discovery:** Subscribe only to channels and `#topic` rooms you genuinely want (`#hardware`, `#coding`, `#cooking`, `#documentaries`). You can leave any `#topic` or unsubscribe from any channel in 1 click.
+- **Clear Cached Blobs Anytime:** Open **Studio → 6. Customization → Storage Vault Manager** to adjust your Auto-Pin budget (`0 GiB – 500 GiB`), disable Auto-Pinning, or click **Clear Cached Fan Blobs** (always keeps your own uploaded videos untouched).
+- **Mute / Ignore Bad Channels Locally:** Client-side filtering lets you hide unwanted channels cleanly on your device without needing a central censor.
+- **Coming in `v0.5.0` — Composable Opt-In Safety Labelers & Safe Mode Default:** Choose which independent community safety lists (NSFW blur/hide, phishing/scam channel lists, and client-side illegal hash refusal lists) your app applies automatically.
+
+---
+
+## 5. Creator Safety Checklist (Protecting Your Community & Reputation)
+
+1. **Back Up Your `LP1-...` Key Offline Immediately:** Use **Studio → 1. Dashboard → Download Backup (.txt)** or **Print Paper Card** (never expose the key on a livestream!).
+2. **Claim Your Free `✓ Verified @domain` Badge:** Takes 2 minutes using your website or free GitHub Pages (`username.github.io`) — immediately protects your fans from impersonators.
+3. **Use Thread-Scoped Living-Room Moderation:** In **Studio → 4. Community** (or directly under any video / inside Live Chat), click **Hide** on scam bots, harassers, or phishing links, and **Pin / Heart** helpful community replies.
+4. **Never Pay or Trust Unverified "Agency" Middlemen Asking for Keys:** Genuine sponsors and ad agencies ONLY need your public media kit, a normal destination URL (with UTM tag), and a promo code — never your LocalPeer vault or signing key.
+5. **Keep Managed Seedboxes Keyless:** If you run a 24/7 seedbox (`localpeerd --mirror <YOUR_CHANNEL_ID>`) on a VPS or home NAS, **never** copy your private `identity.key` or `LP1-...` recovery key onto it.
+
+---
+
+## 6. Reporting Illegal Content & Emergency Resources
+
+Because LocalPeer is **direct P2P software (NOT Tor anonymity)** and has **zero central hosting servers**:
+- **LocalPeer developers do not host, store, or control third-party videos** and cannot delete files from someone else's personal computer.
+- **If you ever encounter CSAM (Child Sexual Abuse Material), child exploitation/grooming, violent extremism/terrorism, or credible physical threats:**
+  1. **Immediately unsubscribe** and click **Clear Cached Fan Blobs** in Storage Vault Manager so your device retains zero bytes.
+  2. **Report directly to law enforcement and specialized authorities:**
+     - **United States / Global (CSAM & Child Exploitation):** [NCMEC CyberTipline](https://report.cybertip.org/)
+     - **United Kingdom:** [Internet Watch Foundation (IWF)](https://report.iwf.org.uk/)
+     - **European Union / International:** [INHOPE Member Hotlines](https://inhope.org/) or your local police / national cybercrime unit.
+  3. **Public Relay / Directory Abuse:** Any operator running a public `iroh-relay`, starter directory, or Managed Seedbox enforces a strict zero-tolerance Acceptable Use Policy against illegal content on their own servers.

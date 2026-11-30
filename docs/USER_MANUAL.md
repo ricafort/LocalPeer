@@ -19,7 +19,8 @@
 9. [100% On-Device AI & MCP Agent Automation](#9-100-on-device-ai--mcp-agent-automation)
 10. [24/7 Seedboxes, Custom `iroh-relay` & Scaling](#10-247-seedboxes-custom-iroh-relay--scaling)
 11. [How P2P Availability Works & Real-World Scenarios](#11-how-p2p-availability-works--real-world-scenarios)
-12. [Troubleshooting & FAQ](#12-troubleshooting--faq)
+12. [Trust, Safety, Anti-Scam & Protecting Your Family, Friends & Colleagues](#12-trust-safety-anti-scam--protecting-your-family-friends--colleagues)
+13. [Troubleshooting & Quick FAQ](#13-troubleshooting--quick-faq)
 
 ---
 
@@ -40,6 +41,7 @@
 | **Ep 6** | Anti-Impersonation — Free `✓ Verified @domain`, Lookalike Shield & `pHash` | 46s | [Watch Ep 6 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/6d2639b9455e03d24132e120bddd00d0ca40ace7064d7685293add771040c7ff) |
 | **Ep 7** | 100% Offline AI Studio — Whisper Captions, Transcript Search & 9 MCP Tools | 45s | [Watch Ep 7 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/0ba2a2b7866b76a6f6547a04037e3d0b6b739f67eaa348f37128fd78dc986d60) |
 | **Ep 8** | 24/7 Seedboxes & Scale — Mac Mini / Mini PC / Umbrel / Custom `iroh-relay` | 57s | [Watch Ep 8 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/3de6fc1e3c5aa7351f415b2ab835c5a1637cece0f3c81f6fe0782816bc50236d) |
+| **Ep 9** | Staying Safe on LocalPeer — Spotting Scammers, Family, Loved Ones & Workplace Safety | 1m 51s | [Watch Ep 9 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/bcab041262a18e1abb225b6e4d1859cf8405df1de12b550792467e597df88c95) |
 
 ---
 
@@ -257,7 +259,21 @@ Because LocalPeer has **zero central video servers**, at least **one** copy of y
 
 ---
 
-## 12. Troubleshooting & FAQ
+## 12. Trust, Safety, Anti-Scam & Protecting Your Family, Friends & Colleagues
+
+> For complete checklists and emergency reporting links, read the dedicated **[Viewer, Creator & Family Safety Guide](./SAFETY_GUIDE.md)** and **[Frequently Asked Questions (Q&A)](./FAQ.md)**.
+
+Because LocalPeer is **100% zero-server open-source software** with no central ban button, safety is enforced through **architecture, cryptography, and viewer-controlled shields**:
+
+- **Zero Unsolicited Private DMs & Zero User Profiling (Stops Groomers):** LocalPeer has no global stranger DM inbox and collects zero ages, locations, or friend lists on any server — preventing predators from browsing minors or isolating kids in private messages.
+- **3-Layer Anti-Scam & Anti-Impersonation Shield (Already Built):** Always verify **`@handle#TAG`** and the green **`✓ Verified @domain`** badge before tipping or clicking offers; heed **`⚠ Unverified Lookalike`** and **`⚠ Earlier Original Detected (pHash)`** warnings; BLAKE3 Micro-PoW blocks comment scam bots.
+- **Safe Auto-Pinning:** Your computer **never** co-seeds random strangers — only channels you explicitly Subscribe to (manageable or clearable in 1 click inside **Storage Vault Manager**).
+- **Protecting Children, Older Loved Ones, Friends & Colleagues:** Teach kids the *"never move off-platform to Discord/WhatsApp/Telegram"* rule, help older relatives recognize AI deepfake/gift-card/crypto scams, share private family memories via encrypted `XChaCha20` passes (`LP_PASS1`), and verify **`✓ Verified @company.com`** before downloading workplace Asset Drops.
+- **Coming in `v0.5.0`:** PIN-protected **Family / Kids Mode** (allowlist-only viewing, zero search/comments/external links), **Opt-In Composable Safety Labelers** (NSFW Safe Mode default, scam lists, and client-side illegal hash refusal lists), and unmistakable **`✓ Channel Owner`** comment badges.
+
+---
+
+## 13. Troubleshooting & Quick FAQ
 
 - **Port `4780` is already in use:** LocalPeer automatically chooses the next free port (`4780..=4795`), or pass `--port 4785` explicitly (great for running two channels side by side!).
 - **Browser shows "No videos found yet":** Click **+ Create** to publish your first video, subscribe to **`@localpeerdemos`**, or paste any online peer's 64-hex `ChannelId` / Peer Ticket in the search bar.
