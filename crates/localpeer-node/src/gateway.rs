@@ -129,7 +129,7 @@ impl HttpRangeGateway {
             http_client,
         };
         let app = Router::new()
-            .route("/blob/{hash}", get(serve_blob_range))
+            .route("/blob/{hash}", get(serve_blob_range).options(serve_blob_options))
             .route("/obs-alerts", get(serve_obs_alerts))
             .route("/obs-overlay", get(serve_obs_overlay))
             .with_state(state.clone());
@@ -571,6 +571,11 @@ async fn serve_blob_range(
     }
 
     let content_len = end - start + 1;
+
+    // Sniff the first 16 bytes of the blob so browsers receive an accurate media MIME type
+    // (`video/mp4`, `video/webm`, `text/vtt`, etc.) instead of generic `application/octet-stream`.
+    let content_type = sniff_blob_content_type(&state.blobs, iroh_hash).await;
+
     let mut reader = state.blobs.blobs().reader(iroh_hash);
     if start > 0
         && let Err(e) = reader.seek(SeekFrom::Start(start)).await
@@ -591,10 +596,7 @@ async fn serve_blob_range(
         .status(status)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, content_len.to_string())
-        .header(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/octet-stream"),
-        );
+        .header(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
 
     if status == StatusCode::PARTIAL_CONTENT {
         builder = builder.header(
@@ -603,9 +605,101 @@ async fn serve_blob_range(
         );
     }
 
+    // Why loopback-only CORS headers are mandatory here:
+    // The Studio/Viewer shell runs on `http://127.0.0.1:4780..4795` while `HttpRangeGateway`
+    // listens on a separate ephemeral loopback port. Because `<video crossorigin="anonymous">`
+    // is required for WebVTT `<track>` subtitles, browsers block cross-port playback unless
+    // loopback `Origin` is explicitly allowed. External web origins remain strictly denied.
+    if let Some(allowed_origin) = allowed_loopback_origin(&headers) {
+        builder = apply_loopback_cors_headers(builder, &allowed_origin);
+    }
+
     builder
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Handles CORS `OPTIONS /blob/{hash}` preflight requests from loopback `<video crossorigin="anonymous">`.
+async fn serve_blob_options(headers: HeaderMap) -> Response {
+    let mut builder = Response::builder().status(StatusCode::NO_CONTENT);
+    if let Some(allowed_origin) = allowed_loopback_origin(&headers) {
+        builder = apply_loopback_cors_headers(builder, &allowed_origin);
+    }
+    builder
+        .body(Body::empty())
+        .unwrap_or_else(|_| StatusCode::NO_CONTENT.into_response())
+}
+
+/// Returns the request's `Origin` header value ONLY when it is a local loopback origin
+/// (`http://127.0.0.1`, `http://127.0.0.1:<port>`, `http://localhost`, `http://localhost:<port>`).
+fn allowed_loopback_origin(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::ORIGIN)?.to_str().ok()?.trim();
+    let rest = raw
+        .strip_prefix("http://127.0.0.1")
+        .or_else(|| raw.strip_prefix("http://localhost"))?;
+    let valid_suffix = rest.is_empty()
+        || rest
+            .strip_prefix(':')
+            .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    if valid_suffix {
+        Some(raw.to_string())
+    } else {
+        None
+    }
+}
+
+fn apply_loopback_cors_headers(
+    builder: axum::http::response::Builder,
+    origin: &str,
+) -> axum::http::response::Builder {
+    builder
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
+        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+        .header(header::ACCESS_CONTROL_ALLOW_HEADERS, "Range")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Content-Range, Accept-Ranges, Content-Length, Content-Type",
+        )
+        .header(header::VARY, "Origin")
+}
+
+/// Peek at most 16 header bytes of `iroh_hash` to determine an accurate media MIME type.
+async fn sniff_blob_content_type(blobs: &Store, iroh_hash: iroh_blobs::Hash) -> &'static str {
+    let mut reader = blobs.blobs().reader(iroh_hash);
+    let mut head = [0u8; 16];
+    let mut n = 0usize;
+    while n < head.len() {
+        match reader.read(&mut head[n..]).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => n += read,
+        }
+    }
+    let b = &head[..n];
+    // ISO-BMFF / MP4 / M4A / CMAF (`....ftyp` or `....styp` / `....moof`)
+    if b.len() >= 8 && (&b[4..8] == b"ftyp" || &b[4..8] == b"styp" || &b[4..8] == b"moof") {
+        return "video/mp4";
+    }
+    // WebM / Matroska EBML header
+    if b.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return "video/webm";
+    }
+    // Ogg container
+    if b.starts_with(b"OggS") {
+        return "video/ogg";
+    }
+    // FLAC audio
+    if b.starts_with(b"fLaC") {
+        return "audio/flac";
+    }
+    // MP3 (ID3 tag or frame sync)
+    if b.starts_with(b"ID3") || (b.len() >= 2 && b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) {
+        return "audio/mpeg";
+    }
+    // WebVTT subtitles
+    if b.starts_with(b"WEBVTT") {
+        return "text/vtt; charset=utf-8";
+    }
+    "application/octet-stream"
 }
 
 /// Parses a single RFC 9110 `Range: bytes=...` specification into inclusive `(start, end)`.

@@ -350,3 +350,72 @@ async fn sharded_topic_gossip_delivers_tagged_creation_and_dht_shards_rotate() {
     node_b.shutdown().await.expect("shutdown b");
     node_a.shutdown().await.expect("shutdown a");
 }
+
+#[tokio::test]
+async fn gateway_enforces_loopback_only_cors_and_sniffs_mp4_content_type() {
+    let dir = TempDir::new().expect("tempdir");
+    let node = LocalPeerNode::start(SigningIdentity::from_seed([0x91; 32]), offline_config(&dir))
+        .await
+        .expect("start node");
+
+    // Minimal ISO-BMFF MP4 header (`00 00 00 18 ftyp isom ...`) so MIME sniffer detects `video/mp4`.
+    let mut fake_mp4 = vec![0u8; 256];
+    fake_mp4[0..12].copy_from_slice(b"\x00\x00\x00\x18ftypisom");
+    let mp4_path = dir.path().join("clip.mp4");
+    std::fs::write(&mp4_path, &fake_mp4).expect("write mp4");
+
+    let env = node
+        .publish_media_with_thumbnail(
+            &mp4_path,
+            None,
+            "CORS MP4 Playback Check".to_string(),
+            String::new(),
+            MediaKind::Video,
+            Some("cors-mp4-check".to_string()),
+            vec![],
+            Some(3000),
+        )
+        .await
+        .expect("publish mp4");
+    let blob = env.payload.renditions[0].blob;
+    let url = node.http_blob_url(&blob);
+
+    let client = reqwest::Client::new();
+
+    // 1. Loopback UI origin (`http://127.0.0.1:4785`) MUST receive CORS headers + `video/mp4`.
+    let resp = client
+        .get(&url)
+        .header("Origin", "http://127.0.0.1:4785")
+        .header("Range", "bytes=0-63")
+        .send()
+        .await
+        .expect("loopback range request");
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://127.0.0.1:4785")
+    );
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("video/mp4")
+    );
+
+    // 2. Hostile external web origin MUST NOT receive `Access-Control-Allow-Origin`.
+    let evil = client
+        .get(&url)
+        .header("Origin", "https://evil.example")
+        .header("Range", "bytes=0-63")
+        .send()
+        .await
+        .expect("evil origin request");
+    assert!(
+        evil.headers().get("access-control-allow-origin").is_none(),
+        "external origins must never receive loopback CORS access"
+    );
+
+    node.shutdown().await.expect("shutdown node");
+}
