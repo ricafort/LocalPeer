@@ -1,9 +1,8 @@
 # LocalPeer — `iroh 1.5` Traffic Scalability Architecture & Master To-Do Roadmap
 
-> **Purpose:** Engineering truth table for scaling LocalPeer from **100 early adopters → 100,000+ active nodes** on `iroh 1.5` without ever introducing a central video server or YouTube-style CDN bills — paired with a prioritized release & engineering Master To-Do List.
+> **Purpose:** Engineering truth table for scaling LocalPeer from **100 early adopters → 100,000+ active nodes** on `iroh 1.5` without ever introducing a central video server or YouTube-style CDN bills — paired with a prioritized engineering roadmap.
 >
-> For creator/B2B marketing and `n0` (`iroh`) community outreach templates, see [`creator_gtm_playbook.md`](./creator_gtm_playbook.md).
-> For 24/7 Mac Mini / Mini AI PC / Umbrel / CasaOS hardware distribution, see [`hardware_partnership_analysis.md`](./hardware_partnership_analysis.md).
+> For end-user setup & 24/7 hardware guides, see [`docs/USER_MANUAL.md`](../docs/USER_MANUAL.md) and [`docs/HARDWARE_GUIDE.md`](../docs/HARDWARE_GUIDE.md).
 
 ---
 
@@ -60,35 +59,48 @@
   2. Keep `global_directory_topic_id()` rate-limited strictly to low-frequency sampled announcements (e.g., max 1 digest/peer/15 min with micro-PoW for unknown keys).
   3. Shard BEP-44 Mainline DHT directory keys by `#topic` + rotating daily bucket (`localpeer/dir/<topic>/<day-mod-7>`) so discovery scales cleanly past 100k+ creators without 1,000-byte slot collisions.
 
+### Upgrade E — Zero-Server Encrypted Multi-Device Sync (Easy + Ultra-Secure Design)
+- **Target Files:** `crates/localpeer-proto/src/schema.rs`, `crates/localpeer-node/src/sync.rs`, `apps/localpeer-app/src/lib.rs`
+- **Problem Solved:** Viewers should keep their **Subscriptions, Held `LP_PASS1` Membership Passes, Watch Later, Playlists, Mute Lists, and Watch History** seamlessly across Desktop, Laptop, and Mobile — with **zero central account database** and **zero risk of losing a creator's root `LP1-...` channel key if a phone is stolen**.
+- **3-Tier Easy + Ultra-Secure Architecture (`v0.5.0` – `v0.6.0`):**
+  1. **1-Click Ephemeral P2P Device Pairing (Signal / Syncthing UX):**
+     - On your primary desktop, click **Pair New Device** → displays a **60-second single-use QR code / 6-word pairing code** (direct `iroh 1.5` QUIC + ephemeral X25519 key exchange).
+     - On your phone or laptop, scan the QR and confirm a matching **4-digit visual safety number** on both screens (prevents man-in-the-middle or shoulder-surfing attacks).
+     - Devices exchange a compact (~10–50 KB) **end-to-end encrypted (`XChaCha20-Poly1305`) `ViewerSyncBundle`** containing subscriptions, held `LP_PASS1` passes, playlists, watch history, and topic shards.
+  2. **Revocable Viewer Sub-Keys (Never Expose Your Root Creator Key!):**
+     - Pairing a secondary device issues a **scoped, revocable Viewer Device Key** rather than copying your root `LP1-...` channel publishing key (unless you explicitly opt into "Full Creator Device").
+     - If a phone or travel laptop is lost or stolen, click **Revoke Device** on your primary PC — your creator channel stays 100% untouched.
+  3. **Async Offline Sync + 1-Click `.lpsync` Fallback:**
+     - **Offline-friendly sync:** Devices automatically mirror their `XChaCha20-Poly1305`-encrypted CRDT/LWW `ViewerSyncBundle` to your own 24/7 `localpeerd` home seedbox (or any passive R2/cloud folder — even the storage provider only ever sees opaque ciphertext!).
+     - **Zero-network fallback:** 1-click **Export / Import Encrypted `.lpsync` File** (sealed to your `LP1-...` key or passphrase) works over USB, AirDrop, Syncthing, or Nextcloud with zero setup.
+
 ---
 
 ## 3. Relationship & Etiquette With `iroh 1.5` Creators (`n0` / number0)
 
 - **Legal / Licensing:** No permission or contract needed (`iroh`, `iroh-blobs`, `iroh-gossip`, `irpc` are dual-licensed **`MIT OR Apache-2.0`**, matching LocalPeer).
-- **Operational Etiquette:** Never silently overload n0's free default relays or `dns.iroh.link`. Introduce yourself proactively in the `iroh` Discord (`#showcase` / `#iroh-live`) once `v0.4.2` is live so you get:
+- **Operational Etiquette:** Never silently overload n0's free default relays or `dns.iroh.link`. Introduce yourself proactively in the `iroh` Discord (`#showcase` / `#iroh-live`) so you get:
   1. Direct advice on self-hosted `iroh-relay` sizing & `iroh-live` (MoQ) integration.
   2. Official ecosystem visibility (n0 actively highlights real-world `iroh 1.5` apps to thousands of Rust/P2P developers).
   3. Early warning before hitting any public relay rate limits.
-- *(See [`creator_gtm_playbook.md` §7](./creator_gtm_playbook.md) for the ready-to-paste `iroh` Discord `#showcase` outreach message.)*
 
 ---
 
-## 4. Master Prioritized To-Do List (Engineering, Releases, Hardware & GTM)
+## 4. Master Engineering Roadmap
 
-### Phase 1 — Immediate Release (`v0.4.2` — Shipped on GitHub Releases)
-- [x] **Cut & Publish `v0.4.2` Windows Release** via `.\scripts\build-release.ps1` + `gh release create v0.4.2` (`https://github.com/ricafort/LocalPeer/releases/tag/v0.4.2`, SHA-256 `c8b97b4b56c669ae3bc76a6da6ff360328bf9d00a743cd3934e79cfdb1b49042`).
-- [x] **Permanent `/releases/latest/download/...` links verified** in `docs/index.html` and `README.md`.
-- [x] **15-Slide Investor & Partner Deck + 90s 1080p Pitch Trailer + Scripts** saved in `artifacts/`.
-- [ ] **Record 60–90s Live Founder Screen Demo** (Obsidian Cinema UI, 1-click Recovery Key backup, 4K local GPU publish, LAN P2P scrub, Live Chat + SuperChat test alert).
-- [ ] **Post `v0.4.2` Showcase to `iroh` (`n0`) Discord `#showcase`** + `r/selfhosted`, `r/LocalLLaMA`, `r/rust`, and Hacker News (`Show HN`).
+### Phase 1 — Public Launch Releases (`v0.4.2` & `v0.4.3` — Shipped on GitHub Releases)
+- [x] **Cut & Publish `v0.4.3` Windows Release** (`https://github.com/ricafort/LocalPeer/releases/tag/v0.4.3`, loopback-only CORS + media MIME sniffing fix, **37/37 offline tests passing**).
+- [x] **Public Repo + Live GitHub Pages (`https://ricafort.github.io/LocalPeer/`) + Verified `@localpeerdemos#tzcz` Tutorials (`docs/USER_MANUAL.md`).**
+- [ ] **Post `v0.4.3` Showcase to `iroh` (`n0`) Discord `#showcase`** + `r/selfhosted`, `r/LocalLLaMA`, `r/rust`, and Hacker News (`Show HN`).
 - [ ] **Verify GitHub Sponsors Profile** is live & linked cleanly to `.github/FUNDING.yml` (`ricafort`).
 
-### Phase 2 — Scale Foundations & Multi-Platform (`v0.5.0`)
+### Phase 2 — Scale Foundations, Multi-Device Sync & Multi-Platform (`v0.5.0`)
 - [x] **Disk-Backed Live VOD Finalization (`live.rs`):** Eliminated in-memory `Vec<u8>` segment buffering (`BTreeMap<u64, iroh_blobs::Hash>` + streaming on-disk concatenation so multi-hour 4K livestreams use near-zero RAM).
 - [x] **Multi-Peer Swarm Fetching + Blossom/R2 Mirror Fallback (`gateway.rs` & `node.rs`):** Fetches missing 2 MiB Bao windows from co-seeding fans/seedboxes first (offloading creator's upload pipe and failing over seamlessly if the creator goes offline), falling back to BLAKE3-verified passive HTTP `blossom_mirrors` (proven by 3-node swarm & tamper-rejection offline tests).
 - [x] **Custom `iroh-relay` Settings UI + `deploy/iroh-relay/docker-compose.yml`:** Persisted `network_settings.json`, `--relay-url` CLI flag, Studio Network Scale UI (`GET/POST /api/network/settings`), live Blossom/R2 mirrors, and 1-click stateless TLS `iroh-relay` Docker Compose.
 - [x] **Sharded `#topic` Gossip & Sharded BEP-44 DHT Discovery (`discovery.rs` / `dht_directory.rs` / `node.rs`):** Per-hashtag `tag_topic_id("#topic")` gossip rooms (`join_topic_mesh`, `POST /api/network/topics/join`, auto-fan-out on tagged publish) + rotating 7-day BEP-44 topic shards (`topic:<tag>:d<0..6>`), verified offline.
-- [ ] **macOS (Apple Silicon M1–M4) & Linux (`x86_64` + `arm64`) Release Builds:** Unlock Mac Mini 24/7 seedboxes and Raspberry Pi / Linux Mini PC adopters (unblocking hardware partnerships).
+- [ ] **Zero-Server Encrypted Multi-Device Sync (Subscriptions, Passes, Playlists & Watch History):** 1-click `.lpsync` export/import + 60-second ephemeral QR/code P2P device pairing with 4-digit visual verification, revocable Viewer Sub-Keys (keeps root `LP1-...` key off phones), and optional encrypted seedbox sync.
+- [ ] **macOS (Apple Silicon M1–M4) & Linux (`x86_64` + `arm64`) Release Builds:** Unlock Mac Mini 24/7 seedboxes and Raspberry Pi / Linux Mini PC adopters (now free via public GitHub Actions runners!).
 - [ ] **Publish Multi-Arch Docker Image (`ghcr.io/ricafort/localpeerd:latest`):** Required before submitting official PRs to Umbrel App Store & CasaOS/ZimaOS BigBear store.
 
 ### Phase 3 — Ecosystem Distribution & Viral Live Scale (`v0.6.0` – `v1.0`)

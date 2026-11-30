@@ -236,5 +236,8 @@ Because LocalPeer has **zero central video servers**, at least **one** copy of y
   ```powershell
   .\LocalPeer.exe --data-dir C:\LocalPeerDemos --handle localpeerdemos --port 4785
   ```
+- **Are my identity and memberships tied to one device? Do subscriptions sync across devices?**
+  - **Identity & Encrypted Passes:** Never locked to hardware! Restoring your `LP1-...` Recovery Key on a second PC gives you the exact same `ChannelId`, so your `LP_PASS1...` encrypted memberships unlock on every device.
+  - **Subscriptions & Watch History:** In `v0.4.3`, subscriptions live locally in each device's `replica.sqlite` (or connect from your phone/laptop to your home PC via LAN/Tailscale to share the exact same subscriptions immediately). **Zero-server encrypted multi-device sync** (1-click QR pairing + revocable Viewer Sub-Keys + `.lpsync` encrypted backup) is slated for `v0.5.0` — see [`artifacts/scale_and_roadmap.md`](../artifacts/scale_and_roadmap.md).
 - **Does LocalPeer work behind strict corporate firewalls?** Yes — ~85–90% of connections punch directly over UDP/QUIC, and strict NATs automatically fail over to `iroh-relay` (or your company's own self-hosted `iroh-relay` inside your VPC/LAN).
 - **Need help or found a bug?** Open an issue at https://github.com/ricafort/LocalPeer/issues.
