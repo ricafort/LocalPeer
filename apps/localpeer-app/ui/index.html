@@ -295,6 +295,33 @@
       border-radius: 12px; border: 1px solid var(--border); display: block;
     }
     .watch-layout.theater video#player { max-height: 76vh; }
+    /* Clean cinema-grade WebVTT subtitle styling with 5 user-selectable size presets.
+       Why class-based ::cue rules instead of CSS custom properties: Chromium/WebView2 and
+       Safari/WKWebView evaluate ::cue in a restricted pseudo-element context where explicit
+       class selectors + fullscreen overrides repaint reliably across all desktop platforms. */
+    video#player::cue {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13.5px;
+      line-height: 1.35;
+      color: #f8fafc;
+      background-color: rgba(9, 13, 22, 0.78);
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+    }
+    video#player.cc-xs::cue { font-size: 11.5px; }
+    video#player.cc-sm::cue { font-size: 13.5px; }
+    video#player.cc-md::cue { font-size: 16.5px; }
+    video#player.cc-lg::cue { font-size: 20px; }
+    video#player.cc-xl::cue { font-size: 25px; }
+    .watch-layout.theater video#player.cc-xs::cue { font-size: 13px; }
+    .watch-layout.theater video#player.cc-sm::cue { font-size: 15.5px; }
+    .watch-layout.theater video#player.cc-md::cue { font-size: 19px; }
+    .watch-layout.theater video#player.cc-lg::cue { font-size: 23px; }
+    .watch-layout.theater video#player.cc-xl::cue { font-size: 29px; }
+    video#player:fullscreen.cc-xs::cue, video#player:-webkit-full-screen.cc-xs::cue { font-size: 17px; }
+    video#player:fullscreen.cc-sm::cue, video#player:-webkit-full-screen.cc-sm::cue { font-size: 21px; }
+    video#player:fullscreen.cc-md::cue, video#player:-webkit-full-screen.cc-md::cue { font-size: 26px; }
+    video#player:fullscreen.cc-lg::cue, video#player:-webkit-full-screen.cc-lg::cue { font-size: 32px; }
+    video#player:fullscreen.cc-xl::cue, video#player:-webkit-full-screen.cc-xl::cue { font-size: 40px; }
     .player-controls-bar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
       margin-top: 8px; padding: 7px 12px; border-radius: 10px;
@@ -842,11 +869,19 @@
                 <a id="bundle-download-btn" class="btn" href="#" download>Download Verified File</a>
               </div>
             </div>
-            <video id="player" controls playsinline crossorigin="anonymous"></video>
+            <video id="player" class="cc-sm" controls playsinline crossorigin="anonymous"></video>
             <div class="player-controls-bar" id="player-controls-bar">
-              <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · T (Theater) · M · F</div>
+              <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · C (CC) · T (Theater) · M · F</div>
               <div class="row" style="margin-top:0;gap:6px">
                 <select id="sel-quality" style="display:none;width:auto;padding:4px 8px;font-size:12px" title="Switch video quality"></select>
+                <select id="sel-cc-size" style="width:auto;padding:4px 8px;font-size:12px" title="Caption size (press C to toggle captions on/off)">
+                  <option value="off">CC: Off</option>
+                  <option value="xs">CC: Tiny</option>
+                  <option value="sm" selected>CC: Small</option>
+                  <option value="md">CC: Medium</option>
+                  <option value="lg">CC: Large</option>
+                  <option value="xl">CC: XL</option>
+                </select>
                 <select id="sel-speed" style="width:auto;padding:4px 8px;font-size:12px">
                   <option value="0.5">0.5×</option>
                   <option value="0.75">0.75×</option>
@@ -2205,8 +2240,127 @@
       });
     }
 
-    // Cinema Player hotkeys (J/K/L, T Theater, F, M, 0-9, ,/.).
+    // Cinema Player hotkeys (J/K/L, C Captions, T Theater, F, M, 0-9, ,/.).
     const video = document.getElementById("player");
+    const CC_SIZE_CLASSES = ["cc-xs", "cc-sm", "cc-md", "cc-lg", "cc-xl"];
+    let currentCaptionSize = (() => {
+      try {
+        const saved = localStorage.getItem("localpeer_cc_size");
+        return ["off", "xs", "sm", "md", "lg", "xl"].includes(saved) ? saved : "sm";
+      } catch (_) { return "sm"; }
+    })();
+    let lastActiveCaptionSize = (() => {
+      try {
+        const saved = localStorage.getItem("localpeer_cc_last_on");
+        return ["xs", "sm", "md", "lg", "xl"].includes(saved) ? saved : "sm";
+      } catch (_) { return "sm"; }
+    })();
+
+    // Why toggle track.mode hidden -> showing on resize: Chromium/WebView2 caches the
+    // currently painted ::cue box until the cue changes or track.mode cycles, so a quick
+    // repaint pulse makes the new caption size take effect immediately while paused or playing.
+    function syncPlayerCaptionTracks() {
+      const tracks = video.textTracks;
+      if (!tracks) return;
+      for (let i = 0; i < tracks.length; i++) {
+        const tr = tracks[i];
+        if (currentCaptionSize === "off") {
+          tr.mode = "disabled";
+        } else {
+          tr.mode = "hidden";
+          requestAnimationFrame(() => {
+            if (currentCaptionSize !== "off") tr.mode = "showing";
+          });
+        }
+      }
+    }
+
+    function applyCaptionSize(size, persist = true) {
+      if (!["off", "xs", "sm", "md", "lg", "xl"].includes(size)) size = "sm";
+      currentCaptionSize = size;
+      if (size !== "off") lastActiveCaptionSize = size;
+      const sel = document.getElementById("sel-cc-size");
+      if (sel && sel.value !== size) sel.value = size;
+      video.classList.remove(...CC_SIZE_CLASSES);
+      if (size !== "off") video.classList.add(`cc-${size}`);
+      syncPlayerCaptionTracks();
+      if (persist) {
+        try {
+          localStorage.setItem("localpeer_cc_size", size);
+          if (size !== "off") localStorage.setItem("localpeer_cc_last_on", size);
+        } catch (_) {}
+      }
+    }
+
+    function toggleCaptions() {
+      applyCaptionSize(currentCaptionSize === "off" ? lastActiveCaptionSize : "off", true);
+    }
+
+    // Why reflow overly long paragraph cues: script-based or long-sentence WebVTT cues
+    // (e.g., 4+ sentences spanning 18s) cover too much of the video even at small font sizes.
+    // Normal short Whisper cues (<= 105 chars) are left untouched; long cues are split cleanly
+    // at sentence/clause/word boundaries proportional to character count.
+    function reflowLongVttCues(textTrack) {
+      if (!textTrack || !textTrack.cues || typeof VTTCue !== "function") return;
+      const original = Array.from(textTrack.cues);
+      const needsReflow = original.some((cue) => (cue.text || "").trim().length > 105 && (cue.endTime - cue.startTime) > 4.5);
+      if (!needsReflow) return;
+      const splitIntoChunks = (text, maxChars = 90) => {
+        const clean = text.replace(/\s+/g, " ").trim();
+        if (clean.length <= maxChars) return [clean];
+        const sentences = clean.split(/(?<=[.!?—])\s+/);
+        const chunks = [];
+        let cur = "";
+        for (const sent of sentences) {
+          if (cur && (cur.length + 1 + sent.length) > maxChars) {
+            chunks.push(cur);
+            cur = "";
+          }
+          if (sent.length <= maxChars) {
+            cur = cur ? `${cur} ${sent}` : sent;
+          } else {
+            if (cur) { chunks.push(cur); cur = ""; }
+            // Split an extra-long single sentence at natural word boundaries.
+            const words = sent.split(" ");
+            let part = "";
+            for (const w of words) {
+              if (part && (part.length + 1 + w.length) > maxChars) {
+                chunks.push(part);
+                part = w;
+              } else {
+                part = part ? `${part} ${w}` : w;
+              }
+            }
+            if (part) cur = part;
+          }
+        }
+        if (cur) chunks.push(cur);
+        return chunks;
+      };
+      for (const cue of original) {
+        const txt = (cue.text || "").trim();
+        const dur = cue.endTime - cue.startTime;
+        if (txt.length <= 105 || dur <= 4.5) continue;
+        const parts = splitIntoChunks(txt, 90);
+        if (parts.length <= 1) continue;
+        const totalChars = parts.reduce((sum, p) => sum + p.length, 0) || 1;
+        textTrack.removeCue(cue);
+        let cursor = cue.startTime;
+        parts.forEach((p, idx) => {
+          const share = (p.length / totalChars) * dur;
+          const nextTime = idx === parts.length - 1 ? cue.endTime : Math.min(cue.endTime, cursor + share);
+          const nextCue = new VTTCue(cursor, nextTime, p);
+          textTrack.addCue(nextCue);
+          cursor = nextTime;
+        });
+      }
+    }
+
+    document.getElementById("sel-cc-size").addEventListener("change", (e) => {
+      applyCaptionSize(e.target.value, true);
+    });
+    applyCaptionSize(currentCaptionSize, false);
+
     function toggleTheater() {
       document.getElementById("watch-layout").classList.toggle("theater");
     }
@@ -2238,6 +2392,7 @@
       else if (k === "l") video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
       else if (k === "k" || k === " ") { e.preventDefault(); video.paused ? video.play() : video.pause(); }
       else if (k === "m") video.muted = !video.muted;
+      else if (k === "c") toggleCaptions();
       else if (k === "t") toggleTheater();
       else if (k === "f") { document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen?.(); }
       else if (k === ",") video.currentTime = Math.max(0, video.currentTime - 1 / 30);
@@ -3588,14 +3743,28 @@
       } else if (res.ok) {
         const info = await res.json();
         video.src = info.stream_url;
+        const ccSel = document.getElementById("sel-cc-size");
         if (c.caption_url) {
           const track = document.createElement("track");
           track.kind = "subtitles";
           track.label = "English";
           track.srclang = "en";
           track.src = c.caption_url;
-          track.default = true;
+          track.default = currentCaptionSize !== "off";
+          track.addEventListener("load", () => {
+            reflowLongVttCues(track.track);
+            syncPlayerCaptionTracks();
+          });
           video.appendChild(track);
+          if (ccSel) {
+            ccSel.style.opacity = "1";
+            ccSel.title = "Caption size (press C to toggle captions on/off)";
+          }
+          // Apply saved preference immediately (handles tracks already cached by the browser).
+          syncPlayerCaptionTracks();
+        } else if (ccSel) {
+          ccSel.style.opacity = "0.55";
+          ccSel.title = "No captions on this video — your size choice will apply to captioned videos";
         }
         if (resumeSec > 3) {
           video.onloadedmetadata = () => { video.currentTime = resumeSec; video.onloadedmetadata = null; };
