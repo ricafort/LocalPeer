@@ -2545,25 +2545,43 @@
       } else if (ch.vanity_domain) {
         verBadge.style.display = "none";
         verBtn.style.display = "inline-block";
-        verBtn.textContent = `Verify @${ch.vanity_domain}`;
-        verBtn.onclick = async () => {
-          verBtn.textContent = "Verifying...";
-          const r = await fetch("/api/domain-verify/check", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ domain: ch.vanity_domain, channel_id: ch.channel_id }),
-          });
-          if (r.ok) {
-            const info = await r.json();
-            if (info.verified) {
-              verBadge.style.display = "inline-block";
-              verBadge.textContent = `✓ Verified @${info.domain}`;
-              verBtn.style.display = "none";
-            } else {
+        const expectedChannelId = ch.channel_id;
+        // Why auto-verify on channel open: in a zero-server P2P network, each viewer's own
+        // node independently verifies the creator's cryptographic domain/README proof instead
+        // of trusting an unverified claim or forcing viewers to click an "Unverified" button.
+        const runVerifyCheck = async () => {
+          verBtn.textContent = `Checking @${ch.vanity_domain}…`;
+          verBtn.title = "Cryptographically checking this channel's public verification proof…";
+          try {
+            const r = await fetch("/api/domain-verify/check", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ domain: ch.vanity_domain, channel_id: expectedChannelId }),
+            });
+            // Guard against the user navigating to another channel before the check completes.
+            if (currentChannelId !== expectedChannelId) return;
+            if (r.ok) {
+              const info = await r.json();
+              if (info.verified) {
+                verBadge.style.display = "inline-block";
+                verBadge.textContent = `✓ Verified @${info.domain}`;
+                verBtn.style.display = "none";
+                return;
+              }
               verBtn.textContent = `Unverified (@${ch.vanity_domain})`;
+              verBtn.title = info.message || "Could not verify domain proof — click to retry";
+            } else {
+              verBtn.textContent = `Retry verify @${ch.vanity_domain}`;
+              verBtn.title = "Verification request failed — click to retry";
             }
+          } catch (_) {
+            if (currentChannelId !== expectedChannelId) return;
+            verBtn.textContent = `Retry verify @${ch.vanity_domain}`;
+            verBtn.title = "Offline or network unreachable — click to retry";
           }
         };
+        verBtn.onclick = runVerifyCheck;
+        runVerifyCheck();
       } else {
         verBadge.style.display = "none";
         verBtn.style.display = "none";
@@ -3371,7 +3389,12 @@
       document.getElementById("prof-slug").value = (statusData.handle || "").replace(/^@/, "").split("#")[0];
       document.getElementById("prof-bio").value = statusData.bio || "";
       const domInput = document.getElementById("prof-vanity-domain");
-      if (domInput && statusData.vanity_domain) domInput.value = statusData.vanity_domain;
+      if (domInput && statusData.vanity_domain) {
+        domInput.value = statusData.vanity_domain;
+        const lowDom = statusData.vanity_domain.toLowerCase();
+        if (lowDom.includes("github.com/")) selectVerifyTab("github");
+        else if (lowDom.includes(".github.io")) selectVerifyTab("website");
+      }
       const domPill = document.getElementById("domain-verify-pill");
       if (domPill) {
         if (statusData.verified_domain) {
