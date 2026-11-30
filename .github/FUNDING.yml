@@ -2,6 +2,6 @@
 # Enables the native "Sponsor" button on https://github.com/ricafort/LocalPeer
 # (Update or add your Ko-fi / Open Collective / custom donation URLs anytime.)
 github: [ricafort]
-# ko_fi: your_kofi_handle
+ko_fi: localpeer
 # open_collective: localpeer
 # custom: ["https://ricafort.github.io/LocalPeer"]
