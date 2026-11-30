@@ -446,9 +446,48 @@
     .thumb-preview { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-3); display: block; }
     .sponsor-card {
       background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.35);
-      border-radius: 10px; padding: 12px 14px; margin-top: 12px;
-      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      border-radius: 10px; padding: 12px 14px; margin-top: 10px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
     }
+    .sponsor-stack { display: none; flex-direction: column; gap: 8px; margin-top: 12px; }
+    .earn-hero {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(34, 211, 238, 0.08));
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 12px; padding: 16px 18px; margin-bottom: 16px;
+    }
+    .earn-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 14px; }
+    .earn-kpi {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+    }
+    .earn-kpi .kpi-val { font-size: 22px; font-weight: 800; color: var(--emerald); line-height: 1.2; }
+    .earn-kpi .kpi-lbl { font-size: 12px; font-weight: 600; color: var(--text); margin-top: 2px; }
+    .earn-kpi .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .earn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+    .earn-field { display: flex; flex-direction: column; gap: 5px; }
+    .earn-field label { font-size: 12px; font-weight: 600; color: var(--text); }
+    .earn-preview-wrap {
+      margin-top: 12px; padding: 12px 14px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.65); border: 1px dashed rgba(34, 211, 238, 0.4);
+    }
+    .tag-chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .tag-chip-btn {
+      background: var(--surface-3); border: 1px solid var(--border); color: var(--cyan);
+      border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+    }
+    .tag-chip-btn:hover, .tag-chip-btn.selected {
+      background: rgba(34, 211, 238, 0.18); border-color: var(--cyan);
+    }
+    .slug-picker {
+      max-height: 165px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--surface); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .slug-picker label { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
+    .status-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .status-pill.active { background: rgba(16, 185, 129, 0.18); color: var(--emerald); border: 1px solid rgba(16, 185, 129, 0.45); }
+    .status-pill.ended { background: rgba(148, 163, 184, 0.14); color: var(--muted); border: 1px solid var(--border); }
+    .status-pill.scheduled { background: rgba(34, 211, 238, 0.15); color: var(--cyan); border: 1px solid rgba(34, 211, 238, 0.4); }
+    .attrib-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 10px 0 12px; }
+    .attrib-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; }
     .comment-row { display: flex; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--border); align-items: flex-start; }
     .replies-nest { margin-left: 40px; padding-left: 12px; border-left: 2px solid var(--border); }
     .badge { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; margin-left: 6px; }
@@ -852,13 +891,7 @@
 
             <div id="tip-drawer" class="support-drawer" style="display:none"></div>
 
-            <div id="sponsor-banner" class="sponsor-card" style="display:none">
-              <div>
-                <strong id="sponsor-name"></strong> — <span id="sponsor-cta"></span>
-                <div class="muted" id="sponsor-code"></div>
-              </div>
-              <a id="sponsor-link" class="btn" target="_blank" rel="noopener noreferrer">Visit Sponsor</a>
-            </div>
+            <div id="sponsor-banner" class="sponsor-stack"></div>
 
             <div class="desc-box" id="watch-desc-box" style="display:none">
               <div class="muted" id="watch-meta-line" style="margin-bottom:6px"></div>
@@ -1165,41 +1198,219 @@
         </div>
       </section>
 
-      <!-- Studio Tab 5: Earn & Sponsors -->
+      <!-- Studio Tab 5: Earn & Multi-Sponsor Hub -->
       <section id="tab-earn" class="panel">
-        <div class="card">
-          <h3>Hot-Swappable Sponsor Banner (0% Platform Cut)</h3>
-          <p class="muted" style="margin:6px 0 12px">Update your sponsor CTA across your entire back catalog with zero video re-encoding.</p>
-          <div class="row">
-            <input id="sp-name" placeholder="Sponsor Name (e.g. OpenHardware Lab)" />
-            <input id="sp-cta" placeholder="CTA Headline (e.g. 20% off RISC-V kits)" />
-            <input id="sp-url" placeholder="https://example.org/offer" />
-            <input id="sp-code" placeholder="Promo Code (optional)" />
-            <button class="btn" id="btn-sponsor">Activate Across Catalog</button>
+        <div class="earn-hero">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <div>
+              <h3 style="margin:0;font-size:18px">Earn 100% Directly — Additional Income On Top of YouTube &amp; Twitch</h3>
+              <p class="muted" style="margin:4px 0 0">
+                Keep all your existing platform income and stack <strong>0%-cut sponsors, memberships, and direct tips</strong> across your LocalPeer catalog.
+              </p>
+            </div>
+            <span class="pill online" style="font-weight:700">0% LocalPeer Platform Cut</span>
           </div>
-          <div class="muted" id="sp-status" style="margin-top:8px"></div>
+          <div class="earn-kpis">
+            <div class="earn-kpi">
+              <div class="kpi-val">0%</div>
+              <div class="kpi-lbl">Platform Fee</div>
+              <div class="kpi-sub">You keep 100% of every deal</div>
+            </div>
+            <div class="earn-kpi">
+              <div class="kpi-val" id="earn-kpi-sponsors">0</div>
+              <div class="kpi-lbl">Active Sponsors</div>
+              <div class="kpi-sub">Run multiple brands &amp; agencies</div>
+            </div>
+            <div class="earn-kpi">
+              <div class="kpi-val" id="earn-kpi-passes">0</div>
+              <div class="kpi-lbl">Member Passes</div>
+              <div class="kpi-sub">XChaCha20 encrypted access</div>
+            </div>
+            <div class="earn-kpi">
+              <div class="kpi-val" id="earn-kpi-tips">0</div>
+              <div class="kpi-lbl">Direct Tip Links</div>
+              <div class="kpi-sub">Ko-fi, Stripe, Lightning &amp; more</div>
+            </div>
+          </div>
         </div>
 
-        <div class="card" style="border-color:rgba(34,211,238,0.4)">
-          <h3>0%-Cut Encrypted Memberships (<code>XChaCha20-Poly1305</code> · Zero Platform Fees)</h3>
-          <p class="muted" style="margin:6px 0 12px">
-            Publish supporter-only videos in Step 3 of the Upload Wizard. Issue an X25519-sealed <code>LP_PASS1</code> pass token directly to paying fans—only their key can decrypt the video.
+        <!-- Card 1: Multi-Sponsor Campaign Manager -->
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+            <h3 style="margin:0">1. Multi-Sponsor Campaigns (Zero Video Re-Encoding)</h3>
+            <span class="muted" style="font-size:12px">Run different brands on different <code>#topics</code> or videos simultaneously</span>
+          </div>
+          <p class="muted" style="margin:0 0 14px">
+            Swap sponsors across old and new videos in 1 second. Work with multiple direct brands or sponsor agencies at once—no spyware ad pixels.
           </p>
+
+          <input type="hidden" id="sp-campaign-id" value="" />
+          <div class="earn-grid">
+            <div class="earn-field">
+              <label for="sp-name">Sponsor or Brand Name</label>
+              <input id="sp-name" placeholder="e.g. UGREEN NAS or OpenHardware Lab" />
+            </div>
+            <div class="earn-field">
+              <label for="sp-cta">Offer Headline (Shown to Viewers)</label>
+              <input id="sp-cta" placeholder="e.g. 20% off 4-bay NAS &amp; mini-PCs" />
+            </div>
+            <div class="earn-field">
+              <label for="sp-url">Sponsor Link (URL)</label>
+              <input id="sp-url" placeholder="https://brand.com/offer" />
+            </div>
+            <div class="earn-field">
+              <label for="sp-code">Promo Code (Optional · Tracks Offline Sales)</label>
+              <input id="sp-code" placeholder="e.g. CREATOR20" />
+            </div>
+            <div class="earn-field">
+              <label for="sp-target-mode">Where Should This Sponsor Appear?</label>
+              <select id="sp-target-mode">
+                <option value="all">Entire Back Catalog (All Videos)</option>
+                <option value="tag">Videos With a Specific #Topic Tag</option>
+                <option value="slugs">Specific Videos (Pick Below)</option>
+              </select>
+            </div>
+            <div class="earn-field">
+              <label for="sp-duration-days">Campaign Duration</label>
+              <select id="sp-duration-days">
+                <option value="7">7 Days (Launch Sprint)</option>
+                <option value="30" selected>30 Days (Monthly Sponsor)</option>
+                <option value="90">90 Days (Quarterly Deal)</option>
+                <option value="365">365 Days (Evergreen Affiliate)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="sp-tag-box" style="display:none;margin-top:12px">
+            <div class="earn-field">
+              <label for="sp-target-tag">Choose or Type a <code>#Topic</code> Tag</label>
+              <input id="sp-target-tag" placeholder="e.g. homelab, rust, gaming" />
+            </div>
+            <div class="tag-chip-row" id="sp-topic-chips"></div>
+          </div>
+
+          <div id="sp-slugs-box" style="display:none;margin-top:12px">
+            <label style="font-size:12px;font-weight:600;display:block;margin-bottom:6px">Pick Videos for This Sponsor</label>
+            <div class="slug-picker" id="sp-slug-picker"></div>
+          </div>
+
+          <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:12.5px;cursor:pointer">
+            <input type="checkbox" id="sp-append-utm" checked style="width:auto" />
+            <span>Auto-add UTM tracking link (<code>?utm_source=localpeer&amp;utm_medium=creator&amp;utm_campaign=...</code>) so the sponsor verifies clicks &amp; conversions automatically.</span>
+          </label>
+
+          <div class="earn-preview-wrap">
+            <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:6px">Live Preview — What Viewers See Under Your Video</div>
+            <div class="sponsor-card" style="margin-top:0">
+              <div>
+                <span class="pill online" style="font-size:10.5px;margin-right:6px">Sponsor</span>
+                <strong id="sp-prev-name">Your Sponsor Name</strong> — <span id="sp-prev-cta">Your offer headline appears here</span>
+                <div class="muted" id="sp-prev-meta" style="font-size:12px;margin-top:3px">Entire Back Catalog · Auto-UTM enabled</div>
+              </div>
+              <span class="btn sm" style="pointer-events:none">Visit Sponsor</span>
+            </div>
+          </div>
+
+          <div class="row" style="margin-top:12px;align-items:center">
+            <button class="btn" id="btn-sponsor">Launch Sponsor Campaign</button>
+            <button class="btn secondary sm" id="btn-sponsor-cancel" style="display:none">Cancel Edit</button>
+            <span class="muted" id="sp-status"></span>
+          </div>
+
+          <div style="margin-top:16px">
+            <div style="font-size:13px;font-weight:700;margin-bottom:6px">Your Sponsor Campaigns</div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Status</th>
+                  <th>Sponsor &amp; Offer</th>
+                  <th>Placement</th>
+                  <th>Promo Code</th>
+                  <th>Ends</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="sponsors-rows">
+                <tr><td colspan="6" class="muted">No sponsor campaigns yet. Create one above—or run multiple brands by #topic!</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Card 2: Brand Attribution & Local-LLM Media Kit -->
+        <div class="card" style="border-color:rgba(16,185,129,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3 style="margin:0">2. Clicks, Conversions &amp; Your Local-LLM Media Kit</h3>
+            <span class="pill" style="font-size:11px">Zero Spyware · 100% Fraud-Proof</span>
+          </div>
+          <div class="attrib-grid">
+            <div class="attrib-box">
+              <strong style="color:var(--emerald)">Brands Verify Clicks &amp; Sales (Ground Truth)</strong>
+              <p class="muted" style="margin:5px 0 0">
+                Sponsors see real clicks and purchases directly on their own dashboard via your <strong>Unique UTM Link</strong> + <strong>Promo Code</strong>. Zero viewer tracking pixels, zero ad-block loss, and zero fake clicks.
+              </p>
+            </div>
+            <div class="attrib-box">
+              <strong style="color:var(--cyan)">Your Local LLM Prices &amp; Pitches (Private AI)</strong>
+              <p class="muted" style="margin:5px 0 0">
+                Export your catalog inventory below into Ollama, llama.cpp, or LocalPeer MCP to generate sponsor rate cards, match back-catalog <code>#topics</code> to brands, and compute ROI privately on your GPU.
+              </p>
+            </div>
+          </div>
+          <div class="tag-chip-row" id="earn-topic-inventory" style="margin-bottom:10px"></div>
           <div class="row">
-            <input id="mem-supporter-id" class="mono" placeholder="Supporter's 64-hex ChannelId" style="flex:2;min-width:240px" />
-            <input id="mem-tier-id" value="supporter" placeholder="Tier (e.g. supporter)" style="flex:1;min-width:120px" />
-            <input id="mem-valid-days" type="number" value="30" min="1" max="3650" style="width:90px" title="Valid days" />
+            <button class="btn" id="btn-copy-mediakit">Copy Brand Media Kit (Markdown)</button>
+            <button class="btn secondary" id="btn-copy-llm-prompt">Copy Local-LLM Pitch &amp; Pricing Prompt</button>
+            <button class="btn secondary sm" id="btn-toggle-mediakit-preview">Preview Media Kit</button>
+          </div>
+          <div class="muted" id="mediakit-status" style="margin-top:8px"></div>
+          <pre id="mediakit-preview" class="mono" style="display:none;margin-top:10px;padding:12px;border-radius:8px;background:var(--surface);border:1px solid var(--border);white-space:pre-wrap;font-size:12px;max-height:260px;overflow:auto"></pre>
+        </div>
+
+        <!-- Card 3: 0%-Cut Encrypted Memberships -->
+        <div class="card" style="border-color:rgba(34,211,238,0.4)">
+          <h3 style="margin-top:0">3. 0%-Cut Encrypted Memberships (<code>XChaCha20-Poly1305</code>)</h3>
+          <p class="muted" style="margin:4px 0 12px">
+            Keep 100% instead of losing 12%–30% to Patreon or YouTube Memberships. Mark any video Supporter-Only in the Upload Wizard, then issue an X25519-sealed <code>LP_PASS1</code> pass directly to paying fans.
+          </p>
+          <div class="earn-grid" style="align-items:end">
+            <div class="earn-field" style="grid-column:span 2">
+              <label for="mem-supporter-id">Supporter's 64-Hex Channel ID</label>
+              <input id="mem-supporter-id" class="mono" placeholder="Paste supporter's 64-character Channel ID" />
+            </div>
+            <div class="earn-field">
+              <label for="mem-tier-id">Membership Tier</label>
+              <input id="mem-tier-id" value="supporter" placeholder="e.g. supporter, vip" />
+            </div>
+            <div class="earn-field">
+              <label for="mem-valid-days">Valid Days</label>
+              <input id="mem-valid-days" type="number" value="30" min="1" max="3650" title="Valid days" />
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px">
             <button class="btn" id="btn-issue-pass">Issue Membership Pass</button>
+            <span class="muted" id="mem-issue-status"></span>
           </div>
           <div class="row" id="issued-pass-row" style="display:none;margin-top:10px">
             <input id="issued-pass-box" class="mono" readonly style="flex:1" />
             <button class="btn secondary sm" id="btn-copy-issued-pass">Copy LP_PASS1 Token</button>
           </div>
-          <div class="muted" id="mem-issue-status" style="margin-top:8px"></div>
-          <table>
+          <table style="margin-top:12px">
             <thead><tr><th>Role</th><th>Tier</th><th>Channel</th><th>Status</th></tr></thead>
             <tbody id="memberships-rows"></tbody>
           </table>
+        </div>
+
+        <!-- Card 4: Direct Tips & 0%-Cut SuperChats -->
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <h3 style="margin:0">4. Direct Tips &amp; 0%-Cut Live SuperChats</h3>
+              <p class="muted" style="margin:4px 0 0">Connect your own Ko-fi, Stripe, Buy Me a Coffee, or Bitcoin Lightning link—LocalPeer takes zero cut.</p>
+            </div>
+            <button class="btn secondary sm" id="btn-earn-edit-tips">Edit Tip &amp; Payment Links →</button>
+          </div>
+          <div class="row" id="earn-tips-preview" style="margin-top:12px"></div>
         </div>
       </section>
 
@@ -1802,7 +2013,7 @@
       if (tab === "community") { loadInbox(); loadDisputes(); }
       if (tab === "live-studio") refreshLiveStreams();
       if (tab === "playlists") loadPlaylists();
-      if (tab === "earn") loadMemberships();
+      if (tab === "earn") { loadMemberships(); renderEarnHub(); loadEarnMediaKit(); }
       if (["history", "watchlater", "liked"].includes(tab)) loadLibrary();
     }
 
@@ -2893,21 +3104,44 @@
         tr.innerHTML = `<td>${escapeHtml(s.title)}</td><td class="mono">${escapeHtml(s.external_channel_id)}</td><td><span class="pill">${mode}</span></td>`;
         subsBody.appendChild(tr);
       }
+      renderEarnHub();
       await refreshDiscover(false);
     }
 
     function renderSponsor(sponsors) {
       const box = document.getElementById("sponsor-banner");
       const enabled = document.getElementById("support-mode").checked;
-      const sp = (sponsors || [])[0];
-      if (enabled && sp) {
+      const list = (sponsors || []).slice(0, 3);
+      if (enabled && list.length > 0) {
         box.style.display = "flex";
-        document.getElementById("sponsor-name").textContent = sp.sponsor_name;
-        document.getElementById("sponsor-cta").textContent = sp.cta_title;
-        document.getElementById("sponsor-code").textContent = sp.promo_code ? "Promo code: " + sp.promo_code : "";
-        document.getElementById("sponsor-link").href = safeHref(sp.cta_url);
+        box.innerHTML = "";
+        for (const sp of list) {
+          const card = document.createElement("div");
+          card.className = "sponsor-card";
+          card.style.marginTop = "0";
+          const codeHtml = sp.promo_code
+            ? `<div class="muted" style="font-size:12px;margin-top:3px">Promo code: <code class="mono" style="color:var(--cyan)">${escapeHtml(sp.promo_code)}</code> <button class="btn secondary sm copy-promo-btn" data-code="${escapeHtml(sp.promo_code)}" style="padding:1px 7px;font-size:11px;margin-left:4px">Copy</button></div>`
+            : "";
+          card.innerHTML = `
+            <div>
+              <span class="pill online" style="font-size:10.5px;margin-right:6px">Sponsor</span>
+              <strong>${escapeHtml(sp.sponsor_name)}</strong> — <span>${escapeHtml(sp.cta_title)}</span>
+              ${codeHtml}
+            </div>
+            <a class="btn sm" href="${safeHref(sp.cta_url)}" target="_blank" rel="noopener noreferrer">Visit Sponsor</a>
+          `;
+          box.appendChild(card);
+        }
+        box.querySelectorAll(".copy-promo-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            navigator.clipboard?.writeText(btn.dataset.code || "");
+            btn.textContent = "Copied!";
+            setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+          });
+        });
       } else {
         box.style.display = "none";
+        box.innerHTML = "";
       }
     }
     document.getElementById("support-mode").addEventListener("change", () => renderSponsor(currentSocial?.active_sponsors));
@@ -3456,19 +3690,270 @@
       await refresh();
     });
 
+    // === Studio Earn Hub: Multi-Sponsor Manager, Live Preview & Local-LLM Media Kit ===
+    let earnMediaKitCache = null;
+
+    function updateSponsorPreview() {
+      const name = document.getElementById("sp-name").value.trim() || "Your Sponsor Name";
+      const cta = document.getElementById("sp-cta").value.trim() || "Your offer headline appears here";
+      const code = document.getElementById("sp-code").value.trim();
+      const mode = document.getElementById("sp-target-mode").value;
+      const tag = document.getElementById("sp-target-tag").value.trim().replace(/^#/, "");
+      const utm = document.getElementById("sp-append-utm").checked;
+
+      document.getElementById("sp-prev-name").textContent = name;
+      document.getElementById("sp-prev-cta").textContent = cta;
+      let scopeLabel = "Entire Back Catalog";
+      if (mode === "tag") scopeLabel = tag ? `Videos tagged #${tag}` : "Pick a #topic tag";
+      if (mode === "slugs") {
+        const picked = document.querySelectorAll("#sp-slug-picker input:checked").length;
+        scopeLabel = picked ? `${picked} selected video(s)` : "Pick specific videos";
+      }
+      const parts = [scopeLabel];
+      if (code) parts.push(`Promo code: ${code}`);
+      if (utm) parts.push("Auto-UTM enabled");
+      document.getElementById("sp-prev-meta").textContent = parts.join(" · ");
+    }
+
+    function syncSponsorTargetBoxes() {
+      const mode = document.getElementById("sp-target-mode").value;
+      document.getElementById("sp-tag-box").style.display = mode === "tag" ? "block" : "none";
+      document.getElementById("sp-slugs-box").style.display = mode === "slugs" ? "block" : "none";
+      updateSponsorPreview();
+    }
+
+    function resetSponsorForm() {
+      document.getElementById("sp-campaign-id").value = "";
+      document.getElementById("sp-name").value = "";
+      document.getElementById("sp-cta").value = "";
+      document.getElementById("sp-url").value = "";
+      document.getElementById("sp-code").value = "";
+      document.getElementById("sp-target-mode").value = "all";
+      document.getElementById("sp-target-tag").value = "";
+      document.getElementById("sp-duration-days").value = "30";
+      document.getElementById("sp-append-utm").checked = true;
+      document.querySelectorAll("#sp-slug-picker input").forEach((cb) => { cb.checked = false; });
+      document.getElementById("btn-sponsor").textContent = "Launch Sponsor Campaign";
+      document.getElementById("btn-sponsor-cancel").style.display = "none";
+      syncSponsorTargetBoxes();
+    }
+
+    function renderEarnHub() {
+      if (!statusData) return;
+      const allSponsors = statusData.all_sponsors || statusData.active_sponsors || [];
+      const activeSponsors = allSponsors.filter((s) => s.status === "active");
+      const tips = statusData.payment_links || [];
+
+      const kpiSp = document.getElementById("earn-kpi-sponsors");
+      if (kpiSp) kpiSp.textContent = String(activeSponsors.length);
+      const kpiTips = document.getElementById("earn-kpi-tips");
+      if (kpiTips) kpiTips.textContent = String(tips.length);
+
+      // Populate #topic quick chips & video multi-select picker from the creator's catalog
+      const creations = statusData.creations || [];
+      const tagMap = new Map();
+      for (const c of creations) {
+        for (const t of c.tags || []) {
+          const clean = String(t).trim().replace(/^#/, "").toLowerCase();
+          if (clean) tagMap.set(clean, (tagMap.get(clean) || 0) + 1);
+        }
+      }
+      const topicChips = document.getElementById("sp-topic-chips");
+      if (topicChips) {
+        topicChips.innerHTML = "";
+        if (tagMap.size === 0) {
+          topicChips.innerHTML = `<span class="muted" style="font-size:12px">Add #topic tags to your videos in Content to unlock topic-targeted sponsors.</span>`;
+        } else {
+          for (const [tag, cnt] of Array.from(tagMap.entries()).sort((a, b) => b[1] - a[1]).slice(0, 12)) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "tag-chip-btn";
+            btn.textContent = `#${tag} (${cnt})`;
+            btn.addEventListener("click", () => {
+              document.getElementById("sp-target-tag").value = tag;
+              updateSponsorPreview();
+            });
+            topicChips.appendChild(btn);
+          }
+        }
+      }
+
+      const picker = document.getElementById("sp-slug-picker");
+      if (picker) {
+        const previouslyChecked = new Set(Array.from(picker.querySelectorAll("input:checked")).map((i) => i.value));
+        picker.innerHTML = "";
+        if (!creations.length) {
+          picker.innerHTML = `<div class="muted" style="font-size:12px">Publish at least one video to target specific videos.</div>`;
+        } else {
+          for (const c of creations) {
+            const lbl = document.createElement("label");
+            const checked = previouslyChecked.has(c.slug) ? "checked" : "";
+            lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(c.slug)}" ${checked} style="width:auto" /> <span>${escapeHtml(c.title)}</span>`;
+            lbl.querySelector("input").addEventListener("change", updateSponsorPreview);
+            picker.appendChild(lbl);
+          }
+        }
+      }
+
+      // Render Active & Past Sponsor Campaigns table
+      const tbody = document.getElementById("sponsors-rows");
+      if (tbody) {
+        tbody.innerHTML = "";
+        if (!allSponsors.length) {
+          tbody.innerHTML = `<tr><td colspan="6" class="muted">No sponsor campaigns yet. Launch one above—or run multiple brands by #topic!</td></tr>`;
+        } else {
+          for (const sp of allSponsors) {
+            const tr = document.createElement("tr");
+            const scope = sp.target_mode === "slugs"
+              ? `${(sp.target_slugs || []).length} targeted video(s)`
+              : "All Catalog";
+            const endDate = sp.expires_at ? new Date(sp.expires_at * 1000).toLocaleDateString() : "—";
+            const statusCls = sp.status === "active" ? "active" : (sp.status === "scheduled" ? "scheduled" : "ended");
+            const statusLbl = sp.status === "active" ? "Active" : (sp.status === "scheduled" ? "Scheduled" : "Ended");
+            tr.innerHTML = `
+              <td><span class="status-pill ${statusCls}">${statusLbl}</span></td>
+              <td>
+                <strong>${escapeHtml(sp.sponsor_name)}</strong>
+                <div class="muted" style="font-size:12px">${escapeHtml(sp.cta_title)}</div>
+              </td>
+              <td><span class="pill">${escapeHtml(scope)}</span></td>
+              <td>${sp.promo_code ? `<code class="mono" style="color:var(--cyan)">${escapeHtml(sp.promo_code)}</code>` : `<span class="muted">—</span>`}</td>
+              <td class="muted" style="font-size:12px">${escapeHtml(endDate)}</td>
+              <td style="white-space:nowrap">
+                <button class="btn secondary sm sp-edit-btn">Edit</button>
+                ${sp.status === "active" ? `<button class="btn secondary sm sp-end-btn" style="margin-left:4px;color:var(--rose)">End</button>` : ""}
+              </td>
+            `;
+            tr.querySelector(".sp-edit-btn").addEventListener("click", () => {
+              document.getElementById("sp-campaign-id").value = sp.campaign_id;
+              document.getElementById("sp-name").value = sp.sponsor_name;
+              document.getElementById("sp-cta").value = sp.cta_title;
+              document.getElementById("sp-url").value = sp.cta_url;
+              document.getElementById("sp-code").value = sp.promo_code || "";
+              document.getElementById("sp-target-mode").value = sp.target_mode === "slugs" ? "slugs" : "all";
+              syncSponsorTargetBoxes();
+              if (sp.target_mode === "slugs") {
+                const wanted = new Set(sp.target_slugs || []);
+                document.querySelectorAll("#sp-slug-picker input").forEach((cb) => {
+                  cb.checked = wanted.has(cb.value);
+                });
+              }
+              document.getElementById("btn-sponsor").textContent = "Save Campaign Changes";
+              document.getElementById("btn-sponsor-cancel").style.display = "inline-block";
+              updateSponsorPreview();
+              document.getElementById("sp-name").focus();
+            });
+            const endBtn = tr.querySelector(".sp-end-btn");
+            if (endBtn) {
+              endBtn.addEventListener("click", async () => {
+                const res = await fetch("/api/sponsor/end", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ campaign_id: sp.campaign_id }),
+                });
+                document.getElementById("sp-status").textContent = res.ok
+                  ? `Ended "${sp.sponsor_name}" across your P2P swarm.`
+                  : "Error: " + (await res.text());
+                await refresh();
+                loadEarnMediaKit();
+              });
+            }
+            tbody.appendChild(tr);
+          }
+        }
+      }
+
+      // Render direct tip links preview inside Earn
+      const tipBox = document.getElementById("earn-tips-preview");
+      if (tipBox) {
+        if (!tips.length) {
+          tipBox.innerHTML = `<span class="muted">No direct tip links added yet. Click "Edit Tip &amp; Payment Links" to add Ko-fi, Stripe, or Lightning.</span>`;
+        } else {
+          tipBox.innerHTML = tips.map((p) => p.kind === "fiat"
+            ? `<a class="pill online" href="${safeHref(p.value)}" target="_blank" rel="noopener noreferrer">${escapeHtml(p.label)}: ${escapeHtml(p.value)}</a>`
+            : `<span class="pill mono">${escapeHtml(p.label)}: ${escapeHtml(p.value.slice(0, 32))}…</span>`
+          ).join("");
+        }
+      }
+      updateSponsorPreview();
+    }
+
+    async function loadEarnMediaKit() {
+      const res = await fetch("/api/earn/media-kit");
+      if (!res.ok) return;
+      earnMediaKitCache = await res.json();
+      const inv = document.getElementById("earn-topic-inventory");
+      if (inv) {
+        const topics = earnMediaKitCache.top_topics || [];
+        if (!topics.length) {
+          inv.innerHTML = `<span class="muted" style="font-size:12px">Your catalog has ${earnMediaKitCache.video_count || 0} video(s). Add #topic tags to bundle sponsors by topic!</span>`;
+        } else {
+          inv.innerHTML = topics.map((t) => `<span class="pill">#${escapeHtml(t.tag)} · ${t.count} video(s)</span>`).join("");
+        }
+      }
+      const pre = document.getElementById("mediakit-preview");
+      if (pre) pre.textContent = earnMediaKitCache.markdown || "";
+    }
+
+    ["sp-name", "sp-cta", "sp-url", "sp-code", "sp-target-tag", "sp-append-utm"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("input", updateSponsorPreview);
+      document.getElementById(id)?.addEventListener("change", updateSponsorPreview);
+    });
+    document.getElementById("sp-target-mode")?.addEventListener("change", syncSponsorTargetBoxes);
+    document.getElementById("btn-sponsor-cancel")?.addEventListener("click", resetSponsorForm);
+    document.getElementById("btn-earn-edit-tips")?.addEventListener("click", () => switchTab("settings"));
+
+    document.getElementById("btn-copy-mediakit")?.addEventListener("click", async () => {
+      if (!earnMediaKitCache) await loadEarnMediaKit();
+      const text = earnMediaKitCache?.markdown || "";
+      if (text) {
+        await navigator.clipboard?.writeText(text);
+        document.getElementById("mediakit-status").textContent = "Copied Markdown Brand Media Kit! Paste into your sponsor pitch email or deck.";
+      }
+    });
+    document.getElementById("btn-copy-llm-prompt")?.addEventListener("click", async () => {
+      if (!earnMediaKitCache) await loadEarnMediaKit();
+      const text = earnMediaKitCache?.llm_prompt || "";
+      if (text) {
+        await navigator.clipboard?.writeText(text);
+        document.getElementById("mediakit-status").textContent = "Copied Local-LLM Pitch & Pricing Prompt! Paste into Ollama, llama.cpp, or your private AI chat.";
+      }
+    });
+    document.getElementById("btn-toggle-mediakit-preview")?.addEventListener("click", async () => {
+      if (!earnMediaKitCache) await loadEarnMediaKit();
+      const pre = document.getElementById("mediakit-preview");
+      pre.style.display = pre.style.display === "none" ? "block" : "none";
+    });
+
     document.getElementById("btn-sponsor").addEventListener("click", async () => {
+      const mode = document.getElementById("sp-target-mode").value;
+      const target_slugs = Array.from(document.querySelectorAll("#sp-slug-picker input:checked")).map((cb) => cb.value);
+      const campaign_id = document.getElementById("sp-campaign-id").value.trim() || null;
       const res = await fetch("/api/sponsor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sponsor_name: document.getElementById("sp-name").value.trim() || "Sponsor",
-          cta_title: document.getElementById("sp-cta").value.trim() || "Support the channel",
-          cta_url: document.getElementById("sp-url").value.trim() || "https://example.org",
+          campaign_id,
+          sponsor_name: document.getElementById("sp-name").value.trim(),
+          cta_title: document.getElementById("sp-cta").value.trim(),
+          cta_url: document.getElementById("sp-url").value.trim(),
           promo_code: document.getElementById("sp-code").value.trim() || null,
+          target_mode: mode,
+          target_slugs: mode === "slugs" ? target_slugs : null,
+          target_tag: mode === "tag" ? document.getElementById("sp-target-tag").value.trim() : null,
+          duration_days: parseInt(document.getElementById("sp-duration-days").value || "30", 10) || 30,
+          append_utm: document.getElementById("sp-append-utm").checked,
         }),
       });
-      document.getElementById("sp-status").textContent = res.ok ? "Sponsor banner active across catalog!" : "Error: " + (await res.text());
-      await refresh();
+      if (res.ok) {
+        const dto = await res.json();
+        document.getElementById("sp-status").textContent = `Live! "${dto.sponsor_name}" is active (0% platform cut).`;
+        resetSponsorForm();
+        await refresh();
+        loadEarnMediaKit();
+      } else {
+        document.getElementById("sp-status").textContent = "Error: " + (await res.text());
+      }
     });
 
     // === Channel Insurance Batch Importers (Takeout .zip & Local Folder) ===
@@ -4178,6 +4663,8 @@
       const tbody = document.getElementById("memberships-rows");
       tbody.innerHTML = "";
       const passes = data.passes || [];
+      const kpiPasses = document.getElementById("earn-kpi-passes");
+      if (kpiPasses) kpiPasses.textContent = String(passes.filter((p) => p.active).length);
       if (!passes.length) {
         tbody.innerHTML = `<tr><td colspan="4" class="muted">No membership passes issued or held yet.</td></tr>`;
         return;

@@ -1381,6 +1381,38 @@ impl SqliteReplicaStore {
         Ok(())
     }
 
+    /// Lists all sponsor campaigns (active, scheduled, and ended) authored by `creator`.
+    ///
+    /// Why: `ReplicaStore::active_sponsor_slots` filters strictly to currently live slots matching
+    /// a single video slug, whereas Studio's Earn manager needs full visibility into targeted
+    /// (`Slugs`) and ended campaigns so creators can manage multiple concurrent brands.
+    pub async fn list_all_sponsor_slots(
+        &self,
+        creator: &ChannelId,
+    ) -> Result<Vec<SignedEnvelope<SponsorSlotManifest>>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT envelope_cbor FROM sponsor_slots
+                 WHERE creator_id = ?1
+                 ORDER BY seq DESC",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare list_all_sponsor_slots: {e}")))?;
+
+        let rows = stmt
+            .query_map(params![creator.as_bytes().as_slice()], |r| r.get::<_, Vec<u8>>(0))
+            .map_err(|e| NodeError::Storage(format!("query list_all_sponsor_slots: {e}")))?;
+
+        let mut all = Vec::new();
+        for raw in rows {
+            let raw = raw.map_err(|e| NodeError::Storage(format!("read sponsor row: {e}")))?;
+            let env: SignedEnvelope<SponsorSlotManifest> = ciborium::from_reader(raw.as_slice())
+                .map_err(|e| NodeError::Storage(format!("decode sponsor slot: {e}")))?;
+            all.push(env);
+        }
+        Ok(all)
+    }
+
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, NodeError> {
         self.conn
             .lock()

@@ -440,6 +440,8 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/moderate", post(api_moderate))
         .route("/api/analytics", get(api_analytics))
         .route("/api/sponsor", post(api_sponsor))
+        .route("/api/sponsor/end", post(api_sponsor_end))
+        .route("/api/earn/media-kit", get(api_earn_media_kit))
         .route(
             "/api/network/settings",
             get(api_get_network_settings).post(api_save_network_settings),
@@ -541,6 +543,70 @@ struct SponsorDto {
     cta_title: String,
     cta_url: String,
     promo_code: Option<String>,
+    target_mode: String,
+    target_slugs: Vec<String>,
+    active_from: u64,
+    expires_at: u64,
+    status: String,
+}
+
+/// Convert a signed `SponsorSlotManifest` into a UI-friendly DTO with live status (`active`,
+/// `scheduled`, or `ended`) so Studio can manage multiple concurrent sponsor campaigns cleanly.
+fn sponsor_to_dto(env: &SignedEnvelope<SponsorSlotManifest>, now: u64) -> SponsorDto {
+    let p = &env.payload;
+    let (target_mode, target_slugs) = match &p.target {
+        SponsorTarget::AllCatalog => ("all".to_string(), Vec::new()),
+        SponsorTarget::Slugs(slugs) => ("slugs".to_string(), slugs.clone()),
+    };
+    let status = if now >= p.expires_at {
+        "ended"
+    } else if now < p.active_from {
+        "scheduled"
+    } else {
+        "active"
+    };
+    SponsorDto {
+        campaign_id: p.campaign_id.clone(),
+        sponsor_name: p.sponsor_name.clone(),
+        cta_title: p.cta_title.clone(),
+        cta_url: p.cta_url.clone(),
+        promo_code: p.promo_code.clone(),
+        target_mode,
+        target_slugs,
+        active_from: p.active_from,
+        expires_at: p.expires_at,
+        status: status.to_string(),
+    }
+}
+
+/// Append privacy-preserving UTM query parameters to a sponsor CTA URL if they are not already
+/// present so brands can verify clicks and conversions directly on their own analytics server
+/// without LocalPeer embedding any viewer-tracking pixels.
+fn append_utm_params(raw_url: &str, campaign_slug: &str) -> String {
+    let trimmed = raw_url.trim();
+    if trimmed.contains("utm_source=") {
+        return trimmed.to_string();
+    }
+    let clean_campaign: String = campaign_slug
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let sep = if trimmed.contains('?') { '&' } else { '?' };
+    format!(
+        "{trimmed}{sep}utm_source=localpeer&utm_medium=creator&utm_campaign={}",
+        if clean_campaign.is_empty() {
+            "sponsor"
+        } else {
+            clean_campaign.as_str()
+        }
+    )
 }
 
 /// JSON-friendly representation of a discovered P2P peer (always exposes hex `channel_id`
@@ -988,6 +1054,16 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let imported_subscriptions = state.imported_subs.read().await.clone();
 
     let now = unix_now();
+    let all_sponsors: Vec<SponsorDto> = state
+        .daemon
+        .node()
+        .store()
+        .list_all_sponsor_slots(&status.channel_id)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|s| sponsor_to_dto(s, now))
+        .collect();
     let sponsors: Vec<SponsorDto> = state
         .daemon
         .node()
@@ -995,14 +1071,8 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         .active_sponsor_slots(&status.channel_id, "*", now)
         .await
         .unwrap_or_default()
-        .into_iter()
-        .map(|s| SponsorDto {
-            campaign_id: s.payload.campaign_id,
-            sponsor_name: s.payload.sponsor_name,
-            cta_title: s.payload.cta_title,
-            cta_url: s.payload.cta_url,
-            promo_code: s.payload.promo_code,
-        })
+        .iter()
+        .map(|s| sponsor_to_dto(s, now))
         .collect();
 
     let peer_ticket = serde_json::to_string(&state.daemon.node().endpoint_addr()).unwrap_or_default();
@@ -1047,6 +1117,7 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         "discovered_peers": discovered_peers,
         "creations": creations,
         "active_sponsors": sponsors,
+        "all_sponsors": all_sponsors,
         "p2p_subscriptions": p2p_subscriptions,
         "imported_subscriptions": imported_subscriptions,
     }))
@@ -1285,14 +1356,8 @@ async fn api_channel(
         .active_sponsor_slots(&channel, "*", now)
         .await
         .unwrap_or_default()
-        .into_iter()
-        .map(|s| SponsorDto {
-            campaign_id: s.payload.campaign_id,
-            sponsor_name: s.payload.sponsor_name,
-            cta_title: s.payload.cta_title,
-            cta_url: s.payload.cta_url,
-            promo_code: s.payload.promo_code,
-        })
+        .iter()
+        .map(|s| sponsor_to_dto(s, now))
         .collect();
 
     Json(serde_json::json!({
@@ -3017,22 +3082,18 @@ async fn api_social(
         .unwrap_or((0, 0));
 
     let now = unix_now();
-    let sponsors: Vec<SponsorDto> = state
+    let mut sponsors: Vec<SponsorDto> = state
         .daemon
         .node()
         .store()
         .active_sponsor_slots(&channel, &slug, now)
         .await
         .unwrap_or_default()
-        .into_iter()
-        .map(|s| SponsorDto {
-            campaign_id: s.payload.campaign_id,
-            sponsor_name: s.payload.sponsor_name,
-            cta_title: s.payload.cta_title,
-            cta_url: s.payload.cta_url,
-            promo_code: s.payload.promo_code,
-        })
+        .iter()
+        .map(|s| sponsor_to_dto(s, now))
         .collect();
+    // Show video-specific targeted sponsors ahead of catalog-wide fallback banners.
+    sponsors.sort_by_key(|s| if s.target_mode == "slugs" { 0u8 } else { 1u8 });
 
     let payment_links: Vec<PaymentLinkDto> = state
         .daemon
@@ -3313,10 +3374,19 @@ async fn api_analytics(State(state): State<Arc<UiState>>) -> impl IntoResponse {
 
 #[derive(Deserialize)]
 struct SponsorBody {
+    campaign_id: Option<String>,
     sponsor_name: String,
     cta_title: String,
     cta_url: String,
     promo_code: Option<String>,
+    /// Targeting scope: `"all"` (entire catalog), `"slugs"` (picked videos), or `"tag"` (videos matching `#topic`).
+    target_mode: Option<String>,
+    target_slugs: Option<Vec<String>>,
+    target_tag: Option<String>,
+    /// Campaign duration in days (clamped to `1..=365`, defaults to `30`).
+    duration_days: Option<u64>,
+    /// When `true` (default), appends standard UTM parameters for brand-side conversion verification.
+    append_utm: Option<bool>,
 }
 
 async fn api_sponsor(
@@ -3330,25 +3400,334 @@ async fn api_sponsor(
         )
             .into_response();
     }
+    let sponsor_name: String = body.sponsor_name.trim().chars().take(80).collect();
+    if sponsor_name.is_empty() {
+        return (StatusCode::BAD_REQUEST, "sponsor name is required").into_response();
+    }
+    let cta_title: String = body.cta_title.trim().chars().take(140).collect();
+    if cta_title.is_empty() {
+        return (StatusCode::BAD_REQUEST, "offer headline is required").into_response();
+    }
+
     let now = unix_now();
+    let self_ch = state.daemon.node().channel_id();
+    let existing_slots = state
+        .daemon
+        .node()
+        .store()
+        .list_all_sponsor_slots(&self_ch)
+        .await
+        .unwrap_or_default();
+
+    let campaign_id = body
+        .campaign_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(64).collect::<String>())
+        .unwrap_or_else(|| {
+            // Include a short brand slug alongside the timestamp so two sponsors created
+            // back-to-back within the same second never collide on `campaign_id`.
+            let slug: String = sponsor_name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .take(18)
+                .collect();
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(now as u128 * 1000);
+            format!(
+                "camp-{}-{ms}",
+                if slug.is_empty() { "sponsor" } else { slug.as_str() }
+            )
+        });
+
+    // Ensure monotonic `seq` so editing an existing campaign always supersedes prior copies across peers.
+    let next_seq = existing_slots
+        .iter()
+        .find(|s| s.payload.campaign_id == campaign_id)
+        .map(|s| s.payload.seq.saturating_add(1).max(now))
+        .unwrap_or(now);
+
+    let mode = body
+        .target_mode
+        .as_deref()
+        .unwrap_or("all")
+        .trim()
+        .to_ascii_lowercase();
+    let target = match mode.as_str() {
+        "slugs" => {
+            let slugs: Vec<String> = body
+                .target_slugs
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if slugs.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "select at least one video when targeting specific videos",
+                )
+                    .into_response();
+            }
+            SponsorTarget::Slugs(slugs)
+        }
+        "tag" => {
+            let wanted_tag = body
+                .target_tag
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('#')
+                .to_ascii_lowercase();
+            if wanted_tag.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "enter a #topic tag to target matching videos",
+                )
+                    .into_response();
+            }
+            // Resolve matching slugs locally so existing wire schema (`SponsorTarget::Slugs`) works seamlessly.
+            let creations = state
+                .daemon
+                .node()
+                .store()
+                .list_creations(&self_ch)
+                .await
+                .unwrap_or_default();
+            let matched: Vec<String> = creations
+                .into_iter()
+                .filter(|env| {
+                    env.payload.tags.iter().any(|t| {
+                        t.trim()
+                            .trim_start_matches('#')
+                            .eq_ignore_ascii_case(&wanted_tag)
+                    })
+                })
+                .map(|env| env.payload.slug)
+                .collect();
+            if matched.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("no videos in your catalog are tagged #{wanted_tag}"),
+                )
+                    .into_response();
+            }
+            SponsorTarget::Slugs(matched)
+        }
+        _ => SponsorTarget::AllCatalog,
+    };
+
+    let duration_days = body.duration_days.unwrap_or(30).clamp(1, 365);
+    let final_url = if body.append_utm.unwrap_or(true) {
+        append_utm_params(&body.cta_url, &sponsor_name)
+    } else {
+        body.cta_url.trim().to_string()
+    };
+
     let manifest = SponsorSlotManifest {
-        campaign_id: format!("campaign-{now}"),
-        target: SponsorTarget::AllCatalog,
-        sponsor_name: body.sponsor_name.trim().chars().take(80).collect(),
+        campaign_id,
+        target,
+        sponsor_name,
         clip_blob: None,
         insert_at_chapter_index: None,
         insert_at_ms: None,
-        cta_title: body.cta_title.trim().chars().take(140).collect(),
-        cta_url: body.cta_url.trim().to_string(),
-        promo_code: body.promo_code.map(|c| c.trim().chars().take(40).collect()),
+        cta_title,
+        cta_url: final_url,
+        promo_code: body
+            .promo_code
+            .map(|c| c.trim().chars().take(40).collect::<String>())
+            .filter(|c| !c.is_empty()),
         active_from: now.saturating_sub(5),
-        expires_at: now + 30 * 24 * 3600,
-        seq: now,
+        expires_at: now + duration_days * 24 * 3600,
+        seq: next_seq,
     };
     match state.daemon.set_sponsor_slot(manifest).await {
-        Ok(_) => StatusCode::OK.into_response(),
+        Ok(env) => Json(sponsor_to_dto(&env, now)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct EndSponsorBody {
+    campaign_id: String,
+}
+
+/// Cryptographically ends an active sponsor campaign across all peers by publishing an updated
+/// manifest with `expires_at = now` and an incremented monotonic `seq`.
+async fn api_sponsor_end(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<EndSponsorBody>,
+) -> impl IntoResponse {
+    let cid = body.campaign_id.trim();
+    if cid.is_empty() {
+        return (StatusCode::BAD_REQUEST, "campaign_id is required").into_response();
+    }
+    let self_ch = state.daemon.node().channel_id();
+    let existing = state
+        .daemon
+        .node()
+        .store()
+        .list_all_sponsor_slots(&self_ch)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|s| s.payload.campaign_id == cid);
+
+    let Some(env) = existing else {
+        return (StatusCode::NOT_FOUND, "sponsor campaign not found").into_response();
+    };
+    let now = unix_now();
+    let mut updated = env.payload;
+    updated.expires_at = now;
+    updated.seq = updated.seq.saturating_add(1).max(now);
+    match state.daemon.set_sponsor_slot(updated).await {
+        Ok(signed) => Json(sponsor_to_dto(&signed, now)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Builds a 100%-local Sponsor Media Kit & Local-LLM pitch prompt from the creator's vault.
+///
+/// Why: Brands verify clicks and conversions directly via UTM links & promo codes (zero viewer
+/// spyware, zero click fraud), while the creator's own local LLM (Ollama / MCP) uses this clean
+/// inventory snapshot to price sponsorships, match back-catalog topics, and analyze ROI privately.
+async fn api_earn_media_kit(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let status = match state.daemon.status().await {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let self_ch = status.channel_id;
+    let now = unix_now();
+    let store = state.daemon.node().store();
+
+    let profile = store.get_channel_profile(&self_ch).await.ok().flatten();
+    let display_name = profile
+        .as_ref()
+        .map(|p| p.payload.display_name.clone())
+        .unwrap_or_else(|| status.handle.clone());
+    let vanity_domain = profile
+        .as_ref()
+        .and_then(|p| p.payload.vanity_domain.clone());
+    let verified_domain = state
+        .verified_domains
+        .read()
+        .await
+        .get(&self_ch)
+        .cloned();
+    let payment_links_count = profile
+        .as_ref()
+        .map(|p| p.payload.payment_links.len())
+        .unwrap_or(0);
+
+    let creations = store.list_creations(&self_ch).await.unwrap_or_default();
+    let mut topic_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut total_duration_ms: u64 = 0;
+    let mut total_likes: u64 = 0;
+    let mut total_comments: usize = 0;
+    for env in &creations {
+        total_duration_ms = total_duration_ms.saturating_add(env.payload.duration_ms.unwrap_or(0));
+        for t in &env.payload.tags {
+            let norm = t.trim().trim_start_matches('#').to_ascii_lowercase();
+            if !norm.is_empty() {
+                *topic_counts.entry(norm).or_insert(0) += 1;
+            }
+        }
+        if let Ok((likes, _)) = store.reaction_tally(&self_ch, &env.payload.slug) {
+            total_likes = total_likes.saturating_add(likes);
+        }
+        if let Ok(cmts) = store.list_comments(&self_ch, &env.payload.slug).await {
+            total_comments = total_comments.saturating_add(cmts.len());
+        }
+    }
+
+    let mut top_topics: Vec<(String, usize)> = topic_counts.into_iter().collect();
+    top_topics.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let all_sponsors = store
+        .list_all_sponsor_slots(&self_ch)
+        .await
+        .unwrap_or_default();
+    let active_sponsor_count = all_sponsors
+        .iter()
+        .filter(|s| now >= s.payload.active_from && now < s.payload.expires_at)
+        .count();
+    let summary = store.channel_analytics_summary(&self_ch).unwrap_or_default();
+    let online_peers = state
+        .daemon
+        .node()
+        .discovered_peers()
+        .into_iter()
+        .filter(|p| p.online)
+        .count();
+
+    let topics_md = if top_topics.is_empty() {
+        "- General / Uncategorized".to_string()
+    } else {
+        top_topics
+            .iter()
+            .take(10)
+            .map(|(tag, count)| format!("- `#{tag}` — {count} video(s) available for targeted sponsor slots"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let domain_line = verified_domain
+        .as_deref()
+        .or(vanity_domain.as_deref())
+        .map(|d| format!("- **Verified Domain:** `{d}`\n"))
+        .unwrap_or_default();
+    let total_minutes = total_duration_ms / 60_000;
+
+    let markdown = format!(
+        "# Sponsor Media Kit — {display_name} ({handle})\n\n\
+         {domain_line}\
+         - **Channel ID:** `{channel_id}`\n\
+         - **Direct Catalog Inventory:** {video_count} videos ({total_minutes} total minutes)\n\
+         - **Community Engagement:** {total_likes} likes · {total_comments} comments · {online_peers} active swarm peers\n\
+         - **Active Sponsor Slots:** {active_sponsor_count} (0% platform cut · hot-swappable across back catalog)\n\
+         - **Direct Tip Methods Configured:** {payment_links_count}\n\n\
+         ## Targetable `#Topic` Inventory (Available for Multi-Sponsor Bundles)\n\
+         {topics_md}\n\n\
+         ## How Sponsorship Attribution Works (100% Fraud-Proof & Privacy-First)\n\
+         - **Clicks & Conversions:** Verified directly on your brand's analytics/checkout server using your **Unique UTM Link** (`?utm_source=localpeer&utm_medium=creator&utm_campaign=...`) and **Unique Promo Code**.\n\
+         - **Zero Ad-Block Loss & Zero Spyware:** Native creator-signed sponsor cards render directly inside LocalPeer without third-party tracking pixels.\n\
+         - **Flexible Placement:** Run across the entire back catalog or strictly on targeted `#topic` videos for 7, 30, 90, or 365 days.\n",
+        handle = status.handle,
+        channel_id = self_ch.to_hex(),
+        video_count = creations.len(),
+    );
+
+    let llm_prompt = format!(
+        "You are my private local sponsorship manager (running on my own GPU — keep all data local).\n\
+         Here is my verified LocalPeer channel inventory:\n\n\
+         {markdown}\n\
+         Tasks:\n\
+         1. Suggest 3 realistic sponsor package tiers (Entire Catalog, Single #Topic Bundle, and Cross-Platform YouTube + Twitch + LocalPeer Bundle) using standard niche CPM ranges.\n\
+         2. Draft a concise, high-converting 120-word sponsor pitch email I can send to brands in my top #topics.\n\
+         3. When I paste a brand's end-of-month UTM + Promo Code conversion CSV later, calculate true ROAS and draft a renewal pitch.\n"
+    );
+
+    Json(serde_json::json!({
+        "display_name": display_name,
+        "handle": status.handle,
+        "video_count": creations.len(),
+        "total_minutes": total_minutes,
+        "total_likes": total_likes,
+        "total_comments": total_comments,
+        "online_peers": online_peers,
+        "active_sponsor_count": active_sponsor_count,
+        "total_sponsor_campaigns": all_sponsors.len(),
+        "payment_links_count": payment_links_count,
+        "vault_bytes": summary.vault_bytes,
+        "top_topics": top_topics.into_iter().take(12).map(|(tag, count)| serde_json::json!({ "tag": tag, "count": count })).collect::<Vec<_>>(),
+        "markdown": markdown,
+        "llm_prompt": llm_prompt,
+    }))
+    .into_response()
 }
 
 /// Lists active local + P2P-discovered live streams along with OBS RTMP/Overlay URLs.

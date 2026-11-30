@@ -15,7 +15,7 @@
 5. [Creator Studio: Publishing 4K Video, Devlogs & Asset Drops](#5-creator-studio-publishing-4k-video-devlogs--asset-drops)
 6. [YouTube Lifeboat, Takeout Import & Two-Way Sync](#6-youtube-lifeboat-takeout-import--two-way-sync)
 7. [Live Streaming, Live Chat & 0%-Cut Donations (OBS + Browser)](#7-live-streaming-live-chat--0-cut-donations-obs--browser)
-8. [0%-Cut Monetization: Sponsors & Encrypted Memberships](#8-0-cut-monetization-sponsors--encrypted-memberships)
+8. [0%-Cut Monetization: Multi-Sponsor Campaigns, Local-LLM Media Kit & Memberships](#8-0-cut-monetization-multi-sponsor-campaigns-local-llm-media-kit--memberships)
 9. [100% On-Device AI & MCP Agent Automation](#9-100-on-device-ai--mcp-agent-automation)
 10. [24/7 Seedboxes, Custom `iroh-relay` & Scaling](#10-247-seedboxes-custom-iroh-relay--scaling)
 11. [How P2P Availability Works & Real-World Scenarios](#11-how-p2p-availability-works--real-world-scenarios)
@@ -31,6 +31,7 @@
 
 | Episode | Topic | Length | Direct P2P Watch Link (`#watch/<creator>/<blake3>`) |
 | :---: | :--- | :---: | :--- |
+| **Featured** | **Keep 100% — LocalPeer for Creators (0%-Cut Multi-Sponsors, Local AI & Ban Insurance)** | 2m 06s | [Watch Creator Overview in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/e9d5c1761223e52e8c59640b99b75cb9f267e9cee87031108c6321129f0fb876) |
 | **Ep 1** | Welcome to LocalPeer — Zero-Server P2P Tour & 3-Theme UI | 48s | [Watch Ep 1 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/4c6d0fffaa6a44ece33aa099c21e8836284d79c868e724c337488652ba73fc93) |
 | **Ep 2** | 60-Second Channel Insurance — `LP1-...` Key Backup & Lifeboat Link | 45s | [Watch Ep 2 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/4f108c68baaa9b22e13b569fecbb05d55a965887efca2d7cfcd3f30aedac84ba) |
 | **Ep 3** | Publishing 4K AV1, Multi-Quality Switcher & Takeout `.zip` Import | 50s | [Watch Ep 3 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/2e0ba9ff99767aa03dc8537e31bd6ec69c89093c068be2542c2ba27826d160ae) |
@@ -168,16 +169,38 @@ Open **Studio → Go Live (OBS / Web)**:
 
 ---
 
-## 8. 0%-Cut Monetization: Sponsors & Encrypted Memberships
+## 8. 0%-Cut Monetization: Multi-Sponsor Campaigns, Local-LLM Media Kit & Memberships
 
-Open **Studio → 5. Earn & Sponsors**:
+LocalPeer is built as an **additive, 0%-cut revenue layer** you can stack *on top of* YouTube, Twitch, Patreon, or Gumroad—you keep 100% of your existing platform income while keeping 100% of everything you earn directly on LocalPeer.
 
-- **Hot-Swappable Sponsor Banner (0% Cut):** Enter your active sponsor name, headline, URL, and promo code, then click **Activate Across Catalog**. Every old and new video instantly updates its sponsor card without re-encoding a single video!
-- **0%-Cut Encrypted Memberships (`XChaCha20-Poly1305`):**
+Open **Studio → 5. Earn**:
+
+### 1. Multi-Sponsor Campaigns (Run Multiple Brands & Agencies Simultaneously)
+- **Zero Video Re-Encoding:** Swap expired sponsor offers across 500 evergreen back-catalog videos in 1 second—without re-uploading or re-rendering a single MP4.
+- **Run Multiple Sponsors at Once:** Create separate signed `SponsorSlotManifest` campaigns for different direct brands, sponsorship agencies, or affiliate partners:
+  - **Entire Back Catalog (`All Videos`):** Great for a channel-wide headline sponsor or your own merch/membership fallback.
+  - **By `#Topic` Tag (e.g., `#homelab`, `#rust`, `#gaming`):** Assign different brands to different niches inside the same channel automatically.
+  - **Specific Videos:** Pick exact video slugs for premium placements.
+- **Automatic Scheduling & Instant End:** Choose 7, 30, 90, or 365 days—or click **Edit** / **End** anytime to cryptographically expire a campaign across the entire P2P swarm immediately.
+- **No Spyware Ad Pixels:** Viewers see clean, transparent, creator-signed sponsor cards with a 1-click **Copy** button for your promo code—zero third-party ad-tracker scripts and zero ad-blocker loss.
+
+### 2. Clicks, Conversions & Your Local-LLM Media Kit (Two-Sided Attribution)
+How do brands verify clicks and conversions without spying on your viewers?
+- **Side 1 — Brand / Ad Company Owns Click & Conversion Truth (100% Fraud-Proof):**
+  - Keep **Auto-add UTM tracking link** checked when creating a campaign (`?utm_source=localpeer&utm_medium=creator&utm_campaign=...`) and include the sponsor's **Unique Promo Code**.
+  - The sponsor's own analytics and checkout server (GA4, Plausible, Shopify, Impact, PartnerStack, etc.) verifies real clicks and sales directly—making LocalPeer **100% click-fraud-proof** while preserving **100% viewer privacy**.
+- **Side 2 — Your Local LLM Owns Pricing, Pitching & ROI Reports (100% Private on Your GPU):**
+  - In **Studio → 5. Earn**, click **Copy Brand Media Kit (Markdown)** or **Copy Local-LLM Pitch & Pricing Prompt** (or connect Ollama / Claude / Cursor directly to `localpeerd`'s 9 MCP tools).
+  - Your local LLM reads your `#topic` inventory and catalog analytics to calculate niche CPM packages, match back-catalog videos to sponsors, and analyze end-of-month brand conversion CSVs without leaking a single dollar of revenue data to cloud AI.
+
+### 3. 0%-Cut Encrypted Memberships (`XChaCha20-Poly1305`)
+- Keep **100%** instead of losing 12%–30% to Patreon, YouTube Memberships, or Apple's in-app cut:
   1. When uploading a supporter-only video or asset drop (or private company training video), select a **Member Tier**. LocalPeer encrypts the file locally before hashing.
-  2. Enter a paying supporter's (or employee's) 64-hex `ChannelId`, tier name, and duration, and click **Issue Membership Pass**.
+  2. In **Studio → 5. Earn**, enter a paying supporter's (or employee's) 64-hex `ChannelId`, tier name, and duration, then click **Issue Membership Pass**.
   3. Send them the generated X25519-sealed `LP_PASS1...` token—only their Ed25519 identity can unseal and stream/decrypt the content!
-- **Direct Payment Links:** Add Stripe, Ko-fi, PayPal, Patreon, Bitcoin Lightning `BOLT 12`, or Monero links directly onto your signed `ChannelProfile`.
+
+### 4. Direct Tips & 0%-Cut Live SuperChats
+- Connect Stripe, Ko-fi, PayPal, Buy Me a Coffee, Bitcoin Lightning (`BOLT 12`), or Monero links in **Studio → 6. Customization** (and preview them directly inside **Studio → 5. Earn**). Live Ko-fi/Stripe webhooks also trigger cryptographically signed OBS SuperChat alerts at **0% platform cut**.
 
 ---
 
