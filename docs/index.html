@@ -545,9 +545,9 @@
           setTimeout(() => (copyBtn.textContent = "Copy Share Target"), 1500);
         });
 
-        // Probe local loopback ports (4780..4783) read-only so users with LocalPeer open can jump in 1 click.
+        // Probe local loopback ports (4780..4785) read-only so users with LocalPeer open can jump in 1 click.
         (async function probeLocalNode() {
-          for (const port of [4780, 4781, 4782, 4783]) {
+          for (const port of [4780, 4781, 4782, 4783, 4784, 4785]) {
             try {
               const ctrl = new AbortController();
               const timer = setTimeout(() => ctrl.abort(), 900);
