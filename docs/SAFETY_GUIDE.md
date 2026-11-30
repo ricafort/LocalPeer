@@ -2,7 +2,7 @@
 
 > **Plain-English Guidelines & Practical Tips to Avoid Scammers, Impersonators, Groomers & Unwanted Content**
 >
-> **Watch the 2-Minute Safety Video Inside LocalPeer:** [Ep 9 — Staying Safe on LocalPeer (`@localpeerdemos`)](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/7fcd95622410f36824cce9a2afd9ded1c25604f3a0dbc9604692b002fec05405)
+> **Watch the 2.5-Minute Safety & Copyright Video Inside LocalPeer:** [Ep 9 — Staying Safe on LocalPeer (`@localpeerdemos`)](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/416e20b612968816f0b83e98979d05423a063f677b18bfc41356d15687a6b406)
 >
 > LocalPeer is 100% zero-server, open-source (`MIT OR Apache-2.0`) software. Because no corporation controls a central kill-switch, **your safety is protected by cryptographic identity, architectural safeguards (zero unsolicited DMs, zero user profiling), and simple client-side controls you own completely.**
 
@@ -94,7 +94,28 @@ LocalPeer is **architecturally safer for families** than algorithm-driven social
 
 ---
 
-## 6. Reporting Illegal Content & Emergency Resources
+## 6. Copyright, Original Content & Legal Responsibility
+
+**Zero central servers does NOT make illegal uploads or copyright piracy legal.**
+
+### What You May & May Not Publish
+- **Allowed:** Original videos, tutorials, livestreams, journalism, music you created or properly licensed (e.g., Creative Commons / royalty-free), and lawful Fair Use commentary/criticism under applicable law.
+- **Not Allowed / Unlawful:** Uploading full copyrighted Hollywood movies, TV shows, paid live sports broadcasts, commercial music albums, or any illegal material without authorization violates copyright and criminal laws in your country.
+- **Uploaders Are Solely Responsible (Direct P2P Is NOT Tor):** LocalPeer connects peers directly over QUIC for fast 4K playback — it is **not** an anonymity network. Anyone seeding pirated or illegal files exposes their own IP/server directly to rights holders, ISP DMCA notices, and law enforcement.
+- **Respecting Real Creators & Rights Holders:**
+  - LocalPeer computes a **first-seen perceptual hash (`pHash`)** to detect stolen re-uploads (`⚠ Earlier Original Detected`) and redirect viewers back to the genuine original creator.
+  - Rights holders can send cryptographically signed **`DisputeNotice`** takedown/attribution requests directly to a creator's **Studio → 4. Community → Dispute Inbox**.
+  - Normal viewers **never** accidentally co-seed pirated movies from strangers because Auto-Pinning ONLY caches channels you explicitly subscribed to.
+
+### Neutral Software & Limitation of Liability
+LocalPeer is **100% free, open-source (`MIT OR Apache-2.0`), zero-server software** — just like a web browser, VLC, OBS Studio, Git, or qBittorrent:
+- **Zero Central Hosting or Search Index:** LocalPeer developers do **not** host, store, index, moderate, or transmit third-party user videos on central servers.
+- **0% Platform Cut:** LocalPeer developers earn **\$0** from any user's uploads, sponsors, tips, or memberships.
+- **No Liability for Independent Third-Party Use:** Every user and publisher is solely responsible for ensuring their own broadcasts and files comply with applicable copyright and local laws. LocalPeer and its contributors are not responsible or liable for content created, stored, or shared by independent users.
+
+---
+
+## 7. Reporting Illegal Content & Emergency Resources
 
 Because LocalPeer is **direct P2P software (NOT Tor anonymity)** and has **zero central hosting servers**:
 - **LocalPeer developers do not host, store, or control third-party videos** and cannot delete files from someone else's personal computer.

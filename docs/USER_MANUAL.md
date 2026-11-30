@@ -41,7 +41,7 @@
 | **Ep 6** | Anti-Impersonation — Free `✓ Verified @domain`, Lookalike Shield & `pHash` | 46s | [Watch Ep 6 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/e2f2e2bd5314e3533c6018d30b9e9ce083359af45b2ed2d0c7f508b97c2a001d) |
 | **Ep 7** | 100% Offline AI Studio — Whisper Captions, Transcript Search & 9 MCP Tools | 45s | [Watch Ep 7 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/b43bda4c929d8a08e70cd11a9380709db8bad8ef642de8e24fa742db32565203) |
 | **Ep 8** | 24/7 Seedboxes & Scale — Mac Mini / Mini PC / Umbrel / Custom `iroh-relay` | 57s | [Watch Ep 8 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/0cbbd3fb2d4b50169c83cada4e576bb9ae748584da501d5187b47cf0a406b30b) |
-| **Ep 9** | Staying Safe on LocalPeer — Spotting Scammers, Family, Loved Ones & Workplace Safety | 1m 59s | [Watch Ep 9 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/7fcd95622410f36824cce9a2afd9ded1c25604f3a0dbc9604692b002fec05405) |
+| **Ep 9** | Staying Safe on LocalPeer — Scammers, Family, Workplace, Copyright & Legal Guide | 2m 35s | [Watch Ep 9 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/416e20b612968816f0b83e98979d05423a063f677b18bfc41356d15687a6b406) |
 
 ---
 

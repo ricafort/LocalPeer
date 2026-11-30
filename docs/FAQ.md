@@ -94,8 +94,12 @@ Just like a web browser, BitTorrent, OBS Studio, or Email, no zero-server open-s
 5. **Safe Auto-Pinning (You Never Accidentally Host Bad Files):** Your computer ONLY co-seeds channels you explicitly subscribed to — never random strangers. Plus, direct P2P QUIC is **not** Tor anonymity against law enforcement.
 6. **On-Device Advisory AI + Creator Moderation + `v0.5.0` Safety Upgrades:** Built-in local Advisory Spam/NSFW Shield, 1-click creator comment hiding (`HideCommentList`), and **`v0.5.0`** PIN-protected **Family/Kids Mode** + **Opt-In Composable Safety Labelers** (NSFW Safe Mode default, scam lists, and client-side illegal hash refusal lists).
 
-### Q: How do copyright disputes work without automated YouTube-style strike bots?
-LocalPeer has **zero automated copyright strikes or channel terminations**. Rights holders submit cryptographically signed `DisputeNotice` messages directly to the creator's **Studio → 4. Community → Dispute Inbox** for human-to-human resolution, backed by first-seen `pHash` provenance detection.
+### Q: Can users upload copyrighted movies, TV shows, or commercial music? Is LocalPeer liable if someone does?
+**No — users may NOT legally upload pirated movies, TV shows, sports streams, or copyrighted music they don't have rights to, and LocalPeer is NOT liable for third-party misuse:**
+- **Zero central servers does NOT suspend the law:** Every creator/uploader is solely responsible for publishing original, properly licensed, or lawful Fair Use content. Because direct P2P QUIC is **not** Tor anonymity, anyone seeding pirated movies exposes their own IP/server directly to rights holders and ISP DMCA notices.
+- **Innocent viewers are protected:** Auto-Pinning ONLY co-seeds channels you explicitly subscribed to — never random strangers' files.
+- **Neutral Software Safe Harbor (`MIT OR Apache-2.0`):** Just like VLC, OBS Studio, qBittorrent, Git, or a web browser, LocalPeer operates **zero central video servers**, **zero central search index**, and takes a **0% cut** of user monetization — developers never host, store, profit from, or control third-party media.
+- **Built-In Creator & Rights-Holder Protections:** LocalPeer includes first-seen **`pHash`** rip detection (`⚠ Earlier Original Detected`) and human-to-human cryptographically signed **`DisputeNotice`** messages delivered straight to **Studio → 4. Community → Dispute Inbox** (without automated bot strikes).
 
 ---
 

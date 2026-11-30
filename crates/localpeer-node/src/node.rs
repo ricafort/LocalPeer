@@ -2793,17 +2793,13 @@ async fn pull_peer_metadata_into_discovery(
     let mut creations_seen = 0usize;
     for rec in records {
         match rec {
-            SyncRecord::ChannelProfile(env) => {
-                if env.verify().is_ok() {
-                    handle = format_handle(&env.payload.slug, &env.author).ok();
-                    discovery.ingest_profile(env, source);
-                }
+            SyncRecord::ChannelProfile(env) if env.verify().is_ok() => {
+                handle = format_handle(&env.payload.slug, &env.author).ok();
+                discovery.ingest_profile(env, source);
             }
-            SyncRecord::CreationManifest(env) => {
-                if env.verify().is_ok() {
-                    discovery.ingest_creation(env, source);
-                    creations_seen += 1;
-                }
+            SyncRecord::CreationManifest(env) if env.verify().is_ok() => {
+                discovery.ingest_creation(env, source);
+                creations_seen += 1;
             }
             _ => {}
         }
@@ -2833,7 +2829,8 @@ fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 2);
-    for chunk in clean.as_bytes().chunks_exact(2) {
+    let (chunks, _) = clean.as_bytes().as_chunks::<2>();
+    for chunk in chunks {
         let s = std::str::from_utf8(chunk).ok()?;
         let val = u8::from_str_radix(s, 16).ok()?;
         out.push(val);

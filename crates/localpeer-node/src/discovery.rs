@@ -357,7 +357,7 @@ impl NetworkDiscoveryState {
             .values()
             .cloned()
             .collect();
-        list.sort_by(|a, b| b.payload.published_at.cmp(&a.payload.published_at));
+        list.sort_by_key(|c| std::cmp::Reverse(c.payload.published_at));
         list
     }
 
