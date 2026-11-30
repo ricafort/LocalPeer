@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.4.2+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+> **Version:** `v0.4.4+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
