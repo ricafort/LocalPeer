@@ -819,7 +819,7 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
     );
     assert!(analytics["swarm_health"]["peers_by_source"]["lan_mdns"].is_u64());
 
-    // 22. Layer-2 Official Domain Verification Kit + Offline `.well-known/localpeer.json` & DNS TXT Verification:
+    // 22. Layer-2 Official Verification Kit + Offline Project Pages, GitHub README & DNS TXT Verification:
     let kit: serde_json::Value = client
         .get(format!("{base}/api/domain-verify/kit?domain=https://ricafort.github.io/LocalPeer"))
         .send()
@@ -828,36 +828,51 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         .json()
         .await
         .expect("kit json");
-    assert_eq!(kit["domain"].as_str(), Some("ricafort.github.io"));
+    assert_eq!(kit["domain"].as_str(), Some("ricafort.github.io/LocalPeer"));
+    assert_eq!(kit["host"].as_str(), Some("ricafort.github.io"));
     assert_eq!(kit["dns_txt_host"].as_str(), Some("_localpeer.ricafort.github.io"));
+    assert_eq!(
+        kit["well_known_url"].as_str(),
+        Some("https://ricafort.github.io/LocalPeer/.well-known/localpeer.json")
+    );
     let wk_json = kit["well_known_json"].as_str().expect("well_known_json").to_string();
     let dns_txt_val = kit["dns_txt_value"].as_str().expect("dns_txt_value").to_string();
+    let readme_md = kit["readme_badge_md"].as_str().expect("readme_badge_md").to_string();
 
-    // Serve the signed `/.well-known/localpeer.json` from a 100% offline local `127.0.0.1` server.
+    // Serve signed `/.well-known/localpeer.json` AND `/README.md` from a 100% offline `127.0.0.1` server.
     let wk_clone = wk_json.clone();
-    let wk_app = axum::Router::new().route(
-        "/.well-known/localpeer.json",
-        axum::routing::get(move || {
-            let body = wk_clone.clone();
-            async move {
-                (
-                    [(axum::http::header::CONTENT_TYPE, "application/json")],
-                    body,
-                )
-            }
-        }),
-    );
+    let readme_clone = readme_md.clone();
+    let wk_app = axum::Router::new()
+        .route(
+            "/.well-known/localpeer.json",
+            axum::routing::get(move || {
+                let body = wk_clone.clone();
+                async move {
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        body,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/README.md",
+            axum::routing::get(move || {
+                let body = readme_clone.clone();
+                async move { ([(axum::http::header::CONTENT_TYPE, "text/plain")], body) }
+            }),
+        );
     let wk_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let wk_addr = wk_listener.local_addr().unwrap();
     let wk_handle = tokio::spawn(async move {
         let _ = axum::serve(wk_listener, wk_app).await;
     });
 
-    // Valid `.well-known/localpeer.json` MUST verify cleanly!
+    // Valid `.well-known/localpeer.json` on GitHub Project Pages MUST verify cleanly!
     let wk_ok: serde_json::Value = client
         .post(format!("{base}/api/domain-verify/check"))
         .json(&serde_json::json!({
-            "domain": "ricafort.github.io",
+            "domain": "ricafort.github.io/LocalPeer",
             "custom_base_url": format!("http://{wk_addr}")
         }))
         .send()
@@ -867,6 +882,22 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         .await
         .expect("wk ok json");
     assert_eq!(wk_ok["verified"].as_bool(), Some(true));
+
+    // GitHub README verification (`github.com/<owner>/<repo>`) MUST verify offline when README contains ChannelId!
+    let gh_ok: serde_json::Value = client
+        .post(format!("{base}/api/domain-verify/check"))
+        .json(&serde_json::json!({
+            "domain": "github.com/ricafort/LocalPeer",
+            "custom_base_url": format!("http://{wk_addr}")
+        }))
+        .send()
+        .await
+        .expect("check github readme")
+        .json()
+        .await
+        .expect("gh ok json");
+    assert_eq!(gh_ok["verified"].as_bool(), Some(true));
+    assert_eq!(gh_ok["method"].as_str(), Some("github_readme"));
 
     // Wrong domain MUST fail cryptographic `VanityDomainProof` check!
     let wk_wrong_domain: serde_json::Value = client

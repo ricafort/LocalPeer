@@ -337,12 +337,13 @@ pub async fn build_studio_router_with_shutdown(
         }
     });
 
+    let persisted_verified = load_verified_domains(daemon.node().data_dir());
     let state = Arc::new(UiState {
         daemon,
         search,
         top_encoder,
         imported_subs: RwLock::new(Vec::new()),
-        verified_domains: RwLock::new(HashMap::new()),
+        verified_domains: RwLock::new(persisted_verified),
         rtmp_ingest: tokio::sync::Mutex::new(None),
         lan_companion: tokio::sync::Mutex::new(None),
         shutdown_tx,
@@ -1551,11 +1552,11 @@ async fn api_update_profile(
     match res {
         Ok(mut env) => {
             if let Some(ref raw_dom) = body.vanity_domain {
-                let normalized = normalize_domain_name(raw_dom);
+                let normalized = normalize_verification_target(raw_dom).map(|t| t.display_target);
                 if !raw_dom.trim().is_empty() && normalized.is_none() {
                     return (
                         StatusCode::BAD_REQUEST,
-                        "invalid domain (use e.g. ricafort.github.io or mychannel.com)",
+                        "invalid address (examples: github.com/yourname/repo, yourname.github.io/Repo, or yourdomain.com)",
                     )
                         .into_response();
                 }
@@ -6165,6 +6166,184 @@ pub fn normalize_domain_name(raw: &str) -> Option<String> {
     Some(host_no_port.to_string())
 }
 
+/// Normalized verification target supporting:
+/// - Bare domains (`yourdomain.com`, `ricafort.github.io`)
+/// - Project GitHub/GitLab/Codeberg Pages (`ricafort.github.io/LocalPeer`)
+/// - GitHub Repos or Profile READMEs (`github.com/ricafort/LocalPeer`, `github.com/ricafort`)
+///
+/// Why preserve exact case on `path_prefix`: GitHub Pages project URLs (`/LocalPeer`) and
+/// `raw.githubusercontent.com` paths are case-sensitive, whereas DNS hostnames are case-insensitive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NormalizedVerificationTarget {
+    pub host: String,
+    pub path_prefix: Option<String>,
+    pub display_target: String,
+    pub well_known_url: String,
+    pub github_raw_readme_url: Option<String>,
+    pub target_kind: &'static str,
+}
+
+/// Normalize a creator-entered domain, Project Pages URL, or GitHub repo/profile URL.
+pub fn normalize_verification_target(raw: &str) -> Option<NormalizedVerificationTarget> {
+    let mut s = raw.trim().trim_start_matches('@').to_string();
+    for prefix in ["https://", "http://", "HTTPS://", "HTTP://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+            break;
+        }
+    }
+    // Strip query string / fragment and trailing slashes.
+    let without_frag = s.split('#').next().unwrap_or("");
+    let without_query = without_frag.split('?').next().unwrap_or("");
+    let trimmed = without_query.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (raw_host, raw_path) = match trimmed.split_once('/') {
+        Some((h, p)) => (h, Some(p)),
+        None => (trimmed, None),
+    };
+    let mut host = normalize_domain_name(raw_host)?;
+    if host == "www.github.com" {
+        host = "github.com".to_string();
+    }
+
+    let path_prefix = if let Some(p) = raw_path {
+        let mut segs = Vec::new();
+        for seg in p.split('/').filter(|part| !part.is_empty()) {
+            if seg == "."
+                || seg == ".."
+                || seg.len() > 80
+                || !seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return None;
+            }
+            segs.push(seg);
+        }
+        if segs.len() > 4 {
+            return None;
+        }
+        if segs.is_empty() {
+            None
+        } else {
+            let joined = segs.join("/");
+            if joined.len() > 120 {
+                return None;
+            }
+            Some(joined)
+        }
+    } else {
+        None
+    };
+
+    // Detect `github.com/<owner>` (profile README repo `<owner>/<owner>`) or `github.com/<owner>/<repo>`.
+    let github_raw_readme_url = if host == "github.com" {
+        let segs: Vec<&str> = path_prefix
+            .as_deref()
+            .map(|p| p.split('/').collect())
+            .unwrap_or_default();
+        match segs.as_slice() {
+            [owner] => Some(format!(
+                "https://raw.githubusercontent.com/{owner}/{owner}/HEAD/README.md"
+            )),
+            [owner, repo] => Some(format!(
+                "https://raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md"
+            )),
+            _ => return None,
+        }
+    } else {
+        None
+    };
+
+    let display_target = match &path_prefix {
+        Some(p) => format!("{host}/{p}"),
+        None => host.clone(),
+    };
+    let well_known_url = format!("https://{display_target}/.well-known/localpeer.json");
+    let target_kind = if github_raw_readme_url.is_some() {
+        "github_readme"
+    } else if path_prefix.is_some() {
+        "project_pages"
+    } else {
+        "domain"
+    };
+
+    Some(NormalizedVerificationTarget {
+        host,
+        path_prefix,
+        display_target,
+        well_known_url,
+        github_raw_readme_url,
+        target_kind,
+    })
+}
+
+/// Load persisted verified-domain mappings from `<data_dir>/verified_domains.json` so
+/// creators keep their green `✓ Verified` badge across app restarts.
+fn load_verified_domains(data_dir: &StdPath) -> HashMap<ChannelId, String> {
+    let path = data_dir.join("verified_domains.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(raw) = serde_json::from_str::<HashMap<String, String>>(&text) else {
+        return HashMap::new();
+    };
+    raw.into_iter()
+        .filter_map(|(hex, dom)| ChannelId::from_hex(&hex).ok().map(|ch| (ch, dom)))
+        .collect()
+}
+
+/// Persist verified domains to `<data_dir>/verified_domains.json` (best-effort local cache).
+async fn record_verified_domain(state: &UiState, ch: ChannelId, domain: String) {
+    let snapshot: HashMap<String, String> = {
+        let mut map = state.verified_domains.write().await;
+        map.insert(ch, domain);
+        map.iter().map(|(k, v)| (k.to_hex(), v.clone())).collect()
+    };
+    let path = state.daemon.node().data_dir().join("verified_domains.json");
+    if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+        let _ = tokio::fs::write(path, json).await;
+    }
+}
+
+/// Live DNS-over-HTTPS TXT lookup for `_localpeer.<host>` (`v=lp1; id=<64-hex>`).
+///
+/// Why Cloudflare DoH JSON: requires zero extra OS/C DNS crates while letting Option B
+/// (Custom Domain DNS TXT) verify live in 1 click from Windows, macOS, and Linux.
+async fn check_live_dns_txt(
+    client: &reqwest::Client,
+    host: &str,
+    target_ch: &ChannelId,
+) -> Option<bool> {
+    let url = format!("https://cloudflare-dns.com/dns-query?name=_localpeer.{host}&type=TXT");
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/dns-json")
+        .timeout(std::time::Duration::from_secs(4))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let answers = body.get("Answer")?.as_array()?;
+    for ans in answers {
+        let Some(raw) = ans.get("data").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        // DNS TXT JSON answers wrap chunks in quotes (e.g. `"v=lp1; id=..."` or `"part1" "part2"`).
+        let unquoted = raw.replace("\" \"", "").trim_matches('"').to_string();
+        if parse_dns_txt_record(&unquoted).is_ok_and(|parsed| parsed == *target_ch) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 #[derive(Deserialize)]
 struct DomainKitQuery {
     #[serde(default)]
@@ -6179,7 +6358,7 @@ async fn api_domain_verify_kit(
 ) -> impl IntoResponse {
     let (handle, _, _, _, _, _) = current_local_profile(&state).await;
     let ch_hex = state.daemon.node().channel_id().to_hex();
-    let domain = if q.domain.trim().is_empty() {
+    let raw_input = if q.domain.trim().is_empty() {
         state
             .daemon
             .node()
@@ -6191,22 +6370,21 @@ async fn api_domain_verify_kit(
             .and_then(|p| p.payload.vanity_domain)
             .unwrap_or_else(|| "yourdomain.com".to_string())
     } else {
-        match normalize_domain_name(&q.domain) {
-            Some(d) => d,
-            None => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    "invalid domain (example: ricafort.github.io or mychannel.com)",
-                )
-                    .into_response();
-            }
-        }
+        q.domain.clone()
+    };
+
+    let Some(target) = normalize_verification_target(&raw_input) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "invalid address (examples: github.com/yourname/repo, yourname.github.io/Repo, or yourdomain.com)",
+        )
+            .into_response();
     };
 
     let Ok((dns_txt, proof_cbor_hex, well_known_json)) = state
         .daemon
         .node()
-        .generate_domain_verification_proof(&domain)
+        .generate_domain_verification_proof(&target.display_target)
     else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -6215,17 +6393,29 @@ async fn api_domain_verify_kit(
             .into_response();
     };
 
-    let readme_badge_md = format!(
-        "**Official LocalPeer Channel:** `{handle}` (`@{domain}`)  \n**Permanent ChannelId:** `{ch_hex}`  \n*Verify at `https://{domain}/.well-known/localpeer.json`*"
-    );
+    let readme_badge_md = if target.github_raw_readme_url.is_some() {
+        format!(
+            "**Official LocalPeer Channel:** `{handle}` (`@{}`)  \n**Permanent ChannelId:** `{ch_hex}`  \n`{dns_txt}`",
+            target.display_target
+        )
+    } else {
+        format!(
+            "**Official LocalPeer Channel:** `{handle}` (`@{}`)  \n**Permanent ChannelId:** `{ch_hex}`  \n*Verify at `{}`*",
+            target.display_target, target.well_known_url
+        )
+    };
 
     Json(serde_json::json!({
-        "domain": domain,
+        "domain": target.display_target,
+        "host": target.host,
+        "target_kind": target.target_kind,
+        "is_github_repo": target.github_raw_readme_url.is_some(),
+        "github_readme_url": target.github_raw_readme_url,
         "handle": handle,
         "channel_id": ch_hex,
-        "dns_txt_host": format!("_localpeer.{domain}"),
+        "dns_txt_host": format!("_localpeer.{}", target.host),
         "dns_txt_value": dns_txt,
-        "well_known_url": format!("https://{domain}/.well-known/localpeer.json"),
+        "well_known_url": target.well_known_url,
         "well_known_json": well_known_json,
         "proof_cbor_hex": proof_cbor_hex,
         "readme_badge_md": readme_badge_md,
@@ -6246,15 +6436,22 @@ struct DomainVerifyCheckBody {
     dns_txt_override: Option<String>,
 }
 
-/// Cryptographically verify a channel's Layer-2 domain binding via `/.well-known/localpeer.json`
-/// (Ed25519 `SignedEnvelope<VanityDomainProof>` + matching `ChannelId`) or DNS TXT (`v=lp1; id=...`).
+/// Cryptographically verify a channel's Layer-2 identity binding via:
+/// 1. GitHub README (`github.com/<owner>` or `github.com/<owner>/<repo>`),
+/// 2. Website / GitHub Project Pages (`/.well-known/localpeer.json`), OR
+/// 3. Live DNS TXT (`_localpeer.<host>` -> `v=lp1; id=<channel_id>`).
 async fn api_domain_verify_check(
     State(state): State<Arc<UiState>>,
     Json(body): Json<DomainVerifyCheckBody>,
 ) -> impl IntoResponse {
-    let Some(domain) = normalize_domain_name(&body.domain) else {
-        return (StatusCode::BAD_REQUEST, "invalid domain").into_response();
+    let Some(target) = normalize_verification_target(&body.domain) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "invalid address (examples: github.com/yourname/repo, yourname.github.io/Repo, or yourdomain.com)",
+        )
+            .into_response();
     };
+    let domain = target.display_target.clone();
     let target_ch = match body.channel_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(hex) => match ChannelId::from_hex(hex) {
             Ok(ch) => ch,
@@ -6263,15 +6460,11 @@ async fn api_domain_verify_check(
         None => state.daemon.node().channel_id(),
     };
 
-    // Fast path: explicit DNS TXT record verification (`v=lp1; id=<hex>`).
+    // Fast path 1: explicit DNS TXT record verification (`v=lp1; id=<hex>`).
     if let Some(ref raw_txt) = body.dns_txt_override {
         let matched = parse_dns_txt_record(raw_txt).is_ok_and(|parsed| parsed == target_ch);
         if matched {
-            state
-                .verified_domains
-                .write()
-                .await
-                .insert(target_ch, domain.clone());
+            record_verified_domain(&state, target_ch, domain.clone()).await;
         }
         return Json(serde_json::json!({
             "verified": matched,
@@ -6286,9 +6479,18 @@ async fn api_domain_verify_check(
         .into_response();
     }
 
-    // Security: `custom_base_url` is strictly restricted to loopback `127.0.0.1` so arbitrary SSRF is impossible.
-    let fetch_url = if let Some(ref custom) = body.custom_base_url {
-        let trimmed = custom.trim().trim_end_matches('/');
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("LocalPeer-Verifier/0.4")
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+
+    // Validate optional loopback-only test base URL before branching (prevents SSRF).
+    let custom_loopback = if let Some(ref custom) = body.custom_base_url {
+        let trimmed = custom.trim().trim_end_matches('/').to_string();
         if !trimmed.starts_with("http://127.0.0.1:") {
             return (
                 StatusCode::BAD_REQUEST,
@@ -6296,86 +6498,161 @@ async fn api_domain_verify_check(
             )
                 .into_response();
         }
-        format!("{trimmed}/.well-known/localpeer.json")
+        Some(trimmed)
     } else {
-        format!("https://{domain}/.well-known/localpeer.json")
+        None
     };
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
+    // Fast path 2: GitHub Repo or Profile README verification (`github.com/<owner>[/<repo>]`).
+    if let Some(ref raw_readme_url) = target.github_raw_readme_url {
+        let fetch_url = match &custom_loopback {
+            Some(base) => format!("{base}/README.md"),
+            None => raw_readme_url.clone(),
+        };
+        let resp = match client.get(&fetch_url).send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                return Json(serde_json::json!({
+                    "verified": false,
+                    "domain": domain,
+                    "method": "github_readme",
+                    "message": format!(
+                        "Could not read {fetch_url} (HTTP {}). Make sure the GitHub repository is public and has a README.md file.",
+                        r.status().as_u16()
+                    ),
+                }))
+                .into_response();
+            }
+            Err(e) => {
+                return Json(serde_json::json!({
+                    "verified": false,
+                    "domain": domain,
+                    "method": "github_readme",
+                    "message": format!("Could not reach {fetch_url}: {e}"),
+                }))
+                .into_response();
+            }
+        };
 
-    let resp = match client.get(&fetch_url).send().await {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
-            return Json(serde_json::json!({
-                "verified": false,
-                "domain": domain,
-                "method": "well_known",
-                "message": format!("Could not find {fetch_url} (HTTP {}). Upload localpeer.json there first.", r.status().as_u16()),
-            }))
-            .into_response();
+        let readme_text = resp.text().await.unwrap_or_default().to_ascii_lowercase();
+        let ch_hex = target_ch.to_hex().to_ascii_lowercase();
+        let verified = readme_text.contains(&ch_hex);
+        if verified {
+            record_verified_domain(&state, target_ch, domain.clone()).await;
         }
-        Err(e) => {
-            return Json(serde_json::json!({
-                "verified": false,
-                "domain": domain,
-                "method": "well_known",
-                "message": format!("Could not reach {fetch_url}: {e}"),
-            }))
-            .into_response();
-        }
-    };
-
-    let Ok(doc) = resp.json::<serde_json::Value>().await else {
         return Json(serde_json::json!({
-            "verified": false,
+            "verified": verified,
             "domain": domain,
-            "method": "well_known",
-            "message": "Invalid JSON at /.well-known/localpeer.json",
+            "method": "github_readme",
+            "message": if verified {
+                format!("✓ Verified @{domain} via your public GitHub README!")
+            } else {
+                format!(
+                    "Found README.md at {fetch_url}, but it doesn't contain your ChannelId yet. Paste the Markdown snippet from Step 2 into README.md, commit/push, and click Verify Live Now again."
+                )
+            }
         }))
         .into_response();
-    };
-
-    let json_ch_matches = doc["channel_id"]
-        .as_str()
-        .and_then(|s| ChannelId::from_hex(s).ok())
-        .is_some_and(|c| c == target_ch);
-
-    // If a signed Ed25519 `VanityDomainProof` CBOR hex is present, cryptographically verify it too!
-    let proof_ok = match doc["proof_cbor_hex"].as_str() {
-        Some(hex) => localpeer_node::LocalPeerNode::verify_domain_proof_cbor_hex(
-            hex,
-            &target_ch,
-            &domain,
-        ),
-        None => true,
-    };
-
-    let verified = json_ch_matches && proof_ok;
-    if verified {
-        state
-            .verified_domains
-            .write()
-            .await
-            .insert(target_ch, domain.clone());
     }
 
-    Json(serde_json::json!({
-        "verified": verified,
-        "domain": domain,
-        "method": "well_known",
-        "message": if verified {
-            format!("Cryptographically verified @{domain} via /.well-known/localpeer.json!")
-        } else {
-            "Verification failed: channel_id or Ed25519 proof signature did not match this channel.".to_string()
+    // Path 3: Website / GitHub Project Pages (`/.well-known/localpeer.json`).
+    let fetch_url = match &custom_loopback {
+        Some(base) => format!("{base}/.well-known/localpeer.json"),
+        None => target.well_known_url.clone(),
+    };
+
+    let wk_result = client.get(&fetch_url).send().await;
+    match wk_result {
+        Ok(r) if r.status().is_success() => {
+            let Ok(doc) = r.json::<serde_json::Value>().await else {
+                return Json(serde_json::json!({
+                    "verified": false,
+                    "domain": domain,
+                    "method": "well_known",
+                    "message": format!("Invalid JSON at {fetch_url}"),
+                }))
+                .into_response();
+            };
+
+            let json_ch_matches = doc["channel_id"]
+                .as_str()
+                .and_then(|s| ChannelId::from_hex(s).ok())
+                .is_some_and(|c| c == target_ch);
+
+            // Accept an Ed25519 VanityDomainProof signed for either the full Project Pages path
+            // (`ricafort.github.io/LocalPeer`) OR its bare host (`ricafort.github.io`).
+            let proof_ok = match doc["proof_cbor_hex"].as_str() {
+                Some(hex) => {
+                    localpeer_node::LocalPeerNode::verify_domain_proof_cbor_hex(
+                        hex,
+                        &target_ch,
+                        &target.display_target,
+                    ) || localpeer_node::LocalPeerNode::verify_domain_proof_cbor_hex(
+                        hex,
+                        &target_ch,
+                        &target.host,
+                    )
+                }
+                None => true,
+            };
+
+            let verified = json_ch_matches && proof_ok;
+            if verified {
+                record_verified_domain(&state, target_ch, domain.clone()).await;
+            }
+            Json(serde_json::json!({
+                "verified": verified,
+                "domain": domain,
+                "method": "well_known",
+                "message": if verified {
+                    format!("✓ Cryptographically verified @{domain} via /.well-known/localpeer.json!")
+                } else {
+                    "Verification failed: channel_id or Ed25519 proof signature in localpeer.json did not match this channel.".to_string()
+                }
+            }))
+            .into_response()
         }
-    }))
-    .into_response()
+        other => {
+            // Path 4: If `/.well-known/localpeer.json` isn't found on a bare custom domain (live mode),
+            // automatically check `_localpeer.<host>` TXT via DNS-over-HTTPS so Option B works in 1 click!
+            if custom_loopback.is_none()
+                && target.path_prefix.is_none()
+                && check_live_dns_txt(&client, &target.host, &target_ch).await == Some(true)
+            {
+                record_verified_domain(&state, target_ch, domain.clone()).await;
+                return Json(serde_json::json!({
+                    "verified": true,
+                    "domain": domain,
+                    "method": "dns_txt",
+                    "message": format!("✓ Verified @{domain} via live DNS TXT record (_localpeer.{})!", target.host),
+                }))
+                .into_response();
+            }
+
+            let base_err = match other {
+                Ok(r) => format!("Could not find {fetch_url} (HTTP {}).", r.status().as_u16()),
+                Err(e) => format!("Could not reach {fetch_url}: {e}."),
+            };
+            let hint = if target.host.ends_with(".github.io") && target.path_prefix.is_none() {
+                format!(
+                    " Tip: If your GitHub Pages site is a project repo (like {}/RepoName), include /RepoName in the box above — or enter github.com/username/repo to verify in 30 seconds via your GitHub README!",
+                    target.host
+                )
+            } else if target.host.ends_with(".github.io") {
+                " Tip: Make sure you uploaded both docs/.well-known/localpeer.json and an empty docs/.nojekyll file, and wait ~60s for GitHub Pages to finish deploying.".to_string()
+            } else {
+                " Upload localpeer.json there (Website tab) or add the _localpeer TXT record (DNS tab), then click Verify Live Now.".to_string()
+            };
+
+            Json(serde_json::json!({
+                "verified": false,
+                "domain": domain,
+                "method": "well_known",
+                "message": format!("{base_err}{hint}"),
+            }))
+            .into_response()
+        }
+    }
 }
 
 // ============================================================================

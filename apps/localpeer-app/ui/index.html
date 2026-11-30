@@ -1587,45 +1587,72 @@
             <span class="pill" id="domain-verify-pill">Layer 1: @handle#tag</span>
           </div>
           <p class="muted" style="margin-top:6px">
-            Because LocalPeer has zero central username servers, anyone can type a similar display name—but <strong>nobody can steal your <code>#tag</code>, subscribers, or verified domain</strong>.
-            Link your free GitHub Pages site (<code>username.github.io</code>) or custom domain below in 60 seconds to earn a cryptographic <code>✓ Verified @domain</code> badge!
+            Because LocalPeer has zero central username servers, anyone can type a similar display name—but <strong>nobody can steal your <code>#tag</code>, subscribers, or verified badge</strong>.
+            <strong>Pick just ONE of the 3 easy methods below</strong> (you do <em>not</em> need all three!).
           </p>
-          <div class="row" style="margin-top:10px">
-            <input id="prof-vanity-domain" class="mono" placeholder="e.g. ricafort.github.io or yourdomain.com" style="flex:1;min-width:240px" />
+
+          <!-- Beginner-friendly 1-of-3 method selector -->
+          <div class="row" id="verify-method-tabs" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm" id="vtab-github" data-vtab="github">1. GitHub README (Easiest · 30s)</button>
+            <button type="button" class="btn secondary sm" id="vtab-website" data-vtab="website">2. GitHub Pages / Website</button>
+            <button type="button" class="btn secondary sm" id="vtab-dns" data-vtab="dns">3. Custom Domain (DNS TXT)</button>
+          </div>
+
+          <div class="muted" id="verify-method-hint" style="margin-top:8px;font-size:12.5px">
+            <strong>Step 1:</strong> Enter your public GitHub repo or profile (e.g. <code>github.com/yourname/yourrepo</code>) and click <strong>Save &amp; Generate Proof</strong>.
+          </div>
+
+          <div class="row" style="margin-top:8px">
+            <input id="prof-vanity-domain" class="mono" placeholder="e.g. github.com/ricafort/LocalPeer or ricafort.github.io/LocalPeer" style="flex:1;min-width:260px" />
             <button class="btn sm" id="btn-generate-domain-kit">1. Save &amp; Generate Proof</button>
             <button class="btn secondary sm" id="btn-check-domain-live">2. Verify Live Now</button>
           </div>
-          <div class="muted" id="domain-verify-status" style="margin-top:8px"></div>
+          <div id="domain-verify-status" style="margin-top:8px;font-size:13px;color:var(--muted)"></div>
 
           <div id="domain-kit-box" style="display:none;margin-top:14px">
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
-              <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
-                <strong style="font-size:13px;color:var(--emerald)">Option A · Free GitHub Pages / Any Website (Easiest)</strong>
-                <p class="muted" style="margin:6px 0">Download this signed file and place it at <code id="kit-wk-url">https://.../.well-known/localpeer.json</code> (for GitHub Pages, put it inside <code>docs/.well-known/localpeer.json</code>).</p>
-                <div class="row" style="margin-top:8px">
-                  <button class="btn sm" id="btn-download-wk-json">Download localpeer.json</button>
-                  <button class="btn secondary sm" id="btn-copy-wk-json">Copy JSON</button>
-                </div>
+            <!-- Panel 1: GitHub README (Easiest, zero GitHub Pages or DNS needed) -->
+            <div id="vpanel-github" style="background:var(--surface-2);border:1px solid rgba(16,185,129,0.4);border-radius:10px;padding:14px">
+              <strong style="font-size:13.5px;color:var(--emerald)">Method 1 · Verify via Your GitHub README (No Website Needed!)</strong>
+              <ol class="muted" style="margin:8px 0 8px 18px;padding:0;line-height:1.6">
+                <li>Make sure the box above has your public repo or profile (e.g. <code>github.com/yourname/yourrepo</code> or <code>github.com/yourname</code>).</li>
+                <li>Click <strong>Copy Markdown Snippet</strong> below, paste it anywhere in your repository's <code>README.md</code>, and save/commit on GitHub.</li>
+                <li>Click <strong>2. Verify Live Now</strong> above — LocalPeer checks your public <code>README.md</code> automatically!</li>
+              </ol>
+              <textarea id="kit-readme-md" class="mono" rows="3" readonly style="margin-top:4px"></textarea>
+              <div class="row" style="margin-top:8px">
+                <button class="btn sm" id="btn-copy-readme-md">Copy Markdown Snippet</button>
               </div>
-              <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
-                <strong style="font-size:13px;color:var(--cyan)">Option B · Custom Domain DNS TXT Record</strong>
-                <p class="muted" style="margin:6px 0">In your DNS registrar (Cloudflare, Namecheap, etc.), add one TXT record:</p>
-                <div class="row" style="margin-top:6px">
-                  <input id="kit-dns-host" class="mono" readonly style="flex:1" />
-                  <button class="btn secondary sm" id="btn-copy-dns-host">Copy Host</button>
-                </div>
-                <div class="row" style="margin-top:6px">
-                  <input id="kit-dns-val" class="mono" readonly style="flex:1" />
-                  <button class="btn secondary sm" id="btn-copy-dns-val">Copy TXT</button>
-                </div>
+            </div>
+
+            <!-- Panel 2: Website / GitHub Pages (.well-known/localpeer.json) -->
+            <div id="vpanel-website" style="display:none;background:var(--surface-2);border:1px solid rgba(34,211,238,0.4);border-radius:10px;padding:14px">
+              <strong style="font-size:13.5px;color:var(--cyan)">Method 2 · Verify via GitHub Pages or Any Website</strong>
+              <ol class="muted" style="margin:8px 0 8px 18px;padding:0;line-height:1.6">
+                <li>If your GitHub Pages site is a <strong>project repo</strong> (like <code>ricafort.github.io/LocalPeer</code>), make sure to include <code>/RepoName</code> in the box above!</li>
+                <li>Click <strong>Download localpeer.json</strong> below and upload it so it's reachable at <code id="kit-wk-url">https://.../.well-known/localpeer.json</code> (on GitHub Pages: put it in <code>docs/.well-known/localpeer.json</code> alongside an empty <code>docs/.nojekyll</code> file).</li>
+                <li>Wait ~60 seconds for GitHub Pages to deploy, then click <strong>2. Verify Live Now</strong> above!</li>
+              </ol>
+              <div class="row" style="margin-top:8px">
+                <button class="btn sm" id="btn-download-wk-json">Download localpeer.json</button>
+                <button class="btn secondary sm" id="btn-copy-wk-json">Copy JSON</button>
               </div>
-              <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px">
-                <strong style="font-size:13px">Option C · GitHub README / Bio Identity Proof</strong>
-                <p class="muted" style="margin:6px 0">Paste your exact handle + ChannelId into your GitHub README or social bios:</p>
-                <textarea id="kit-readme-md" class="mono" rows="3" readonly style="margin-top:4px"></textarea>
-                <div class="row" style="margin-top:6px">
-                  <button class="btn secondary sm" id="btn-copy-readme-md">Copy Markdown Snippet</button>
-                </div>
+            </div>
+
+            <!-- Panel 3: Custom Domain DNS TXT Record -->
+            <div id="vpanel-dns" style="display:none;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px">
+              <strong style="font-size:13.5px;color:var(--text)">Method 3 · Verify via Custom Domain DNS TXT Record</strong>
+              <ol class="muted" style="margin:8px 0 8px 18px;padding:0;line-height:1.6">
+                <li>Open your domain registrar's DNS page (Cloudflare, Namecheap, GoDaddy, etc.).</li>
+                <li>Add one new <strong>TXT</strong> record using the exact <strong>Host</strong> and <strong>Value</strong> below.</li>
+                <li>Wait 1–2 minutes for DNS to save, then click <strong>2. Verify Live Now</strong> above!</li>
+              </ol>
+              <div class="row" style="margin-top:6px">
+                <input id="kit-dns-host" class="mono" readonly style="flex:1" />
+                <button class="btn secondary sm" id="btn-copy-dns-host">Copy Host</button>
+              </div>
+              <div class="row" style="margin-top:6px">
+                <input id="kit-dns-val" class="mono" readonly style="flex:1" />
+                <button class="btn secondary sm" id="btn-copy-dns-val">Copy TXT</button>
               </div>
             </div>
           </div>
@@ -5441,12 +5468,47 @@
       }
     });
 
-    // === 1-Click Layer-2 Official Domain Verification Wizard ===
+    // === 1-Click Layer-2 Official Channel Verification Wizard (GitHub README, Website/Pages, DNS TXT) ===
     let latestDomainKit = null;
+    let activeVerifyTab = "github";
+
+    function selectVerifyTab(tab) {
+      if (!["github", "website", "dns"].includes(tab)) tab = "github";
+      activeVerifyTab = tab;
+      ["github", "website", "dns"].forEach((k) => {
+        const btn = document.getElementById(`vtab-${k}`);
+        const panel = document.getElementById(`vpanel-${k}`);
+        if (btn) btn.className = k === tab ? "btn sm" : "btn secondary sm";
+        if (panel) panel.style.display = k === tab ? "block" : "none";
+      });
+      const hint = document.getElementById("verify-method-hint");
+      const inp = document.getElementById("prof-vanity-domain");
+      if (tab === "github") {
+        if (hint) hint.innerHTML = "<strong>Step 1:</strong> Enter your public GitHub repo or profile (e.g. <code>github.com/yourname/yourrepo</code>) and click <strong>1. Save &amp; Generate Proof</strong>.";
+        if (inp) inp.placeholder = "e.g. github.com/ricafort/LocalPeer or github.com/yourname";
+      } else if (tab === "website") {
+        if (hint) hint.innerHTML = "<strong>Step 1:</strong> Enter your GitHub Pages site (include <code>/RepoName</code> for project sites, e.g. <code>ricafort.github.io/LocalPeer</code>) or any website, then click <strong>1. Save &amp; Generate Proof</strong>.";
+        if (inp) inp.placeholder = "e.g. ricafort.github.io/LocalPeer or yourdomain.com";
+      } else {
+        if (hint) hint.innerHTML = "<strong>Step 1:</strong> Enter your custom domain (e.g. <code>yourdomain.com</code>) and click <strong>1. Save &amp; Generate Proof</strong> to get your DNS TXT record.";
+        if (inp) inp.placeholder = "e.g. yourdomain.com";
+      }
+    }
+
+    document.querySelectorAll("#verify-method-tabs [data-vtab]").forEach((btn) => {
+      btn.addEventListener("click", () => selectVerifyTab(btn.dataset.vtab));
+    });
+    document.getElementById("prof-vanity-domain").addEventListener("input", (e) => {
+      const val = (e.target.value || "").trim().toLowerCase();
+      if (val.includes("github.com/")) selectVerifyTab("github");
+      else if (val.includes(".github.io")) selectVerifyTab("website");
+    });
+
     async function loadDomainVerifyKit(domain) {
       const out = document.getElementById("domain-verify-status");
       const res = await fetch(`/api/domain-verify/kit?domain=${encodeURIComponent(domain)}`);
       if (!res.ok) {
+        out.style.color = "#f59e0b";
         out.textContent = "Error: " + (await res.text());
         return null;
       }
@@ -5457,16 +5519,22 @@
       document.getElementById("kit-dns-host").value = kit.dns_txt_host;
       document.getElementById("kit-dns-val").value = kit.dns_txt_value;
       document.getElementById("kit-readme-md").value = kit.readme_badge_md;
+      if (kit.is_github_repo) selectVerifyTab("github");
+      else if (kit.target_kind === "project_pages" || kit.host.endsWith(".github.io")) selectVerifyTab("website");
       return kit;
     }
 
     document.getElementById("btn-generate-domain-kit").addEventListener("click", async () => {
       const rawDom = document.getElementById("prof-vanity-domain").value.trim();
       const out = document.getElementById("domain-verify-status");
-      if (!rawDom) { out.textContent = "Enter your GitHub Pages or domain first (e.g. ricafort.github.io)."; return; }
-      out.textContent = "Saving domain to signed ChannelProfile & generating proof...";
-      // Save claimed vanity_domain on profile so peers know which domain to verify.
-      await fetch("/api/profile", {
+      if (!rawDom) {
+        out.style.color = "#f59e0b";
+        out.textContent = "Enter your GitHub repo (github.com/user/repo), GitHub Pages (user.github.io/Repo), or domain first.";
+        return;
+      }
+      out.style.color = "var(--muted)";
+      out.textContent = "Saving verification address to your signed ChannelProfile & generating proof...";
+      const profRes = await fetch("/api/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -5476,9 +5544,18 @@
           vanity_domain: rawDom,
         }),
       });
+      if (!profRes.ok) {
+        out.style.color = "#f59e0b";
+        out.textContent = "Error: " + (await profRes.text());
+        return;
+      }
       const kit = await loadDomainVerifyKit(rawDom);
       if (kit) {
-        out.textContent = `Proof ready for @${kit.domain}! Upload localpeer.json (Option A) or add the DNS TXT record (Option B), then click 'Verify Live Now'.`;
+        document.getElementById("prof-vanity-domain").value = kit.domain;
+        out.style.color = "var(--cyan)";
+        out.textContent = kit.is_github_repo
+          ? `Proof ready for @${kit.domain}! Paste the Markdown snippet below into your GitHub README.md, then click '2. Verify Live Now'.`
+          : `Proof ready for @${kit.domain}! Follow the steps below, then click '2. Verify Live Now'.`;
         await refresh();
       }
     });
@@ -5486,8 +5563,15 @@
     document.getElementById("btn-check-domain-live").addEventListener("click", async () => {
       const rawDom = document.getElementById("prof-vanity-domain").value.trim();
       const out = document.getElementById("domain-verify-status");
-      if (!rawDom) { out.textContent = "Enter your domain first."; return; }
-      out.textContent = `Checking https://${rawDom}/.well-known/localpeer.json ...`;
+      if (!rawDom) {
+        out.style.color = "#f59e0b";
+        out.textContent = "Enter your GitHub repo, GitHub Pages site, or domain first.";
+        return;
+      }
+      out.style.color = "var(--muted)";
+      out.textContent = rawDom.toLowerCase().includes("github.com/")
+        ? `Checking public README.md at ${rawDom} ...`
+        : `Checking live verification proof for ${rawDom} ...`;
       const res = await fetch("/api/domain-verify/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5495,9 +5579,11 @@
       });
       if (res.ok) {
         const info = await res.json();
+        out.style.color = info.verified ? "var(--emerald)" : "#f59e0b";
         out.textContent = info.message;
         await refresh();
       } else {
+        out.style.color = "#f59e0b";
         out.textContent = "Error: " + (await res.text());
       }
     });
