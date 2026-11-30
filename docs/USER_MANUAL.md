@@ -31,7 +31,7 @@
 
 | Episode | Topic | Length | Direct P2P Watch Link (`#watch/<creator>/<blake3>`) |
 | :---: | :--- | :---: | :--- |
-| **Featured** | **Keep 100% — LocalPeer for Creators (0%-Cut Multi-Sponsors, Local AI & Ban Insurance)** | 2m 06s | [Watch Creator Overview in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/e9d5c1761223e52e8c59640b99b75cb9f267e9cee87031108c6321129f0fb876) |
+| **Featured** | **Keep 100% — LocalPeer for Creators (0 Min Subs, Multi-Sponsors, Local AI & Ban Insurance)** | 2m 10s | [Watch Creator Overview in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/36054fafb75aeac8b31cce3d63de64edf75f761640c09ce7f934dd82491c1a9f) |
 | **Ep 1** | Welcome to LocalPeer — Zero-Server P2P Tour & 3-Theme UI | 48s | [Watch Ep 1 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/4c6d0fffaa6a44ece33aa099c21e8836284d79c868e724c337488652ba73fc93) |
 | **Ep 2** | 60-Second Channel Insurance — `LP1-...` Key Backup & Lifeboat Link | 45s | [Watch Ep 2 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/4f108c68baaa9b22e13b569fecbb05d55a965887efca2d7cfcd3f30aedac84ba) |
 | **Ep 3** | Publishing 4K AV1, Multi-Quality Switcher & Takeout `.zip` Import | 50s | [Watch Ep 3 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/2e0ba9ff99767aa03dc8537e31bd6ec69c89093c068be2542c2ba27826d160ae) |
@@ -171,9 +171,15 @@ Open **Studio → Go Live (OBS / Web)**:
 
 ## 8. 0%-Cut Monetization: Multi-Sponsor Campaigns, Local-LLM Media Kit & Memberships
 
-LocalPeer is built as an **additive, 0%-cut revenue layer** you can stack *on top of* YouTube, Twitch, Patreon, or Gumroad—you keep 100% of your existing platform income while keeping 100% of everything you earn directly on LocalPeer.
+**Earn From Video #1 & Subscriber #1 (Zero Gatekeepers):** YouTube requires **500–1,000 subscribers and 3,000–4,000 watch hours** before letting you monetize (and Twitch requires Affiliate thresholds before taking 50%). On **LocalPeer, there are ZERO subscriber minimums and ZERO watch-hour gates**—you can stack **multiple sponsors, ad agencies, affiliate links, paid memberships, digital downloads, and direct tips on Day 1** right alongside YouTube and Twitch, while keeping **100% (0% platform cut)**.
 
 Open **Studio → 5. Earn**:
+
+### Beginner Quick-Start (Never Monetized Before? Start With Any of These 3 Examples)
+Inside **Studio → 5. Earn**, click any of the **1-Click Real-World Example** buttons to pre-fill the form and preview what viewers see:
+1. **Affiliate Link (Best Starting Point — 0 Subs Needed):** Sign up free for an affiliate program for gear or software you already use (Amazon Associates, B&H, web hosting, dev tools). Paste your referral link + discount code—every time a viewer buys through your link, that company pays you a 5%–30% commission.
+2. **Direct Brand Sponsor or Ad Agency (Highest Income — Stack Multiple!):** Brands or sponsor agencies pay you a flat fee (e.g., \$200–\$1,000+/month) to place their banner and promo code under your videos. Run Brand A on `#homelab` videos and Brand B on `#gaming` videos simultaneously.
+3. **Promote Your Own Tip Jar / Merch / Course (No Brand Needed!):** Link your own Ko-fi page, digital asset pack, or merch store right under every video in your catalog—100% yours.
 
 ### 1. Multi-Sponsor Campaigns (Run Multiple Brands & Agencies Simultaneously)
 - **Zero Video Re-Encoding:** Swap expired sponsor offers across 500 evergreen back-catalog videos in 1 second—without re-uploading or re-rendering a single MP4.

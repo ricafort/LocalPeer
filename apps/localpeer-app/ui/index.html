@@ -488,6 +488,14 @@
     .status-pill.scheduled { background: rgba(34, 211, 238, 0.15); color: var(--cyan); border: 1px solid rgba(34, 211, 238, 0.4); }
     .attrib-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 10px 0 12px; }
     .attrib-box { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font-size: 12.5px; }
+    .example-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 10px; }
+    .example-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 13px 14px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+    }
+    .example-card:hover { border-color: rgba(34, 211, 238, 0.55); }
+    .step-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+    .step-mini { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; font-size: 12.5px; }
     .comment-row { display: flex; gap: 11px; padding: 12px 0; border-bottom: 1px solid var(--border); align-items: flex-start; }
     .replies-nest { margin-left: 40px; padding-left: 12px; border-left: 2px solid var(--border); }
     .badge { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px; margin-left: 6px; }
@@ -1203,33 +1211,76 @@
         <div class="earn-hero">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
             <div>
-              <h3 style="margin:0;font-size:18px">Earn 100% Directly — Additional Income On Top of YouTube &amp; Twitch</h3>
+              <h3 style="margin:0;font-size:18px">Earn From Video #1 &amp; Subscriber #1 — Stack Unlimited Income Streams (0% Cut)</h3>
               <p class="muted" style="margin:4px 0 0">
-                Keep all your existing platform income and stack <strong>0%-cut sponsors, memberships, and direct tips</strong> across your LocalPeer catalog.
+                Unlike YouTube (which requires <strong>1,000 subs &amp; 4,000 watch hours</strong>), LocalPeer has <strong>zero minimums</strong>. Run <strong>multiple sponsors, ad agencies, affiliate links, paid memberships, asset drops, and direct tips all at the same time</strong>—and keep 100%.
               </p>
             </div>
-            <span class="pill online" style="font-weight:700">0% LocalPeer Platform Cut</span>
+            <span class="pill online" style="font-weight:700">0 Min Subs · Multiple Sponsors OK · 0% Cut</span>
           </div>
           <div class="earn-kpis">
             <div class="earn-kpi">
+              <div class="kpi-val">0 Subs</div>
+              <div class="kpi-lbl">Minimum Required</div>
+              <div class="kpi-sub">Earn from your very first video</div>
+            </div>
+            <div class="earn-kpi">
               <div class="kpi-val">0%</div>
               <div class="kpi-lbl">Platform Fee</div>
-              <div class="kpi-sub">You keep 100% of every deal</div>
+              <div class="kpi-sub">You keep 100% of every dollar</div>
             </div>
             <div class="earn-kpi">
               <div class="kpi-val" id="earn-kpi-sponsors">0</div>
-              <div class="kpi-lbl">Active Sponsors</div>
-              <div class="kpi-sub">Run multiple brands &amp; agencies</div>
+              <div class="kpi-lbl">Active Sponsors &amp; Ads</div>
+              <div class="kpi-sub">Add unlimited brands &amp; affiliates</div>
             </div>
             <div class="earn-kpi">
               <div class="kpi-val" id="earn-kpi-passes">0</div>
-              <div class="kpi-lbl">Member Passes</div>
-              <div class="kpi-sub">XChaCha20 encrypted access</div>
+              <div class="kpi-lbl">Paid Members</div>
+              <div class="kpi-sub"><span id="earn-kpi-tips">0</span> direct tip link(s) active</div>
             </div>
-            <div class="earn-kpi">
-              <div class="kpi-val" id="earn-kpi-tips">0</div>
-              <div class="kpi-lbl">Direct Tip Links</div>
-              <div class="kpi-sub">Ko-fi, Stripe, Lightning &amp; more</div>
+          </div>
+        </div>
+
+        <!-- Beginner Quick-Start Examples -->
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3 style="margin:0">New to Making Money From Videos? Try a 1-Click Real-World Example</h3>
+            <span class="pill" style="font-size:11px">Run 1 or ALL 3 Together — No Experience Needed</span>
+          </div>
+          <p class="muted" style="margin:5px 0 0">
+            Never had a sponsor or ad deal before? Click any example below to pre-fill the form and preview what viewers see—you can add <strong>as many different sponsors, ad companies, and affiliate links as you want</strong>:
+          </p>
+          <div class="example-grid">
+            <div class="example-card">
+              <div>
+                <span class="pill online" style="font-size:10.5px">Easiest · Start Today</span>
+                <div style="font-weight:700;margin-top:6px">1. Affiliate Link (0 Subs Needed)</div>
+                <p class="muted" style="margin:4px 0 0;font-size:12.5px">
+                  Join a free affiliate program for gear or software you already use (Amazon, B&amp;H, hosting, tools). Paste your referral link—when a viewer buys, that company pays you 5%–30%.
+                </p>
+              </div>
+              <button class="btn secondary sm" id="btn-ex-affiliate">Fill Affiliate Example ↓</button>
+            </div>
+            <div class="example-card">
+              <div>
+                <span class="pill" style="font-size:10.5px;color:var(--cyan)">Highest Income · Stack Multiple</span>
+                <div style="font-weight:700;margin-top:6px">2. Direct Brand Sponsor or Ad Agency</div>
+                <p class="muted" style="margin:4px 0 0;font-size:12.5px">
+                  Brands or sponsor agencies pay you a flat fee (e.g., $200–$1,000+/mo) for a banner &amp; promo code. Run Brand A on <code>#tech</code> videos and Brand B on <code>#gaming</code> videos simultaneously!
+                </p>
+              </div>
+              <button class="btn secondary sm" id="btn-ex-brand">Fill Brand Sponsor Example ↓</button>
+            </div>
+            <div class="example-card">
+              <div>
+                <span class="pill" style="font-size:10.5px;color:var(--emerald)">100% Yours</span>
+                <div style="font-weight:700;margin-top:6px">3. Your Own Tip Jar / Merch / Course</div>
+                <p class="muted" style="margin:4px 0 0;font-size:12.5px">
+                  No outside company needed! Show your own Ko-fi page, digital downloads, merch store, or coaching link right under every video you publish.
+                </p>
+              </div>
+              <button class="btn secondary sm" id="btn-ex-self">Fill Self-Promo Example ↓</button>
             </div>
           </div>
         </div>
@@ -1237,11 +1288,11 @@
         <!-- Card 1: Multi-Sponsor Campaign Manager -->
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
-            <h3 style="margin:0">1. Multi-Sponsor Campaigns (Zero Video Re-Encoding)</h3>
-            <span class="muted" style="font-size:12px">Run different brands on different <code>#topics</code> or videos simultaneously</span>
+            <h3 style="margin:0">1. Add Sponsors, Ad Deals &amp; Affiliates (Run Unlimited Simultaneously)</h3>
+            <span class="pill online" style="font-size:11px">Multiple Active Campaigns Supported</span>
           </div>
           <p class="muted" style="margin:0 0 14px">
-            Swap sponsors across old and new videos in 1 second. Work with multiple direct brands or sponsor agencies at once—no spyware ad pixels.
+            Add as many sponsors, ad-agency deals, or affiliate banners as you like—target them to <strong>All Videos</strong>, specific <strong>#Topics</strong>, or <strong>Picked Videos</strong>. Swap or stop any deal in 1 click without re-uploading any video.
           </p>
 
           <input type="hidden" id="sp-campaign-id" value="" />
@@ -1296,7 +1347,7 @@
 
           <label style="display:flex;align-items:center;gap:8px;margin-top:12px;font-size:12.5px;cursor:pointer">
             <input type="checkbox" id="sp-append-utm" checked style="width:auto" />
-            <span>Auto-add UTM tracking link (<code>?utm_source=localpeer&amp;utm_medium=creator&amp;utm_campaign=...</code>) so the sponsor verifies clicks &amp; conversions automatically.</span>
+            <span><strong>Recommended:</strong> Auto-add a clean referral tag (<code>utm_source=localpeer</code>) so the sponsor's website automatically sees which clicks &amp; sales came from your channel.</span>
           </label>
 
           <div class="earn-preview-wrap">
@@ -1312,7 +1363,7 @@
           </div>
 
           <div class="row" style="margin-top:12px;align-items:center">
-            <button class="btn" id="btn-sponsor">Launch Sponsor Campaign</button>
+            <button class="btn" id="btn-sponsor">+ Add / Launch Sponsor Campaign</button>
             <button class="btn secondary sm" id="btn-sponsor-cancel" style="display:none">Cancel Edit</button>
             <span class="muted" id="sp-status"></span>
           </div>
@@ -1369,10 +1420,24 @@
 
         <!-- Card 3: 0%-Cut Encrypted Memberships -->
         <div class="card" style="border-color:rgba(34,211,238,0.4)">
-          <h3 style="margin-top:0">3. 0%-Cut Encrypted Memberships (<code>XChaCha20-Poly1305</code>)</h3>
-          <p class="muted" style="margin:4px 0 12px">
-            Keep 100% instead of losing 12%–30% to Patreon or YouTube Memberships. Mark any video Supporter-Only in the Upload Wizard, then issue an X25519-sealed <code>LP_PASS1</code> pass directly to paying fans.
+          <h3 style="margin-top:0">3. Supporter-Only Videos &amp; Paid Memberships (Like Patreon, But 0% Cut)</h3>
+          <p class="muted" style="margin:4px 0 8px">
+            Keep 100% instead of losing 12%–30% to Patreon or YouTube Memberships—with zero minimum subscribers required!
           </p>
+          <div class="step-strip">
+            <div class="step-mini">
+              <strong style="color:var(--cyan)">Step 1 · Lock a Video</strong>
+              <div class="muted" style="margin-top:3px">When uploading a bonus video or course, pick a Member Tier (e.g. <code>supporter</code>).</div>
+            </div>
+            <div class="step-mini">
+              <strong style="color:var(--emerald)">Step 2 · Fan Pays You Directly</strong>
+              <div class="muted" style="margin-top:3px">Fan pays you $5/mo via Ko-fi, Stripe, or PayPal and sends you their LocalPeer ID.</div>
+            </div>
+            <div class="step-mini">
+              <strong style="color:var(--emerald)">Step 3 · Send Unlock Pass</strong>
+              <div class="muted" style="margin-top:3px">Paste their ID below, click <strong>Issue Pass</strong>, and send them the code. Only they can watch!</div>
+            </div>
+          </div>
           <div class="earn-grid" style="align-items:end">
             <div class="earn-field" style="grid-column:span 2">
               <label for="mem-supporter-id">Supporter's 64-Hex Channel ID</label>
@@ -3733,7 +3798,7 @@
       document.getElementById("sp-duration-days").value = "30";
       document.getElementById("sp-append-utm").checked = true;
       document.querySelectorAll("#sp-slug-picker input").forEach((cb) => { cb.checked = false; });
-      document.getElementById("btn-sponsor").textContent = "Launch Sponsor Campaign";
+      document.getElementById("btn-sponsor").textContent = "+ Add / Launch Sponsor Campaign";
       document.getElementById("btn-sponsor-cancel").style.display = "none";
       syncSponsorTargetBoxes();
     }
@@ -3902,6 +3967,50 @@
     document.getElementById("sp-target-mode")?.addEventListener("change", syncSponsorTargetBoxes);
     document.getElementById("btn-sponsor-cancel")?.addEventListener("click", resetSponsorForm);
     document.getElementById("btn-earn-edit-tips")?.addEventListener("click", () => switchTab("settings"));
+
+    function applySponsorExample(name, cta, url, code, days, note) {
+      document.getElementById("sp-campaign-id").value = "";
+      document.getElementById("sp-name").value = name;
+      document.getElementById("sp-cta").value = cta;
+      document.getElementById("sp-url").value = url;
+      document.getElementById("sp-code").value = code;
+      document.getElementById("sp-target-mode").value = "all";
+      document.getElementById("sp-duration-days").value = String(days);
+      document.getElementById("sp-append-utm").checked = true;
+      syncSponsorTargetBoxes();
+      document.getElementById("sp-status").textContent = note;
+      document.getElementById("sp-name").scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    document.getElementById("btn-ex-affiliate")?.addEventListener("click", () =>
+      applySponsorExample(
+        "Creator Gear Picks (Affiliate)",
+        "My exact mic, camera & mini-PC setup — supports the channel at no extra cost",
+        "https://shop.example.org/gear-list?ref=mychannel",
+        "GEAR10",
+        365,
+        "Filled Affiliate Example! Replace the link with your real affiliate URL, then click + Add / Launch Sponsor Campaign."
+      )
+    );
+    document.getElementById("btn-ex-brand")?.addEventListener("click", () =>
+      applySponsorExample(
+        "UGREEN NASync",
+        "Save 20% on 4-Bay All-Flash Home Server & NAS Kits",
+        "https://nas.ugreen.com/offer",
+        "CREATOR20",
+        30,
+        "Filled Brand Sponsor Example! You can add a 2nd or 3rd sponsor right after this one."
+      )
+    );
+    document.getElementById("btn-ex-self")?.addEventListener("click", () =>
+      applySponsorExample(
+        "Support This Channel Directly",
+        "Grab my downloadable project files, templates & early access on Ko-fi (0% platform cut)",
+        "https://ko-fi.com/yourname",
+        "",
+        365,
+        "Filled Self-Promo Example! Replace the URL with your own Ko-fi, Stripe, merch, or course link."
+      )
+    );
 
     document.getElementById("btn-copy-mediakit")?.addEventListener("click", async () => {
       if (!earnMediaKitCache) await loadEarnMediaKit();

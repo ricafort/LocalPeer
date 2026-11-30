@@ -17,9 +17,9 @@ Creators run LocalPeer **alongside YouTube, Twitch, Patreon, Gumroad, and Meta t
   <img src="docs/screenshots/p2p-discovery.png" alt="LocalPeer Zero-Server P2P Discovery" width="100%" />
 </p>
 
-### LocalPeer Studio — 0%-Cut Hot-Swappable Sponsors & `XChaCha20` Memberships
+### LocalPeer Studio — Earn From Subscriber #1 (0% Cut, Multi-Sponsors & Local-LLM Media Kit)
 <p align="center">
-  <img src="docs/screenshots/studio-earn-memberships.png" alt="LocalPeer Studio Earn and Encrypted Memberships" width="100%" />
+  <img src="docs/screenshots/studio-earn-memberships.png" alt="LocalPeer Studio Multi-Sponsor Hub and 0%-Cut Memberships" width="100%" />
 </p>
 
 <details>
@@ -99,8 +99,8 @@ Because LocalPeer has **zero central servers**, nobody can ban your channel—an
   - Stream from OBS Studio to `rtmp://127.0.0.1:19350/live` (2-second CMAF/fMP4 P2P chunks + optional single-encode RTMP simulcast) OR go live directly from your browser screen/webcam with zero OBS setup.
   - Transparent **OBS Browser Source SuperChat Overlay** (`/obs-overlay`) driven by Ed25519 creator-countersigned `SignedBoost` alerts—immune to spoofing.
   - Automatically concatenates every live stream into a permanent BLAKE3 VOD replay the instant you end.
-- **0%-Cut Encrypted Members-Only Videos (`XChaCha20-Poly1305`):** Publish supporter-only videos encrypted locally and issue X25519-sealed `LP_PASS1` pass tokens directly to fans (zero 30% platform cut).
-- **Hot-Swappable Sponsor Slots & Direct Tip Links:** Swap sponsor cards across your entire back catalog with zero re-encoding, plus direct Stripe/Ko-fi/PayPal and Bitcoin Lightning `BOLT 12` / Monero links.
+- **Earn From Video #1 & Subscriber #1 (Zero 1,000-Sub Gate · 0% Platform Cut):** No YouTube 1,000-subscriber / 4,000-hour minimums or Twitch Affiliate gates. Run **unlimited concurrent sponsors, ad agencies, and affiliate links** targeted to your full catalog, specific `#topics`, or individual videos—plus 1-click beginner examples, Auto-UTM brand attribution (zero viewer spyware), and a 1-click **Local-LLM Sponsor Media Kit** exporter.
+- **0%-Cut Encrypted Members-Only Videos (`XChaCha20-Poly1305`) & Direct Tips:** Publish supporter-only videos encrypted locally and issue X25519-sealed `LP_PASS1` pass tokens directly to fans (zero 12%–30% Patreon/YouTube cut), plus direct Stripe/Ko-fi/PayPal and Bitcoin Lightning `BOLT 12` / Monero links.
 - **100% On-Device AI (`localpeer-ai`):** Local `tantivy` full-text search (indexing spoken `.vtt` dialogue), local Whisper `.vtt` auto-captions (`<data_dir>/models/ggml-base.en.bin`), 1-click chapter suggestion, and a toggleable client-side Advisory Spam Shield that **never** bans accounts or filters direct subscriptions.
 - **Checksummed `LP1-...` Recovery Key:** Back up or restore your permanent Ed25519 `@handle#tag` across devices cleanly.
 
