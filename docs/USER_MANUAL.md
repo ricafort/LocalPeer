@@ -18,7 +18,8 @@
 8. [0%-Cut Monetization: Sponsors & Encrypted Memberships](#8-0-cut-monetization-sponsors--encrypted-memberships)
 9. [100% On-Device AI & MCP Agent Automation](#9-100-on-device-ai--mcp-agent-automation)
 10. [24/7 Seedboxes, Custom `iroh-relay` & Scaling](#10-247-seedboxes-custom-iroh-relay--scaling)
-11. [Troubleshooting & FAQ](#11-troubleshooting--faq)
+11. [How P2P Availability Works & Real-World Scenarios](#11-how-p2p-availability-works--real-world-scenarios)
+12. [Troubleshooting & FAQ](#12-troubleshooting--faq)
 
 ---
 
@@ -210,7 +211,24 @@ Open **Studio → 6. Customization → Network Scale**:
 
 ---
 
-## 11. Troubleshooting & FAQ
+## 11. How P2P Availability Works & Real-World Scenarios
+
+Because LocalPeer has **zero central video servers**, at least **one** copy of your video's BLAKE3 blobs needs to be reachable when a new viewer clicks Watch. Here is how that works in 4 real-world setups—including how your videos stay online **even when your own PC is shut down**:
+
+| Scenario / Persona | How Your Channel Stays Online | Monthly Cost | Key Setup Tip |
+| :--- | :--- | :---: | :--- |
+| **1. Casual Creator on a Laptop / Desktop** | Keep LocalPeer seeding in your Windows System Tray while your PC is awake, and let subscribed fans co-seed automatically via Auto-Pinning. | **\$0 / mo** | Enable **Start LocalPeer automatically in System Tray** in Studio → 6. Customization. Once even 2–5 fans pin your videos, playback keeps working when your laptop sleeps! |
+| **2. Pro Creator / Official Demo Channel (`@localpeerdemos`)** | Run a 5W Mac Mini / N100 Mini PC / NAS / \$5 VPS running `localpeerd --mirror <CHANNEL_ID>` **AND/OR** attach a free-tier **Cloudflare R2** passive `blossom_mirrors` URL (`/{blake3_hex}`). | **\$0 – \$5 / mo** | **Zero-downtime trick:** Upload blobs named by their 64-hex BLAKE3 hash to a free R2 bucket (10 GB free, \$0 egress) and paste the URL in **Network Scale → Passive Blossom Mirrors**. Even if your home PC is off at 3 AM, viewers stream BLAKE3-verified bytes and immediately re-seed them into P2P! |
+| **3. Viral Video Spike (500 – 10,000+ Viewers)** | Multi-peer Bao chunk swarming pulls 2 MiB windows from **co-seeding fans & seedboxes first** (offloading your home upload line), failing over to passive R2/Blossom mirrors if saturated. | **\$0 – \$20 / mo** | Deploy a stateless TLS `iroh-relay` (`deploy/iroh-relay/docker-compose.yml`) if many viewers sit behind strict CGNAT/corporate firewalls. |
+| **4. Company / University On-Prem Training Vault** | Run `localpeerd` on an office Linux server, Kubernetes cluster, or NAS (`--private-channel`), issue `XChaCha20` team passes, and verify **`✓ Verified @company.com`**. | **\$0 SaaS fees** | Employees on the office LAN automatically co-seed an all-hands recording over local gigabit Ethernet — zero internet WAN bottleneck and zero cloud AI leaks! |
+
+### Quick Rule of Thumb for Viewers & Creators
+* **To watch native `#watch/...` P2P links:** Viewers install LocalPeer once. Clicking any `https://ricafort.github.io/LocalPeer/#watch/<creator>/<blake3>` link detects their running LocalPeer node automatically and starts streaming in 1 click.
+* **No private key on 24/7 seedboxes:** When running `localpeerd --mirror <YOUR_CHANNEL_ID>` on a home NAS or cheap VPS, you **never** copy your private `LP1-...` key onto that server — it acts strictly as a read-only high-speed co-seeder!
+
+---
+
+## 12. Troubleshooting & FAQ
 
 - **Port `4780` is already in use:** LocalPeer automatically chooses the next free port (`4780..=4795`), or pass `--port 4785` explicitly (great for running two channels side by side!).
 - **Browser shows "No videos found yet":** Click **+ Create** to publish your first video, subscribe to **`@localpeerdemos`**, or paste any online peer's 64-hex `ChannelId` / Peer Ticket in the search bar.
