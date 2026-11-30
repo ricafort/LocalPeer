@@ -41,12 +41,19 @@ Creators run LocalPeer **alongside YouTube, Twitch, Patreon, Gumroad, and Meta t
 
 ## 60-Second Quick Start
 
-### Option A — Portable Binary (Zero Terminal)
-1. Download the latest archive for Windows, macOS, or Linux from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases) (or build locally on Windows with `.\scripts\build-release.ps1`).
-2. Launch **`LocalPeer`** (`LocalPeer.exe` on Windows).
-   - Your default browser opens automatically to `http://127.0.0.1:4780`.
-   - Your Ed25519 identity and BLAKE3 vault persist cleanly in `%LOCALAPPDATA%\LocalPeer` (Windows), `~/Library/Application Support/LocalPeer` (macOS), or `~/.local/share/localpeer` (Linux).
-   - Registers `localpeer://watch/...` native deep-link handling automatically (per-user, no admin required).
+### Option A — Desktop App (Windows, macOS & Linux)
+- **macOS (Apple Silicon — 1-Line Zero-Gatekeeper Installer, Recommended):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh
+  ```
+  Installs `LocalPeer.app` to `/Applications` (with native Menu Bar seeding + `localpeer://` deep links), verifies `SHA256SUMS.txt`, clears browser quarantine, and exposes the `localpeerd` CLI. *(Prefer dragging a `.dmg`? Download `LocalPeer-aarch64-apple-darwin.dmg` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases), drag `LocalPeer.app` to Applications, and if macOS Gatekeeper warns on unsigned open-source builds, click **System Settings → Privacy & Security → Open Anyway** or run `xattr -cr /Applications/LocalPeer.app`. You can also package locally via `./scripts/build-macos-release.sh`.)*
+- **Windows / Linux:**
+  1. Download the latest archive from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases) (or build locally on Windows with `.\scripts\build-release.ps1`).
+  2. Launch **`LocalPeer`** (`LocalPeer.exe` on Windows, `LocalPeer.app` on macOS).
+     - Your default browser opens automatically to `http://127.0.0.1:4780`.
+     - LocalPeer keeps seeding quietly from the **Windows System Tray** or **macOS Menu Bar** even after you close the browser tab.
+     - Your Ed25519 identity and BLAKE3 vault persist cleanly in `%LOCALAPPDATA%\LocalPeer` (Windows), `~/Library/Application Support/LocalPeer` (macOS), or `~/.local/share/localpeer` (Linux).
+     - Registers `localpeer://watch/...` native deep-link handling automatically (per-user, no admin required).
 
 ### Option B — Build & Run From Source (Rust `1.91+`)
 ```bash

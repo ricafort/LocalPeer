@@ -340,12 +340,12 @@
       </p>
 
       <div class="actions">
-        <a class="btn btn-primary" href="https://github.com/ricafort/LocalPeer/releases/latest">Download Latest Release (Windows x64)</a>
+        <a id="download-btn" class="btn btn-primary" href="https://github.com/ricafort/LocalPeer/releases/latest">Download Latest Release (Win / macOS / Linux)</a>
         <a class="btn btn-secondary" href="https://github.com/ricafort/LocalPeer">Browse Source on GitHub</a>
         <a class="btn btn-secondary" href="https://github.com/sponsors/ricafort">♥ Sponsor LocalPeer</a>
       </div>
       <p class="hero-note">
-        No account signup · No cloud fees · Verified <code>SHA256SUMS.txt</code> included · Portable or 1-click Start Menu installer.
+        No account signup · No cloud fees · Verified <code>SHA256SUMS.txt</code> included · Windows Portable/Installer, macOS <code>LocalPeer.app</code>/<code>.dmg</code> + 1-line installer, and Linux binary.
       </p>
     </section>
 
@@ -438,11 +438,12 @@
       <div class="steps-grid">
         <div class="step-card">
           <span class="step-num">STEP 1 · DESKTOP APP</span>
-          <h3>Download &amp; Run (Portable or 1-Click Install)</h3>
+          <h3>Download &amp; Run (Windows, macOS &amp; Linux)</h3>
           <p style="font-size:13.5px; color:var(--muted);">
-            Unzip <code>LocalPeer-windows-x86_64.zip</code> and double-click <code>LocalPeer.exe</code>—or run
-            <code>Install-LocalPeer.ps1</code> to add Start Menu &amp; Desktop shortcuts (zero admin required).
+            <strong>Windows:</strong> Unzip <code>LocalPeer-windows-x86_64.zip</code> and launch <code>LocalPeer.exe</code> (or run <code>Install-LocalPeer.ps1</code>).<br />
+            <strong>macOS (Zero Gatekeeper Warning):</strong> Run the 1-line installer below (or download the <code>.dmg</code>):
           </p>
+          <pre>curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh</pre>
         </div>
         <div class="step-card">
           <span class="step-num">STEP 2 · CHANNEL INSURANCE</span>

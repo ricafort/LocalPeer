@@ -992,7 +992,7 @@ fn parse_phash_hex(hex: &str) -> Option<localpeer_proto::PerceptualHash> {
         return None;
     }
     let mut arr = [0u8; 16];
-    for (i, chunk) in clean.as_bytes().chunks_exact(2).enumerate() {
+    for (i, chunk) in clean.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let s = std::str::from_utf8(chunk).ok()?;
         arr[i] = u8::from_str_radix(s, 16).ok()?;
     }
@@ -1269,7 +1269,7 @@ async fn api_channel(
         creations_map.insert(dto.slug.clone(), dto);
     }
     let mut creations: Vec<CreationDto> = creations_map.into_values().collect();
-    creations.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    creations.sort_by_key(|a| std::cmp::Reverse(a.published_at));
 
     let profile = state
         .daemon
@@ -1812,7 +1812,7 @@ async fn api_discover(
         }
         matched
     } else {
-        all_items.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+        all_items.sort_by_key(|a| std::cmp::Reverse(a.published_at));
         all_items
     };
 
@@ -5096,8 +5096,15 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
         let plist_path = agents_dir.join("io.localpeer.agent.plist");
         if enabled {
             std::fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
+            // XML-escape the executable path so spaces/ampersands never produce an invalid plist.
+            let escaped_exe = exe
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;");
             let plist = format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>io.localpeer.agent</string><key>ProgramArguments</key><array><string>{exe}</string><string>--background</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>io.localpeer.agent</string><key>ProgramArguments</key><array><string>{escaped_exe}</string><string>--background</string></array><key>RunAtLoad</key><true/></dict></plist>\n"
             );
             std::fs::write(&plist_path, plist).map_err(|e| e.to_string())
         } else {
@@ -5367,7 +5374,7 @@ async fn lan_mobile_videos(
         .into_values()
         .filter(|c| c.member_tier_key_id.is_none())
         .collect();
-    items.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+    items.sort_by_key(|a| std::cmp::Reverse(a.published_at));
     Json(serde_json::json!({ "items": items })).into_response()
 }
 

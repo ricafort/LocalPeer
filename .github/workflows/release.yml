@@ -29,7 +29,7 @@ jobs:
             app_name: LocalPeer
             daemon_name: localpeerd
             ext: ""
-            archive: tar.gz
+            archive: macos-bundle
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             app_name: LocalPeer.exe
@@ -42,7 +42,59 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build optimized release binaries (localpeer-app + localpeerd)
         run: cargo build --release -p localpeerd -p localpeer-app
-      - name: Stage portable bundle + MV3 browser companion
+
+      # Optional Apple Developer ID keychain setup: runs automatically if secrets are configured,
+      # and silently falls back to free ad-hoc signing when secrets are not set.
+      - name: Import Apple Developer ID certificate (optional)
+        if: matrix.archive == 'macos-bundle'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE_P12_BASE64}" ]; then
+            echo "No APPLE_CERTIFICATE_P12_BASE64 secret configured; using free ad-hoc signing."
+            exit 0
+          fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          echo "KEYCHAIN_PATH=${KEYCHAIN_PATH}" >> "${GITHUB_ENV}"
+          echo "${APPLE_CERTIFICATE_P12_BASE64}" | base64 --decode > "${RUNNER_TEMP}/dev-id.p12"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${RUNNER_TEMP}/dev-id.p12" \
+            -P "${APPLE_CERTIFICATE_PASSWORD}" \
+            -A -t cert -f pkcs12 \
+            -k "${KEYCHAIN_PATH}"
+          security list-keychain -d user -s "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          rm -f "${RUNNER_TEMP}/dev-id.p12"
+
+      - name: Package macOS LocalPeer.app + .dmg + .tar.gz
+        if: matrix.archive == 'macos-bundle'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/build-macos-release.sh scripts/install-macos.sh scripts/uninstall-macos.sh
+          ./scripts/build-macos-release.sh --skip-build --target "${{ matrix.target }}"
+          mkdir -p release-assets
+          cp "dist/LocalPeer-${{ matrix.target }}.dmg" "dist/LocalPeer-${{ matrix.target }}.tar.gz" release-assets/
+
+      - name: Clean up temporary macOS signing keychain
+        if: always() && matrix.archive == 'macos-bundle' && env.KEYCHAIN_PATH != ''
+        shell: bash
+        run: |
+          security delete-keychain "${KEYCHAIN_PATH}" || true
+
+      - name: Stage portable bundle + MV3 browser companion (Windows / Linux)
+        if: matrix.archive != 'macos-bundle'
         shell: bash
         run: |
           BUNDLE="LocalPeer-${{ matrix.target }}"
@@ -69,6 +121,7 @@ jobs:
           else
             tar -czf "release-assets/${BUNDLE}.tar.gz" -C dist "${BUNDLE}"
           fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}

@@ -26,6 +26,12 @@ tokio.workspace = true
 tray-icon = { version = "0.27", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSObject", "NSRunLoop", "NSString", "NSURL"] }
+
 [dev-dependencies]
 mock-youtube = { path = "../../crates/mock-youtube" }
 reqwest.workspace = true

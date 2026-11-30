@@ -55,6 +55,18 @@
 3. Your default browser opens automatically to `http://127.0.0.1:4780` (automatically selecting `4780..=4795` if another instance is running).
 4. **System Tray 24/7 Seeding:** Closing the browser tab does **not** stop LocalPeer—your node keeps seeding quietly from the Windows System Tray. Right-click the tray icon anytime to reopen, toggle **Start with Windows**, or **Quit**.
 
+### macOS (Apple Silicon — Native `LocalPeer.app` + Menu Bar Seeding)
+1. **Easiest (1-Line Zero-Gatekeeper Install — No Admin Needed):**
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh
+   ```
+   Verifies `SHA256SUMS.txt`, installs `LocalPeer.app` into `/Applications` (or `~/Applications`), registers `localpeer://` links with Launch Services, links the `localpeerd` CLI, and launches LocalPeer.
+2. **Or Manual `.dmg` Install:**
+   - Download `LocalPeer-aarch64-apple-darwin.dmg` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) and drag **`LocalPeer.app`** into **Applications**.
+   - **Unsigned open-source Gatekeeper note:** If macOS shows *"Apple could not verify 'LocalPeer'"* when downloaded through a web browser, open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/LocalPeer.app` once in Terminal.
+3. **Menu Bar 24/7 Seeding:** Closing the browser tab does **not** stop LocalPeer—click the LocalPeer icon in your **macOS Menu Bar** anytime to reopen Viewer/Studio, toggle **Start at Login**, or **Quit**.
+4. **Build `.app` + `.dmg` locally on your Mac:** Run `./scripts/build-macos-release.sh` from a source checkout (and `./scripts/uninstall-macos.sh` to uninstall while preserving your vault).
+
 ### Building From Source (Windows / macOS / Linux — Rust `1.91+`)
 ```bash
 git clone https://github.com/ricafort/LocalPeer.git

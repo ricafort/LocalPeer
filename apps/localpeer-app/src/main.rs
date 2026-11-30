@@ -1,15 +1,16 @@
-//! Desktop shell entrypoint launching an embedded `LocalDaemon`, native System Tray icon
-//! (on Windows for 24/7 background seeding), and the clean-room `LocalPeer` Viewer + Studio.
+//! Desktop shell entrypoint launching an embedded `LocalDaemon`, native System Tray (Windows) /
+//! Menu Bar (macOS) icon for 24/7 background seeding, and the clean-room `LocalPeer` Viewer + Studio.
 //!
 //! Zero-terminal UX:
-//! - Double-clicking `LocalPeer.exe` stores data in the OS user app-data directory
-//!   (`%LOCALAPPDATA%\LocalPeer` on Windows, `~/Library/Application Support/LocalPeer` on macOS,
-//!   `~/.local/share/localpeer` on Linux) so downloads/desktop folders stay clean.
-//! - Keeps seeding quietly in the Windows System Tray even when you close the browser tab
-//!   (click the tray icon anytime to reopen LocalPeer, toggle Start with Windows, or Quit).
-//! - Registers per-user `localpeer://` URI handling on Windows (`HKCU\Software\Classes\localpeer`,
-//!   zero admin rights required) so `localpeer://watch/<creator>/<blob>` links launch or focus
-//!   LocalPeer directly and start streaming immediately.
+//! - Launching `LocalPeer` (`LocalPeer.exe` on Windows, `LocalPeer.app` on macOS) stores data in
+//!   the OS user app-data directory (`%LOCALAPPDATA%\LocalPeer` on Windows,
+//!   `~/Library/Application Support/LocalPeer` on macOS, `~/.local/share/localpeer` on Linux) so
+//!   downloads/desktop folders stay clean.
+//! - Keeps seeding quietly in the Windows System Tray or macOS Menu Bar even when you close the
+//!   browser tab (click the icon anytime to reopen LocalPeer, toggle Start at Login, or Quit).
+//! - Registers per-user `localpeer://` URI handling on Windows (`HKCU\Software\Classes\localpeer`),
+//!   Linux (`xdg-mime`), and macOS (`LocalPeer.app/Contents/Info.plist` + `NSApplicationDelegate`)
+//!   so `localpeer://watch/<creator>/<blob>` links launch or focus LocalPeer directly.
 
 mod tray;
 
@@ -33,7 +34,8 @@ struct AppArgs {
     uri: Option<String>,
 
     /// Directory storing this identity's key, SQLite replica DB, and BLAKE3 blob vault.
-    /// Defaults to your OS user app-data folder (`%LOCALAPPDATA%/LocalPeer` on Windows).
+    /// Defaults to your OS user app-data folder (`%LOCALAPPDATA%/LocalPeer` on Windows,
+    /// `~/Library/Application Support/LocalPeer` on macOS).
     #[arg(long)]
     data_dir: Option<PathBuf>,
 
@@ -58,7 +60,7 @@ struct AppArgs {
     #[arg(long, default_value_t = false)]
     no_browser: bool,
 
-    /// Launch silently in the System Tray (keep seeding in background without popping a browser).
+    /// Launch silently in the System Tray / Menu Bar without popping a browser window.
     #[arg(long, default_value_t = false)]
     background: bool,
 
@@ -139,10 +141,14 @@ fn open_in_default_browser(url: &str) {
 }
 
 /// Best-effort per-user `localpeer://` OS protocol handler registration (zero admin rights).
+/// On macOS, `CFBundleURLTypes` inside `LocalPeer.app/Contents/Info.plist` registers `localpeer://`
+/// natively with Launch Services, so no runtime registry writes are needed.
 fn register_localpeer_uri_handler() {
+    #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    #[cfg(any(target_os = "windows", all(unix, not(target_os = "macos"))))]
     let exe_str = exe.to_string_lossy().to_string();
 
     #[cfg(target_os = "windows")]
@@ -277,7 +283,8 @@ fn maybe_hide_doubleclick_console(keep_console: bool) {
 #[cfg(not(target_os = "windows"))]
 fn maybe_hide_doubleclick_console(_keep_console: bool) {}
 
-/// Append a concise startup line to `<data_dir>/localpeer.log` so hidden-console runs stay diagnosable.
+/// Append a concise startup line to `<data_dir>/localpeer.log` so hidden-console / menu-bar runs
+/// stay diagnosable.
 fn append_startup_log(data_dir: &std::path::Path, msg: &str) {
     use std::io::Write;
     let _ = std::fs::create_dir_all(data_dir);
@@ -290,30 +297,36 @@ fn append_startup_log(data_dir: &std::path::Path, msg: &str) {
     }
 }
 
-#[tokio::main]
-async fn main() {
-    let args = AppArgs::parse();
-    maybe_hide_doubleclick_console(args.console);
+/// Handles starting the embedded `LocalDaemon` and loopback HTTP shell inside Tokio.
+/// Returns `Ok(None)` when handing off cleanly to an already-running LocalPeer instance.
+struct StartedShell {
+    base_url: String,
+    handle_display: String,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    server_handle: tokio::task::JoinHandle<()>,
+}
 
-    if !args.no_register_protocol {
-        register_localpeer_uri_handler();
-    }
-
+async fn boot_or_handoff(args: AppArgs) -> Result<Option<StartedShell>, String> {
     let parsed_uri = args.uri.as_deref().and_then(parse_localpeer_uri);
     let suppress_browser = args.no_browser || args.background;
 
-    // If invoked via `localpeer://watch/...` and LocalPeer is already running locally,
-    // hand off immediately to the running instance without launching a duplicate node!
-    if let Some((kind, ref target)) = parsed_uri
-        && args.port.is_none()
+    // Single-instance handoff: when using the default port & default vault, hand off to an
+    // already-running LocalPeer instance instead of spawning a second conflicting daemon.
+    // Users running a second channel explicitly pass `--data-dir` and/or `--port`.
+    if args.port.is_none()
+        && args.data_dir.is_none()
         && let Some(running_port) = detect_running_localpeer_port().await
     {
-        let handoff_url = format!("http://127.0.0.1:{running_port}/?{kind}={target}");
+        let handoff_url = match parsed_uri {
+            Some((kind, target)) => format!("http://127.0.0.1:{running_port}/?{kind}={target}"),
+            None => format!("http://127.0.0.1:{running_port}"),
+        };
         if !suppress_browser {
             open_in_default_browser(&handoff_url);
         }
-        println!("Handed off localpeer:// link to running instance at {handoff_url}");
-        return;
+        println!("Handed off to running LocalPeer instance at {handoff_url}");
+        return Ok(None);
     }
 
     let data_dir = args.data_dir.unwrap_or_else(default_os_data_dir);
@@ -335,13 +348,9 @@ async fn main() {
         ..NodeConfig::default()
     };
 
-    let daemon = match LocalDaemon::start(args.handle, config).await {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("failed to start embedded localpeerd: {e}");
-            std::process::exit(1);
-        }
-    };
+    let daemon = LocalDaemon::start(args.handle, config)
+        .await
+        .map_err(|e| format!("failed to start embedded localpeerd: {e}"))?;
 
     let status = daemon.status().await.ok();
     let handle_display = status
@@ -349,67 +358,190 @@ async fn main() {
         .map(|s| s.handle.clone())
         .unwrap_or_else(|| "@creator".to_string());
 
-    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
-    match serve_local_shell_with_shutdown(daemon, chosen_port, Some(shutdown_tx.clone())).await {
-        Ok((addr, server_handle)) => {
-            let base_url = format!("http://{addr}");
-            let launch_url = match parsed_uri {
-                Some((kind, target)) => format!("{base_url}/?{kind}={target}"),
-                None => base_url.clone(),
+    let (addr, server_handle) =
+        serve_local_shell_with_shutdown(daemon, chosen_port, Some(shutdown_tx.clone()))
+            .await
+            .map_err(|e| format!("failed to start LocalPeer Studio shell: {e}"))?;
+
+    let base_url = format!("http://{addr}");
+    let launch_url = match parsed_uri {
+        Some((kind, target)) => format!("{base_url}/?{kind}={target}"),
+        None => base_url.clone(),
+    };
+
+    println!("LocalPeer Viewer & Studio running at {base_url}");
+    println!("  Data Dir:  {}", data_dir.display());
+    append_startup_log(
+        &data_dir,
+        &format!("Started LocalPeer at {base_url} (handle: {handle_display})"),
+    );
+    if let Some(st) = status {
+        println!("  Handle:    {}", st.handle);
+        println!("  ChannelId: {}", st.channel_id.to_hex());
+    }
+    println!(
+        "  Discovery: {}",
+        if args.internet_only {
+            "Internet-Only (BitTorrent Mainline DHT + iroh Relay)"
+        } else {
+            "LAN mDNS + Global BitTorrent Mainline DHT + iroh-gossip"
+        }
+    );
+    if !suppress_browser {
+        open_in_default_browser(&launch_url);
+    }
+
+    Ok(Some(StartedShell {
+        base_url,
+        handle_display,
+        shutdown_tx,
+        shutdown_rx,
+        server_handle,
+    }))
+}
+
+fn main() {
+    let args = AppArgs::parse();
+    maybe_hide_doubleclick_console(args.console);
+
+    if !args.no_register_protocol {
+        register_localpeer_uri_handler();
+    }
+
+    #[cfg(target_os = "macos")]
+    run_macos_main(args);
+
+    #[cfg(not(target_os = "macos"))]
+    run_default_main(args);
+}
+
+/// macOS requires AppKit (`NSApplication` + `NSStatusItem` + `NSApplicationDelegate`) to run
+/// on the main thread, so we boot the Tokio daemon & HTTP shell on a dedicated worker thread
+/// and drive the Menu Bar event loop on the main thread.
+#[cfg(target_os = "macos")]
+fn run_macos_main(args: AppArgs) {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Option<tray::TrayConfig>, String>>();
+
+    let worker = std::thread::Builder::new()
+        .name("localpeer-runtime".to_string())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("failed to build tokio runtime: {e}")));
+                    return;
+                }
             };
 
-            tray::spawn_system_tray(
-                tray::TrayConfig {
-                    base_url: base_url.clone(),
-                    handle: handle_display.clone(),
-                    shutdown_tx: shutdown_tx.clone(),
-                    shutdown_rx: shutdown_rx.clone(),
-                },
-                open_in_default_browser,
-            );
-
-            println!("LocalPeer Viewer & Studio running at {base_url}");
-            println!("  Data Dir:  {}", data_dir.display());
-            append_startup_log(
-                &data_dir,
-                &format!("Started LocalPeer at {base_url} (handle: {handle_display})"),
-            );
-            if let Some(st) = status {
-                println!("  Handle:    {}", st.handle);
-                println!("  ChannelId: {}", st.channel_id.to_hex());
-            }
-            println!(
-                "  Discovery: {}",
-                if args.internet_only {
-                    "Internet-Only (BitTorrent Mainline DHT + iroh Relay)"
-                } else {
-                    "LAN mDNS + Global BitTorrent Mainline DHT + iroh-gossip"
-                }
-            );
-            if !suppress_browser {
-                open_in_default_browser(&launch_url);
-            }
-            println!("Seeding in background (System Tray active on Windows). Press Ctrl+C or use Tray -> Quit to stop.");
-
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
-                    let _ = shutdown_tx.send(true);
-                }
-                _ = async {
-                    while !*shutdown_rx.borrow() {
-                        if shutdown_rx.changed().await.is_err() {
-                            break;
-                        }
+            rt.block_on(async move {
+                match boot_or_handoff(args).await {
+                    Ok(None) => {
+                        let _ = ready_tx.send(Ok(None));
                     }
-                } => {}
-            }
-            server_handle.abort();
-            println!("LocalPeer stopped cleanly.");
+                    Ok(Some(started)) => {
+                        println!(
+                            "Seeding in background (macOS Menu Bar active). Press Ctrl+C or use Menu Bar -> Quit to stop."
+                        );
+                        let tray_cfg = tray::TrayConfig {
+                            base_url: started.base_url,
+                            handle: started.handle_display,
+                            shutdown_tx: started.shutdown_tx.clone(),
+                            shutdown_rx: started.shutdown_rx.clone(),
+                        };
+                        let _ = ready_tx.send(Ok(Some(tray_cfg)));
+
+                        let mut shutdown_rx = started.shutdown_rx;
+                        tokio::select! {
+                            _ = tokio::signal::ctrl_c() => {
+                                let _ = started.shutdown_tx.send(true);
+                            }
+                            _ = async {
+                                while !*shutdown_rx.borrow() {
+                                    if shutdown_rx.changed().await.is_err() {
+                                        break;
+                                    }
+                                }
+                            } => {}
+                        }
+                        started.server_handle.abort();
+                        println!("LocalPeer stopped cleanly.");
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                    }
+                }
+            });
+        })
+        .expect("spawn localpeer runtime thread");
+
+    match ready_rx.recv() {
+        Ok(Ok(Some(tray_cfg))) => {
+            tray::run_macos_menu_bar_loop(tray_cfg, open_in_default_browser);
         }
-        Err(e) => {
-            eprintln!("failed to start LocalPeer Studio shell: {e}");
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => {
+            eprintln!("{e}");
+            let _ = worker.join();
+            std::process::exit(1);
+        }
+        Err(_) => {
+            eprintln!("localpeer runtime terminated before startup completed");
+            let _ = worker.join();
             std::process::exit(1);
         }
     }
+
+    let _ = worker.join();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_default_main(args: AppArgs) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+
+    rt.block_on(async move {
+        let started = match boot_or_handoff(args).await {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        };
+
+        tray::spawn_system_tray(
+            tray::TrayConfig {
+                base_url: started.base_url,
+                handle: started.handle_display,
+                shutdown_tx: started.shutdown_tx.clone(),
+                shutdown_rx: started.shutdown_rx.clone(),
+            },
+            open_in_default_browser,
+        );
+
+        println!("Seeding in background (System Tray active on Windows). Press Ctrl+C or use Tray -> Quit to stop.");
+
+        let mut shutdown_rx = started.shutdown_rx;
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                let _ = started.shutdown_tx.send(true);
+            }
+            _ = async {
+                while !*shutdown_rx.borrow() {
+                    if shutdown_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
+            } => {}
+        }
+        started.server_handle.abort();
+        println!("LocalPeer stopped cleanly.");
+    });
 }
