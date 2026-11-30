@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use localpeer_proto::{
     BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, DisputeNotice,
     MembershipPass, ReactionEntry, SignedBoost, SignedEnvelope, SponsorSlotManifest,
-    ThreadModerationList, canonical_cbor_bytes, verify_pow,
+    SubscribeEntry, ThreadModerationList, canonical_cbor_bytes, verify_pow,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -44,6 +44,8 @@ pub struct ChannelAnalyticsSummary {
     pub total_dislikes: u64,
     /// Total verified comments across this channel's creations.
     pub total_comments: u64,
+    /// Total active cryptographically verified public subscribers to this channel.
+    pub total_subscribers: u64,
     /// Total bytes currently auto-pinned for subscribed channels.
     pub auto_pinned_bytes: u64,
     /// Number of blobs currently auto-pinned.
@@ -180,6 +182,18 @@ impl SqliteReplicaStore {
                 channel_id BLOB PRIMARY KEY,
                 auto_pin INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS channel_subscribers (
+                creator_id BLOB NOT NULL,
+                subscriber_id BLOB NOT NULL,
+                active INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                envelope_cbor BLOB NOT NULL,
+                PRIMARY KEY (creator_id, subscriber_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_channel_subscribers_active
+                ON channel_subscribers (creator_id, active, updated_at DESC);
 
             CREATE TABLE IF NOT EXISTS sync_log (
                 local_seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -482,6 +496,13 @@ impl SqliteReplicaStore {
                 |r| r.get(0),
             )
             .unwrap_or(0);
+        let total_subscribers: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM channel_subscribers WHERE creator_id = ?1 AND active = 1",
+                params![ch_bytes],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         let (auto_pinned_blobs, auto_pinned_bytes): (i64, i64) = conn
             .query_row(
                 "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM auto_pin_ledger",
@@ -496,6 +517,7 @@ impl SqliteReplicaStore {
             total_likes: total_likes as u64,
             total_dislikes: total_dislikes as u64,
             total_comments: total_comments as u64,
+            total_subscribers: total_subscribers as u64,
             auto_pinned_bytes: auto_pinned_bytes as u64,
             auto_pinned_blobs: auto_pinned_blobs as u64,
         })
@@ -1353,6 +1375,14 @@ impl SqliteReplicaStore {
             SyncRecord::ThreadModeration(env) => self.put_thread_moderation(env).await,
             SyncRecord::SponsorSlot(env) => self.put_sponsor_slot(env).await,
             SyncRecord::SignedBoost(boost) => self.put_signed_boost(boost).await,
+            SyncRecord::Subscription(env) => {
+                let req_bits = if self.is_subscribed_sync(&env.author)? {
+                    0
+                } else {
+                    unknown_key_pow_bits
+                };
+                self.put_subscriber_receipt(env, req_bits).await
+            }
         }
     }
 
@@ -1411,6 +1441,142 @@ impl SqliteReplicaStore {
             all.push(env);
         }
         Ok(all)
+    }
+
+    /// Persist a cryptographically verified per-channel public subscription receipt (`SubscribeEntry`).
+    ///
+    /// Security & Sybil defense:
+    /// Always verifies the subscriber's Ed25519 signature, enforces monotonic `seq` per
+    /// `(creator_id, subscriber_id)` so subscribe/unsubscribe toggles converge deterministically,
+    /// and validates BLAKE3 Micro-PoW when `min_pow_bits > 0` to deter fake-follower bot farms.
+    pub async fn put_subscriber_receipt(
+        &self,
+        envelope: SignedEnvelope<SubscribeEntry>,
+        min_pow_bits: u8,
+    ) -> Result<(), NodeError> {
+        envelope.verify()?;
+        if envelope.author == envelope.payload.creator {
+            return Err(NodeError::Storage(
+                "channel cannot subscribe to itself".to_string(),
+            ));
+        }
+        if min_pow_bits > 0 {
+            let binding = envelope.payload.pow_binding_bytes()?;
+            let stamp = envelope.payload.pow.ok_or(localpeer_proto::ProtoError::InvalidPow {
+                required: min_pow_bits,
+                actual: 0,
+            })?;
+            verify_pow(&binding, &stamp, min_pow_bits)?;
+        }
+        let cbor = canonical_cbor_bytes(&envelope)?;
+        if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
+            return Err(NodeError::Storage(
+                "subscription receipt exceeds max payload".to_string(),
+            ));
+        }
+
+        let conn = self.lock_conn()?;
+        let existing_seq: Option<i64> = conn
+            .query_row(
+                "SELECT seq FROM channel_subscribers WHERE creator_id = ?1 AND subscriber_id = ?2",
+                params![
+                    envelope.payload.creator.as_bytes().as_slice(),
+                    envelope.author.as_bytes().as_slice(),
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("query subscriber seq: {e}")))?;
+
+        if existing_seq.is_some_and(|s| s >= envelope.payload.seq as i64) {
+            return Ok(());
+        }
+
+        conn.execute(
+            "INSERT INTO channel_subscribers (creator_id, subscriber_id, active, seq, updated_at, envelope_cbor)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(creator_id, subscriber_id) DO UPDATE SET
+                active = excluded.active,
+                seq = excluded.seq,
+                updated_at = excluded.updated_at,
+                envelope_cbor = excluded.envelope_cbor",
+            params![
+                envelope.payload.creator.as_bytes().as_slice(),
+                envelope.author.as_bytes().as_slice(),
+                i64::from(envelope.payload.active),
+                envelope.payload.seq as i64,
+                envelope.created_at as i64,
+                cbor.as_slice(),
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("upsert channel_subscribers: {e}")))?;
+
+        let creator = envelope.payload.creator;
+        let created_at = envelope.created_at;
+        Self::append_sync_log(
+            &conn,
+            &creator,
+            created_at,
+            &SyncRecord::Subscription(envelope),
+        )
+    }
+
+    /// Count active cryptographically verified public subscribers for `creator`.
+    pub fn count_subscribers(&self, creator: &ChannelId) -> Result<u64, NodeError> {
+        let conn = self.lock_conn()?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM channel_subscribers WHERE creator_id = ?1 AND active = 1",
+                params![creator.as_bytes().as_slice()],
+                |r| r.get(0),
+            )
+            .map_err(|e| NodeError::Storage(format!("count_subscribers: {e}")))?;
+        Ok(count.max(0) as u64)
+    }
+
+    /// List active verified public subscribers `(subscriber_channel_id, subscribed_at_unix)` newest-first.
+    pub fn list_subscribers(
+        &self,
+        creator: &ChannelId,
+        limit: usize,
+    ) -> Result<Vec<(ChannelId, u64)>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT subscriber_id, updated_at FROM channel_subscribers
+                 WHERE creator_id = ?1 AND active = 1
+                 ORDER BY updated_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare list_subscribers: {e}")))?;
+
+        let rows = stmt
+            .query_map(
+                params![creator.as_bytes().as_slice(), limit.max(1) as i64],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .map_err(|e| NodeError::Storage(format!("query list_subscribers: {e}")))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw_id, ts) =
+                row.map_err(|e| NodeError::Storage(format!("read subscriber row: {e}")))?;
+            if let Ok(arr) = <[u8; 32]>::try_from(raw_id.as_slice()) {
+                out.push((ChannelId::from_bytes(arr), ts.max(0) as u64));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remove `channel` from this node's local `subscriptions` table.
+    pub fn unsubscribe_local(&self, channel: &ChannelId) -> Result<(), NodeError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM subscriptions WHERE channel_id = ?1",
+            params![channel.as_bytes().as_slice()],
+        )
+        .map_err(|e| NodeError::Storage(format!("delete subscription: {e}")))?;
+        Ok(())
     }
 
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, NodeError> {

@@ -260,6 +260,38 @@ impl ReactionEntry {
     }
 }
 
+/// Cryptographically signed per-channel public subscription receipt (LWW toggle).
+///
+/// Why per-channel scoped instead of a global follow-list dossier:
+/// Sending a signed receipt strictly to `creator`'s sync stream lets creators and viewers see
+/// unfakeable, BLAKE3 Micro-PoW-protected subscriber counts without exposing a global public
+/// dossier of every channel a viewer follows. Privacy-sensitive viewers may still subscribe
+/// locally without emitting a `SubscribeEntry`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribeEntry {
+    /// Target creator's permanent `ChannelId`.
+    pub creator: ChannelId,
+    /// `true` = Subscribed, `false` = Unsubscribed.
+    pub active: bool,
+    /// Monotonic sequence number for clean subscribe/unsubscribe toggling.
+    pub seq: u64,
+    /// Optional BLAKE3 micro-PoW stamp required to deter fake-follower Sybil farms.
+    pub pow: Option<PowStamp>,
+}
+
+impl SignablePayload for SubscribeEntry {
+    const TYPE_TAG: &'static str = "subscribe_entry";
+}
+
+impl SubscribeEntry {
+    /// Returns canonical CBOR bytes excluding `pow` for micro-PoW mining and verification.
+    pub fn pow_binding_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+        let mut stripped = self.clone();
+        stripped.pow = None;
+        canonical_cbor_bytes(&stripped)
+    }
+}
+
 /// Thread-scoped "living-room" moderation list signed ONLY by the creation's own author.
 ///
 /// Non-ban invariant:

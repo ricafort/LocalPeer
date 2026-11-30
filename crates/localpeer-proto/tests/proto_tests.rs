@@ -401,3 +401,33 @@ fn recovery_key_roundtrip_detects_typos_and_passphrase_enforces_12_words() {
     .expect("normalized 12-word phrase");
     assert_eq!(p1.channel_id(), p2.channel_id());
 }
+
+#[test]
+fn subscribe_entry_signs_verifies_and_binds_micro_pow() {
+    use localpeer_proto::{SubscribeEntry, compute_pow, verify_pow};
+
+    let creator = test_identity(0x51);
+    let viewer = test_identity(0x52);
+
+    let mut entry = SubscribeEntry {
+        creator: creator.channel_id(),
+        active: true,
+        seq: 100,
+        pow: None,
+    };
+    let binding = entry.pow_binding_bytes().expect("pow binding bytes");
+    let stamp = compute_pow(&binding, 12).expect("mine 12-bit pow");
+    entry.pow = Some(stamp);
+
+    let env = SignedEnvelope::sign(&viewer, 1_760_000_000, entry).expect("sign subscribe entry");
+    env.verify().expect("verify subscribe entry");
+    let verified_binding = env.payload.pow_binding_bytes().expect("binding");
+    verify_pow(&verified_binding, &env.payload.pow.expect("pow"), 12).expect("valid pow");
+
+    // Flipping active status MUST break both the Ed25519 signature and PoW binding.
+    let mut tampered = env.clone();
+    tampered.payload.active = false;
+    assert!(tampered.verify().is_err());
+    let tampered_binding = tampered.payload.pow_binding_bytes().expect("tampered binding");
+    assert!(verify_pow(&tampered_binding, &tampered.payload.pow.expect("pow"), 12).is_err());
+}

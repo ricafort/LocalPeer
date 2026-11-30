@@ -432,6 +432,8 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/creations/update", post(api_update_creation))
         .route("/api/creations/delete", post(api_delete_creation))
         .route("/api/subscribe", post(api_subscribe))
+        .route("/api/unsubscribe", post(api_unsubscribe))
+        .route("/api/subscribers", get(api_subscribers))
         .route("/api/import-subscriptions", post(api_import_subscriptions))
         .route("/api/social/{creator}/{slug}", get(api_social))
         .route("/api/comment", post(api_comment))
@@ -1041,16 +1043,14 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let wl_set = watch_later_key_set(&state);
     let creations =
         collect_channel_creations(&state, &status.channel_id, "local", &meta_map, &wl_set).await;
-    let p2p_subscriptions: Vec<String> = state
+    let p2p_sub_ids: Vec<ChannelId> = state
         .daemon
         .node()
         .store()
         .list_subscriptions()
         .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| c.to_hex())
-        .collect();
+        .unwrap_or_default();
+    let p2p_subscriptions: Vec<String> = p2p_sub_ids.iter().map(ChannelId::to_hex).collect();
     let imported_subscriptions = state.imported_subs.read().await.clone();
 
     let now = unix_now();
@@ -1079,6 +1079,75 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let raw_peers = state.daemon.node().discovered_peers();
     let online_peer_count = raw_peers.iter().filter(|p| p.online).count();
     let discovered_peers: Vec<PeerDto> = raw_peers.iter().map(peer_to_dto).collect();
+    let verified_map = state.verified_domains.read().await.clone();
+    let total_subscribers = state
+        .daemon
+        .node()
+        .store()
+        .count_subscribers(&status.channel_id)
+        .unwrap_or(0);
+
+    // Enrich every native P2P subscription with profile, online status, verified domain,
+    // and creation count so the Viewer -> Subscriptions tab renders clickable channel cards.
+    let mut p2p_subscribed_channels = Vec::with_capacity(p2p_sub_ids.len());
+    for sub_ch in &p2p_sub_ids {
+        let ch_hex = sub_ch.to_hex();
+        let peer_info = raw_peers.iter().find(|p| p.channel_id == *sub_ch);
+        let prof = state
+            .daemon
+            .node()
+            .store()
+            .get_channel_profile(sub_ch)
+            .await
+            .ok()
+            .flatten();
+        let vm = meta_map.get(sub_ch);
+        let sub_handle = vm
+            .map(|m| m.handle.clone())
+            .or_else(|| peer_info.and_then(|p| p.handle.clone()))
+            .or_else(|| {
+                prof.as_ref()
+                    .and_then(|p| format_handle(&p.payload.slug, sub_ch).ok())
+            })
+            .unwrap_or_else(|| format!("{}…", &ch_hex[..12]));
+        let sub_name = prof
+            .as_ref()
+            .map(|p| p.payload.display_name.clone())
+            .or_else(|| peer_info.and_then(|p| p.display_name.clone()))
+            .unwrap_or_else(|| sub_handle.clone());
+        let sub_avatar = vm
+            .and_then(|m| m.avatar_url.clone())
+            .or_else(|| {
+                prof.as_ref()
+                    .and_then(|p| p.payload.avatar_blob)
+                    .or_else(|| peer_info.and_then(|p| p.avatar_blob))
+                    .map(|b| format!("/api/thumb/{}/{}", ch_hex, b.to_hex()))
+            });
+        let video_count = state
+            .daemon
+            .node()
+            .store()
+            .list_creations(sub_ch)
+            .await
+            .map(|v| v.len())
+            .unwrap_or(0);
+        let sub_count = state
+            .daemon
+            .node()
+            .store()
+            .count_subscribers(sub_ch)
+            .unwrap_or(0);
+        p2p_subscribed_channels.push(serde_json::json!({
+            "channel_id": ch_hex,
+            "handle": sub_handle,
+            "display_name": sub_name,
+            "avatar_url": sub_avatar,
+            "online": *sub_ch == status.channel_id || peer_info.is_some_and(|p| p.online),
+            "verified_domain": verified_map.get(sub_ch).cloned(),
+            "video_count": video_count,
+            "subscriber_count": sub_count,
+        }));
+    }
     let local_profile = state
         .daemon
         .node()
@@ -1118,7 +1187,9 @@ async fn api_status(State(state): State<Arc<UiState>>) -> impl IntoResponse {
         "creations": creations,
         "active_sponsors": sponsors,
         "all_sponsors": all_sponsors,
+        "total_subscribers": total_subscribers,
         "p2p_subscriptions": p2p_subscriptions,
+        "p2p_subscribed_channels": p2p_subscribed_channels,
         "imported_subscriptions": imported_subscriptions,
     }))
     .into_response()
@@ -1360,6 +1431,13 @@ async fn api_channel(
         .map(|s| sponsor_to_dto(s, now))
         .collect();
 
+    let subscriber_count = state
+        .daemon
+        .node()
+        .store()
+        .count_subscribers(&channel)
+        .unwrap_or(0);
+
     Json(serde_json::json!({
         "channel_id": ch_hex,
         "handle": handle,
@@ -1374,6 +1452,7 @@ async fn api_channel(
         "online": online,
         "is_self": is_self,
         "is_subscribed": is_subscribed,
+        "subscriber_count": subscriber_count,
         "creations": creations,
         "active_sponsors": sponsors,
     }))
@@ -2903,6 +2982,9 @@ struct SubscribeBody {
     peer_ticket: String,
     #[serde(default = "default_true")]
     auto_pin: bool,
+    /// When `true`, subscribes locally only without emitting a public `SubscribeEntry` receipt.
+    #[serde(default)]
+    private_only: bool,
 }
 
 fn default_true() -> bool {
@@ -2932,18 +3014,123 @@ async fn api_subscribe(
                         .await;
                 }
             }
+            // Emit a signed, Micro-PoW verified public subscription receipt unless viewer chose Private Subscribe.
+            let receipt_synced = if !body.private_only && channel != state.daemon.node().channel_id() {
+                state
+                    .daemon
+                    .node()
+                    .publish_subscription_receipt(channel, true)
+                    .await
+                    .map(|(_, synced)| synced)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let subscriber_count = state
+                .daemon
+                .node()
+                .store()
+                .count_subscribers(&channel)
+                .unwrap_or(0);
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
                     "channel_id": channel.to_hex(),
                     "records_ingested": summary.records_ingested,
                     "blobs_pinned": summary.blobs_pinned,
+                    "private_only": body.private_only,
+                    "receipt_synced": receipt_synced,
+                    "subscriber_count": subscriber_count,
                 })),
             )
                 .into_response()
         }
         Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct UnsubscribeBody {
+    channel_id: String,
+    #[serde(default = "default_true")]
+    send_receipt: bool,
+}
+
+async fn api_unsubscribe(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<UnsubscribeBody>,
+) -> impl IntoResponse {
+    let Ok(channel) = ChannelId::from_hex(body.channel_id.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid channel_id").into_response();
+    };
+    match state
+        .daemon
+        .node()
+        .unsubscribe_channel(channel, body.send_receipt)
+        .await
+    {
+        Ok(synced) => {
+            let subscriber_count = state
+                .daemon
+                .node()
+                .store()
+                .count_subscribers(&channel)
+                .unwrap_or(0);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "channel_id": channel.to_hex(),
+                    "receipt_synced": synced,
+                    "subscriber_count": subscriber_count,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+/// Lists active cryptographically verified public subscribers to the local creator's channel.
+async fn api_subscribers(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let self_ch = state.daemon.node().channel_id();
+    let store = state.daemon.node().store();
+    let total = store.count_subscribers(&self_ch).unwrap_or(0);
+    let rows = store.list_subscribers(&self_ch, 200).unwrap_or_default();
+    let meta_map = build_visual_meta_map(&state).await;
+    let peers = state.daemon.node().discovered_peers();
+
+    let mut items = Vec::with_capacity(rows.len());
+    for (sub_ch, ts) in rows {
+        let hex = sub_ch.to_hex();
+        let peer_info = peers.iter().find(|p| p.channel_id == sub_ch);
+        let vm = meta_map.get(&sub_ch);
+        let handle = vm
+            .map(|m| m.handle.clone())
+            .or_else(|| peer_info.and_then(|p| p.handle.clone()))
+            .unwrap_or_else(|| format!("{}…", &hex[..12]));
+        let display_name = peer_info
+            .and_then(|p| p.display_name.clone())
+            .unwrap_or_else(|| handle.clone());
+        let avatar_url = vm.and_then(|m| m.avatar_url.clone()).or_else(|| {
+            peer_info
+                .and_then(|p| p.avatar_blob)
+                .map(|b| format!("/api/thumb/{}/{}", hex, b.to_hex()))
+        });
+        items.push(serde_json::json!({
+            "channel_id": hex,
+            "handle": handle,
+            "display_name": display_name,
+            "avatar_url": avatar_url,
+            "online": peer_info.is_some_and(|p| p.online),
+            "subscribed_at": ts,
+        }));
+    }
+
+    Json(serde_json::json!({
+        "total_subscribers": total,
+        "subscribers": items,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -3687,6 +3874,7 @@ async fn api_earn_media_kit(State(state): State<Arc<UiState>>) -> impl IntoRespo
          {domain_line}\
          - **Channel ID:** `{channel_id}`\n\
          - **Direct Catalog Inventory:** {video_count} videos ({total_minutes} total minutes)\n\
+         - **Verified Public Subscribers:** {total_subscribers} (Ed25519 + BLAKE3 Micro-PoW verified)\n\
          - **Community Engagement:** {total_likes} likes · {total_comments} comments · {online_peers} active swarm peers\n\
          - **Active Sponsor Slots:** {active_sponsor_count} (0% platform cut · hot-swappable across back catalog)\n\
          - **Direct Tip Methods Configured:** {payment_links_count}\n\n\
@@ -3699,6 +3887,7 @@ async fn api_earn_media_kit(State(state): State<Arc<UiState>>) -> impl IntoRespo
         handle = status.handle,
         channel_id = self_ch.to_hex(),
         video_count = creations.len(),
+        total_subscribers = summary.total_subscribers,
     );
 
     let llm_prompt = format!(

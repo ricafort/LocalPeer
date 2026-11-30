@@ -736,6 +736,19 @@
 
       <!-- Viewer 2: Subscriptions & Day-1 Import -->
       <section id="tab-subscriptions" class="panel">
+        <div class="card" style="border-color:rgba(16,185,129,0.4)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <h3 style="margin:0">Your Subscribed Channels (Native LocalPeer P2P)</h3>
+              <p class="muted" style="margin:4px 0 0">Channels you follow directly over P2P—automatically prioritized in your Home feed and co-seeded according to your Auto-Pin budget.</p>
+            </div>
+            <span class="pill online" id="p2p-subs-count">0 subscribed</span>
+          </div>
+          <div id="p2p-subs-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px;margin-top:14px">
+            <div class="muted">You haven't subscribed to any P2P channels yet. Click Subscribe on any creator's channel to see them here!</div>
+          </div>
+        </div>
+
         <div class="card">
           <h3>Import Your YouTube / FreeTube / NewPipe Subscriptions (100% Offline)</h3>
           <p class="muted" style="margin-top:6px">
@@ -964,6 +977,7 @@
                   <button class="btn secondary sm" id="btn-ch-verify-domain" style="display:none"></button>
                 </div>
                 <div class="mono muted" id="ch-handle" style="margin-top:3px">@creator</div>
+                <div class="muted" id="ch-stats-line" style="margin-top:3px;font-size:13px">0 verified subscribers · 0 videos</div>
                 <div id="ch-lookalike-banner" class="card" style="display:none;margin-top:8px;padding:10px 12px;border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.10);color:var(--amber);font-size:12.5px"></div>
                 <div class="muted" id="ch-bio" style="margin-top:6px;max-width:620px"></div>
                 <div id="ch-tip-links" class="row" style="margin-top:8px"></div>
@@ -971,6 +985,7 @@
             </div>
             <div class="row" style="margin-top:0">
               <button class="btn contrast-pill" id="btn-ch-subscribe" style="display:none">Subscribe</button>
+              <button class="btn secondary sm" id="btn-ch-subscribe-private" style="display:none" title="Subscribe &amp; co-seed locally only without broadcasting your identity">Subscribe Privately</button>
               <button class="btn secondary pill-btn" id="btn-ch-customize" style="display:none">Customize Channel</button>
             </div>
           </div>
@@ -1016,6 +1031,13 @@
           <div class="card">
             <h3 style="margin-bottom:12px">Channel Summary</h3>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div style="grid-column:span 2;padding:10px 12px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.3);display:flex;justify-content:space-between;align-items:center">
+                <div>
+                  <div class="muted" style="font-size:12px">Verified Public Subscribers</div>
+                  <div class="stat-num" id="dash-subscribers" style="color:var(--emerald)">0</div>
+                </div>
+                <button class="btn secondary sm" id="btn-dash-goto-subs">View List</button>
+              </div>
               <div><div class="muted">Videos Seeded</div><div class="stat-num" id="stat-creations">0</div></div>
               <div><div class="muted">Online Peers</div><div class="stat-num" id="stat-peers">0</div></div>
               <div><div class="muted">Verified Likes</div><div class="stat-num" id="dash-likes">0</div></div>
@@ -1183,6 +1205,22 @@
 
       <!-- Studio Tab 4: Live Community & Inbox -->
       <section id="tab-community" class="panel">
+        <div class="card" style="border-color:rgba(16,185,129,0.38)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div>
+              <h3 style="margin:0">Verified Public Subscribers (<span id="comm-subs-total">0</span>)</h3>
+              <p class="muted" style="margin:4px 0 0">Cryptographically signed (Ed25519 + BLAKE3 Micro-PoW) public subscribers. Viewers who choose <em>Subscribe Privately</em> stay anonymous locally.</p>
+            </div>
+            <button class="btn secondary sm" id="btn-refresh-subs">Refresh</button>
+          </div>
+          <table style="margin-top:12px">
+            <thead><tr><th>Subscriber</th><th>Channel ID</th><th>Status</th><th>Since</th><th>Action</th></tr></thead>
+            <tbody id="subscribers-rows">
+              <tr><td colspan="5" class="muted">No public subscribers synced yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center">
             <div>
@@ -2075,7 +2113,7 @@
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
       if (tab === "dashboard") loadDashboard();
       if (tab === "analytics") loadAnalytics();
-      if (tab === "community") { loadInbox(); loadDisputes(); }
+      if (tab === "community") { loadSubscribers(); loadInbox(); loadDisputes(); }
       if (tab === "live-studio") refreshLiveStreams();
       if (tab === "playlists") loadPlaylists();
       if (tab === "earn") { loadMemberships(); renderEarnHub(); loadEarnMediaKit(); }
@@ -2307,6 +2345,10 @@
       document.getElementById("ch-avatar").innerHTML = avatarInnerHtml(ch.avatar_url, ch.handle);
       document.getElementById("ch-display-name").textContent = ch.display_name || ch.handle;
       document.getElementById("ch-handle").textContent = `${ch.handle} · ${ch.channel_id.slice(0, 16)}…`;
+      const subCnt = ch.subscriber_count || 0;
+      const vidCnt = (ch.creations || []).length;
+      document.getElementById("ch-stats-line").textContent =
+        `${subCnt} verified ${subCnt === 1 ? "subscriber" : "subscribers"} · ${vidCnt} ${vidCnt === 1 ? "video" : "videos"}`;
       document.getElementById("ch-bio").textContent = ch.bio || "Independent creator on LocalPeer P2P.";
       const onlinePill = document.getElementById("ch-online-pill");
       onlinePill.textContent = ch.online ? "Online Now" : "Cached Offline";
@@ -2374,18 +2416,53 @@
       }
 
       const subBtn = document.getElementById("btn-ch-subscribe");
+      const privSubBtn = document.getElementById("btn-ch-subscribe-private");
       const custBtn = document.getElementById("btn-ch-customize");
       subBtn.style.display = ch.is_self ? "none" : "inline-block";
+      privSubBtn.style.display = (!ch.is_self && !ch.is_subscribed) ? "inline-block" : "none";
       subBtn.textContent = ch.is_subscribed ? "Subscribed ✓" : "Subscribe & Co-Seed";
       subBtn.onclick = async () => {
+        if (ch.is_subscribed) {
+          subBtn.textContent = "Unsubscribing...";
+          const r = await fetch("/api/unsubscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ channel_id: ch.channel_id, send_receipt: true }),
+          });
+          if (r.ok) {
+            await refresh();
+            await openChannelPage(ch.channel_id);
+          } else {
+            subBtn.textContent = "Subscribed ✓";
+          }
+          return;
+        }
         subBtn.textContent = "Subscribing...";
         const r = await fetch("/api/subscribe", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ peer_ticket: ch.channel_id, auto_pin: true }),
+          body: JSON.stringify({ peer_ticket: ch.channel_id, auto_pin: true, private_only: false }),
         });
-        subBtn.textContent = r.ok ? "Subscribed ✓" : "Retry Subscribe";
-        await refresh();
+        if (r.ok) {
+          await refresh();
+          await openChannelPage(ch.channel_id);
+        } else {
+          subBtn.textContent = "Retry Subscribe";
+        }
+      };
+      privSubBtn.onclick = async () => {
+        privSubBtn.textContent = "Subscribing privately...";
+        const r = await fetch("/api/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ peer_ticket: ch.channel_id, auto_pin: true, private_only: true }),
+        });
+        if (r.ok) {
+          await refresh();
+          await openChannelPage(ch.channel_id);
+        } else {
+          privSubBtn.textContent = "Subscribe Privately";
+        }
       };
       custBtn.style.display = ch.is_self ? "inline-block" : "none";
       custBtn.onclick = () => { setMode(true); switchTab("settings"); };
@@ -2899,6 +2976,7 @@
       if (anRes.ok) {
         const an = await anRes.json();
         const s = an.summary || {};
+        document.getElementById("dash-subscribers").textContent = s.total_subscribers || 0;
         document.getElementById("dash-likes").textContent = s.total_likes || 0;
         document.getElementById("dash-comments").textContent = s.total_comments || 0;
         document.getElementById("dash-vault-line").textContent = `Vault: ${fmtBytes(s.vault_bytes || 0)} · Auto-pinned: ${fmtBytes(s.auto_pinned_bytes || 0)}`;
@@ -2922,6 +3000,56 @@
       }
     }
     document.getElementById("btn-dash-goto-inbox").addEventListener("click", () => switchTab("community"));
+    document.getElementById("btn-dash-goto-subs")?.addEventListener("click", () => switchTab("community"));
+
+    async function loadSubscribers() {
+      const res = await fetch("/api/subscribers");
+      if (!res.ok) return;
+      const data = await res.json();
+      const totalEl = document.getElementById("comm-subs-total");
+      if (totalEl) totalEl.textContent = String(data.total_subscribers || 0);
+      const dashSub = document.getElementById("dash-subscribers");
+      if (dashSub) dashSub.textContent = String(data.total_subscribers || 0);
+      const tbody = document.getElementById("subscribers-rows");
+      if (!tbody) return;
+      tbody.innerHTML = "";
+      const list = data.subscribers || [];
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="muted">No public subscribers synced yet. When viewers click Subscribe on your channel, their cryptographically verified receipt appears here automatically.</td></tr>`;
+        return;
+      }
+      for (const s of list) {
+        const tr = document.createElement("tr");
+        const when = s.subscribed_at ? new Date(s.subscribed_at * 1000).toLocaleDateString() : "—";
+        tr.innerHTML = `
+          <td>
+            <div style="display:flex;align-items:center;gap:8px;cursor:pointer" class="sub-open-ch">
+              <div class="avatar sm">${avatarInnerHtml(s.avatar_url, s.handle)}</div>
+              <div>
+                <strong>${escapeHtml(s.display_name || s.handle)}</strong>
+                <div class="muted mono" style="font-size:11.5px">${escapeHtml(s.handle)}</div>
+              </div>
+            </div>
+          </td>
+          <td class="mono muted" style="font-size:12px">${escapeHtml(s.channel_id.slice(0, 18))}…</td>
+          <td><span class="pill ${s.online ? "online" : ""}">${s.online ? "Online" : "Offline"}</span></td>
+          <td class="muted" style="font-size:12px">${escapeHtml(when)}</td>
+          <td><button class="btn secondary sm sub-issue-pass-btn">Issue Pass →</button></td>
+        `;
+        tr.querySelector(".sub-open-ch").addEventListener("click", () => openChannelPage(s.channel_id));
+        tr.querySelector(".sub-issue-pass-btn").addEventListener("click", () => {
+          switchTab("earn");
+          const inp = document.getElementById("mem-supporter-id");
+          if (inp) {
+            inp.value = s.channel_id;
+            inp.scrollIntoView({ behavior: "smooth", block: "center" });
+            inp.focus();
+          }
+        });
+        tbody.appendChild(tr);
+      }
+    }
+    document.getElementById("btn-refresh-subs")?.addEventListener("click", loadSubscribers);
 
     async function loadAnalytics() {
       const res = await fetch("/api/analytics");
@@ -3159,6 +3287,54 @@
           await refresh();
         });
         tbody.appendChild(tr);
+      }
+
+      const dashSub = document.getElementById("dash-subscribers");
+      if (dashSub && typeof statusData.total_subscribers === "number") {
+        dashSub.textContent = String(statusData.total_subscribers);
+      }
+
+      // Render native P2P subscriptions right at the top of Viewer -> Subscriptions
+      const p2pGrid = document.getElementById("p2p-subs-grid");
+      const p2pCount = document.getElementById("p2p-subs-count");
+      const p2pSubs = statusData.p2p_subscribed_channels || [];
+      if (p2pCount) p2pCount.textContent = `${p2pSubs.length} subscribed`;
+      if (p2pGrid) {
+        p2pGrid.innerHTML = "";
+        if (!p2pSubs.length) {
+          p2pGrid.innerHTML = `<div class="muted">You haven't subscribed to any P2P channels yet. Click Subscribe on any creator's channel to see them here!</div>`;
+        } else {
+          for (const ch of p2pSubs) {
+            const card = document.createElement("div");
+            card.style.cssText = "background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px";
+            const verBadge = ch.verified_domain ? `<span class="badge live" style="margin-left:4px">✓ @${escapeHtml(ch.verified_domain)}</span>` : "";
+            card.innerHTML = `
+              <div class="p2p-sub-open" style="display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer;flex:1">
+                <div class="avatar">${avatarInnerHtml(ch.avatar_url, ch.handle)}</div>
+                <div style="min-width:0">
+                  <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(ch.display_name || ch.handle)}${verBadge}</div>
+                  <div class="muted mono" style="font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(ch.handle)}</div>
+                  <div class="muted" style="font-size:11.5px;margin-top:2px">
+                    <span style="color:${ch.online ? "var(--emerald)" : "var(--muted)"}">${ch.online ? "● Online" : "○ Offline"}</span> · ${ch.video_count || 0} video(s)
+                  </div>
+                </div>
+              </div>
+              <button class="btn secondary sm p2p-unsub-btn" style="flex-shrink:0">Unsubscribe</button>
+            `;
+            card.querySelector(".p2p-sub-open").addEventListener("click", () => openChannelPage(ch.channel_id));
+            card.querySelector(".p2p-unsub-btn").addEventListener("click", async (e) => {
+              e.stopPropagation();
+              e.target.textContent = "...";
+              await fetch("/api/unsubscribe", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ channel_id: ch.channel_id, send_receipt: true }),
+              });
+              await refresh();
+            });
+            p2pGrid.appendChild(card);
+          }
+        }
       }
 
       const subsBody = document.getElementById("imported-subs-rows");

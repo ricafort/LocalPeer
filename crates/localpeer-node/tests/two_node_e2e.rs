@@ -234,6 +234,83 @@ async fn two_node_publish_autopin_http206_sponsor_and_pow_social_sync() {
         .expect("list comments after attack");
     assert_eq!(a_comments_after.len(), 1);
 
+    // 8. Verified public subscriber receipt sync (with BLAKE3 Micro-PoW), anti-Sybil rejection,
+    // and clean unsubscribe decrement across peers.
+    let mut sub_entry = localpeer_proto::SubscribeEntry {
+        creator: node_a.channel_id(),
+        active: true,
+        seq: 100,
+        pow: None,
+    };
+    let sub_binding = sub_entry.pow_binding_bytes().expect("sub pow binding");
+    sub_entry.pow = Some(localpeer_proto::compute_pow(&sub_binding, 12).expect("mine sub pow"));
+    let signed_sub = SignedEnvelope::sign(&viewer_id, now, sub_entry).expect("sign sub");
+
+    let no_pow_sub = SignedEnvelope::sign(
+        &imposter_id,
+        now,
+        localpeer_proto::SubscribeEntry {
+            creator: node_a.channel_id(),
+            active: true,
+            seq: 1,
+            pow: None,
+        },
+    )
+    .expect("sign imposter no-pow sub");
+
+    let (sub_acc, sub_rej) = node_b
+        .push_records_to_peer(
+            node_a.endpoint_addr(),
+            vec![
+                SyncRecord::Subscription(signed_sub),
+                SyncRecord::Subscription(no_pow_sub),
+            ],
+        )
+        .await
+        .expect("push subscription receipts");
+    assert_eq!(sub_acc, 1);
+    assert_eq!(sub_rej, 1);
+    assert_eq!(
+        node_a
+            .store()
+            .count_subscribers(&node_a.channel_id())
+            .expect("count subs on A"),
+        1
+    );
+    let subs_list = node_a
+        .store()
+        .list_subscribers(&node_a.channel_id(), 10)
+        .expect("list subs on A");
+    assert_eq!(subs_list.len(), 1);
+    assert_eq!(subs_list[0].0, viewer_id.channel_id());
+
+    // Unsubscribe receipt cleanly decrements verified subscriber count back to 0.
+    let mut unsub_entry = localpeer_proto::SubscribeEntry {
+        creator: node_a.channel_id(),
+        active: false,
+        seq: 101,
+        pow: None,
+    };
+    let unsub_binding = unsub_entry.pow_binding_bytes().expect("unsub binding");
+    unsub_entry.pow =
+        Some(localpeer_proto::compute_pow(&unsub_binding, 12).expect("mine unsub pow"));
+    let signed_unsub = SignedEnvelope::sign(&viewer_id, now + 1, unsub_entry).expect("sign unsub");
+    let (u_acc, u_rej) = node_b
+        .push_records_to_peer(
+            node_a.endpoint_addr(),
+            vec![SyncRecord::Subscription(signed_unsub)],
+        )
+        .await
+        .expect("push unsub receipt");
+    assert_eq!((u_acc, u_rej), (1, 0));
+    assert_eq!(
+        node_a
+            .store()
+            .count_subscribers(&node_a.channel_id())
+            .expect("count subs after unsub"),
+        0
+    );
+
     node_b.shutdown().await.expect("shutdown B");
     node_a.shutdown().await.expect("shutdown A");
 }

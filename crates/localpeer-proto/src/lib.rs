@@ -83,5 +83,5 @@ pub use schema::{
     CreationManifest, CreationRef, DisputeNotice, LicenseKind, LifeboatClaim,
     LifeboatVerificationTier, LiveSegmentAnnouncement, MediaKind, MediaRendition, MembershipPass,
     PaymentMethod, ReactionEntry, ReleaseArtifact, ReleaseManifest, SignedBoost,
-    SponsorSlotManifest, SponsorTarget, ThreadModerationList,
+    SponsorSlotManifest, SponsorTarget, SubscribeEntry, ThreadModerationList,
 };

@@ -72,6 +72,10 @@ Because there is no central video server, at least **one copy** needs to be onli
 ### Q: What happens if my computer breaks or I switch to a new PC?
 In **Studio → 1. Dashboard**, back up your **`LP1-...` Recovery Key** once (takes 60 seconds, livestream-safe). Restoring that key on a new PC recovers your exact permanent `ChannelId`, handle, verified domain badge, and encrypted memberships immediately. **Keep your `LP1-...` key strictly offline and secret.**
 
+### Q: Where can I see my subscribed channels, and how do creators see their total subscribers?
+- **Channels You Subscribed To:** Open **Subscriptions** in the left Viewer sidebar — your native P2P subscribed channels appear right at the top with Online status, video counts, click-to-open Channel Page, and 1-click **Unsubscribe**.
+- **Your Channel's Total Subscribers (Creators):** Open **Studio → Dashboard** (or **Studio → Community → Verified Public Subscribers**, your public **Channel Page**, or your **1-Click Local-LLM Media Kit**). When viewers click **Subscribe & Co-Seed**, their app signs a per-channel Ed25519 + **BLAKE3 Micro-PoW** receipt (`SubscribeEntry`) so counts are unfakeable and Sybil-resistant without any central server. Viewers who want 100% invisible privacy can click **Subscribe Privately** to follow and co-seed strictly locally without broadcasting any receipt!
+
 ### Q: Are my subscriptions tied to one device?
 - **Identity & Paid Passes:** Restore your `LP1-...` key on another computer to keep the same identity and unlock all your `LP_PASS1` passes.
 - **Subscriptions & Watch History:** Currently stored locally per device (or access your home PC's LocalPeer over LAN/Tailscale to share the exact same subscriptions from your phone/laptop!). **Zero-server encrypted multi-device sync** (60-second QR pairing + revocable Viewer Sub-Keys) is planned for **`v0.5.0`** (see [`artifacts/scale_and_roadmap.md`](../artifacts/scale_and_roadmap.md)).

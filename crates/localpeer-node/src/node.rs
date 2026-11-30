@@ -24,7 +24,8 @@ use localpeer_proto::{
     BlobHash, CaptionTrack, ChannelId, ChannelProfile, ChapterSegment, CommentEntry,
     CreationManifest, CreationRef, DisputeNotice, LicenseKind, LiveSegmentAnnouncement, MediaKind,
     MediaRendition, MembershipPass, PaymentMethod, PerceptualHash, ReactionEntry, SignedBoost,
-    SignedEnvelope, SigningIdentity, SponsorSlotManifest, ThreadModerationList, VanityDomainProof,
+    SignedEnvelope, SigningIdentity, SponsorSlotManifest, SubscribeEntry, ThreadModerationList,
+    VanityDomainProof,
     canonical_cbor_bytes, compute_pow, format_dns_txt_record, format_handle, normalize_slug,
 };
 use serde::{Deserialize, Serialize};
@@ -2669,6 +2670,73 @@ impl LocalPeerNode {
             Err(_) => false,
         };
         Ok((env, synced))
+    }
+
+    /// Sign, mine BLAKE3 Micro-PoW for, store, and push a public `SubscribeEntry` receipt
+    /// (`active = true` for subscribe, `false` for unsubscribe) to `creator`.
+    ///
+    /// Why: Lets creators and viewers observe unfakeable, Sybil-resistant subscriber counts
+    /// without a central server or global follow-list dossier, while privacy-sensitive viewers
+    /// can skip calling this method via Private Subscribe mode.
+    pub async fn publish_subscription_receipt(
+        &self,
+        creator: ChannelId,
+        active: bool,
+    ) -> Result<(SignedEnvelope<SubscribeEntry>, bool), NodeError> {
+        if creator == self.identity.channel_id() {
+            return Err(NodeError::Storage(
+                "cannot subscribe to your own channel".to_string(),
+            ));
+        }
+        let pow_bits = self.config.unknown_key_pow_bits;
+        let now = unix_now();
+        // Use millisecond-granular monotonic seq so rapid subscribe -> unsubscribe clicks always advance.
+        let seq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(now.saturating_mul(1000));
+        let mut entry = SubscribeEntry {
+            creator,
+            active,
+            seq,
+            pow: None,
+        };
+        if pow_bits > 0 {
+            let binding = entry.pow_binding_bytes()?;
+            let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
+                .await
+                .map_err(|e| NodeError::Storage(format!("pow task join: {e}")))??;
+            entry.pow = Some(stamp);
+        }
+        let env = SignedEnvelope::sign(&self.identity, now, entry)?;
+        self.store.put_subscriber_receipt(env.clone(), 0).await?;
+
+        let synced = match self.resolve_peer_addr(creator) {
+            Ok(addr) => matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    self.push_records_to_peer(addr, vec![SyncRecord::Subscription(env.clone())]),
+                )
+                .await,
+                Ok(Ok((accepted, _))) if accepted > 0
+            ),
+            Err(_) => false,
+        };
+        Ok((env, synced))
+    }
+
+    /// Remove `channel` from local subscriptions and optionally broadcast a signed unsubscribe receipt.
+    pub async fn unsubscribe_channel(
+        &self,
+        channel: ChannelId,
+        send_receipt: bool,
+    ) -> Result<bool, NodeError> {
+        self.store.unsubscribe_local(&channel)?;
+        if send_receipt && channel != self.identity.channel_id() {
+            let (_, synced) = self.publish_subscription_receipt(channel, false).await?;
+            return Ok(synced);
+        }
+        Ok(false)
     }
 
     /// Pull latest verified social records (comments, likes/dislikes, thread moderation, sponsors,

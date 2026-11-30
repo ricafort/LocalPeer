@@ -11,7 +11,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh_gossip::TopicId;
 use localpeer_proto::{
     ChannelId, ChannelProfile, CommentEntry, CreationManifest, ReactionEntry, SignedBoost,
-    SignedEnvelope, SponsorSlotManifest, ThreadModerationList, canonical_cbor_bytes,
+    SignedEnvelope, SponsorSlotManifest, SubscribeEntry, ThreadModerationList, canonical_cbor_bytes,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -40,6 +40,8 @@ pub enum SyncRecord {
     SponsorSlot(SignedEnvelope<SponsorSlotManifest>),
     /// Creator-countersigned SuperChat boost.
     SignedBoost(SignedBoost),
+    /// Per-channel Ed25519 + Micro-PoW verified public subscription receipt.
+    Subscription(SignedEnvelope<SubscribeEntry>),
 }
 
 /// Wire request sent over a bidirectional QUIC stream on `LOCALPEER_SYNC_ALPN`.
