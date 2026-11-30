@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Offline Google Takeout importer, FreeTube/NewPipe/OPML subscription importer, unauthenticated Atom RSS poller, SyndicationTarget trait, and RTMP simulcast bridge."
 
 [dependencies]

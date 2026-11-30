@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "100% offline localhost test double for YouTube Data API v3 uploadType=resumable and Atom XML RSS feeds."
 
 [dependencies]

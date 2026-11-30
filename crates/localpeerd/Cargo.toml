@@ -4,14 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Headless 24/7 LocalPeer seedbox daemon exposing CLI commands, irpc 1.0 remote control, and an MCP server."
 
 [dependencies]
 localpeer-proto.workspace = true
 localpeer-node.workspace = true
-localpeer-media.workspace = true
-localpeer-ai.workspace = true
-localpeer-bridge.workspace = true
 clap.workspace = true
 irpc.workspace = true
 serde.workspace = true

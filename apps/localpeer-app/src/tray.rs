@@ -10,6 +10,10 @@
 use tokio::sync::watch;
 
 /// Configuration passed into the native system tray / menu bar controller.
+///
+/// Why `allow(dead_code)` on non-Windows/macOS targets: Linux uses a zero-GTK no-op
+/// `spawn_system_tray` stub so headless servers and Linux CI require no desktop GTK libraries.
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
 pub struct TrayConfig {
     pub base_url: String,
     pub handle: String,

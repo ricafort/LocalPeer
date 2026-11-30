@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Local-first tantivy search, Whisper .vtt captioning, chapter suggestions, and client-side advisory spam/NSFW labeling for LocalPeer."
 
 [dependencies]
@@ -12,4 +14,3 @@ serde.workspace = true
 tantivy.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tracing.workspace = true

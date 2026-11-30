@@ -2561,7 +2561,6 @@ dependencies = [
  "tantivy",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -2616,7 +2615,6 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -2668,9 +2666,6 @@ version = "0.4.4"
 dependencies = [
  "clap",
  "irpc",
- "localpeer-ai",
- "localpeer-bridge",
- "localpeer-media",
  "localpeer-node",
  "localpeer-proto",
  "serde",

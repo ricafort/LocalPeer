@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Local GPU FFmpeg hardware encoder probe, faststart AV1/MP4 packager, CMAF segmenter, and perceptual fingerprinting for LocalPeer."
 
 [dependencies]
@@ -11,4 +13,3 @@ localpeer-proto.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tracing.workspace = true

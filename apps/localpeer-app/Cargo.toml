@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "Clean-room desktop shell for LocalPeer Viewer and the 6-tab LocalPeer Studio."
 
 [dependencies]

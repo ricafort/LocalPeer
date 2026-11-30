@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
 description = "iroh 1.5 P2P router, iroh-blobs streaming, iroh-gossip sync, ReplicaStore, auto-pinning, and LiveTransport for LocalPeer."
 
 [dependencies]
