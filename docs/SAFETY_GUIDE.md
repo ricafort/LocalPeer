@@ -2,7 +2,7 @@
 
 > **Plain-English Guidelines & Practical Tips to Avoid Scammers, Impersonators, Groomers & Unwanted Content**
 >
-> **Watch the 2-Minute Safety Video Inside LocalPeer:** [Ep 9 — Staying Safe on LocalPeer (`@localpeerdemos`)](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/bcab041262a18e1abb225b6e4d1859cf8405df1de12b550792467e597df88c95)
+> **Watch the 2-Minute Safety Video Inside LocalPeer:** [Ep 9 — Staying Safe on LocalPeer (`@localpeerdemos`)](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/7fcd95622410f36824cce9a2afd9ded1c25604f3a0dbc9604692b002fec05405)
 >
 > LocalPeer is 100% zero-server, open-source (`MIT OR Apache-2.0`) software. Because no corporation controls a central kill-switch, **your safety is protected by cryptographic identity, architectural safeguards (zero unsolicited DMs, zero user profiling), and simple client-side controls you own completely.**
 
