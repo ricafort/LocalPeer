@@ -118,6 +118,10 @@ pub struct NodeConfig {
     pub auto_pin_enabled: bool,
     /// Relay configuration (`Disabled` in offline tests, `Custom` or `Default` in production).
     pub relay: RelaySetting,
+    /// Privacy Mode (Hide Home IP): strip all direct IPv4/IPv6 UDP transports via `iroh`
+    /// `clear_ip_transports()` and skip LAN mDNS so peers only connect via encrypted relays.
+    #[serde(default)]
+    pub relay_only: bool,
     /// Enable LAN mDNS peer discovery (`iroh-mdns-address-lookup`).
     pub enable_mdns: bool,
     /// Enable serverless BitTorrent Mainline DHT lookup (`iroh-mainline-address-lookup`).
@@ -139,6 +143,7 @@ impl Default for NodeConfig {
             http_gateway_port: 0,
             auto_pin_enabled: true,
             relay: RelaySetting::Default,
+            relay_only: false,
             enable_mdns: true,
             enable_mainline_dht: true,
             public_discovery: true,

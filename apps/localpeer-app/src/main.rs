@@ -80,6 +80,11 @@ struct AppArgs {
     /// Example: `--relay-url https://relay.yourcompany.com`
     #[arg(long = "relay-url")]
     relay_urls: Vec<String>,
+
+    /// Privacy Mode (Hide Home IP): strip all direct IPv4/IPv6 UDP transports and route strictly
+    /// through encrypted `iroh-relay` connections (overrides persisted setting when passed).
+    #[arg(long, default_value_t = false)]
+    relay_only: bool,
 }
 
 /// Resolves a persistent, OS-standard default data directory when `--data-dir` is omitted.
@@ -338,10 +343,16 @@ async fn boot_or_handoff(args: AppArgs) -> Result<Option<StartedShell>, String> 
         relay_setting_from_persisted(&persisted_net)
     };
 
+    let relay_only = args.relay_only || persisted_net.relay_only;
     let config = NodeConfig {
         data_dir: data_dir.clone(),
-        relay: relay_setting,
-        enable_mdns: !args.internet_only,
+        relay: if relay_only && matches!(relay_setting, RelaySetting::Disabled) {
+            RelaySetting::Default
+        } else {
+            relay_setting
+        },
+        relay_only,
+        enable_mdns: !args.internet_only && !relay_only,
         enable_mainline_dht: true,
         public_discovery: !args.private_channel,
         bootstrap_peers: args.bootstrap_peers,

@@ -41,6 +41,21 @@ enum Command {
         /// Run strictly offline (no public relays or DHT).
         #[arg(long, default_value_t = false)]
         offline: bool,
+        /// Privacy Mode (Hide Home IP): strip direct IPv4/IPv6 UDP transports (`clear_ip_transports`)
+        /// and route all encrypted QUIC connections strictly through relays.
+        #[arg(long, default_value_t = false)]
+        relay_only: bool,
+        /// Optional custom self-hosted `iroh-relay` URL(s).
+        #[arg(long = "relay-url")]
+        relay_urls: Vec<String>,
+        /// Optional read-only public web watch server bind address (e.g. `0.0.0.0:8080`) for
+        /// instant browser/iPhone playback, OpenGraph preview cards, and `/rss.xml`.
+        #[arg(long)]
+        public_web: Option<std::net::SocketAddr>,
+        /// Optional canonical public HTTPS base URL (e.g. `https://videos.mychannel.com`) used
+        /// in OpenGraph `og:image` tags and `/rss.xml` when `--public-web` is enabled.
+        #[arg(long)]
+        public_base_url: Option<String>,
         /// Optional creator `ChannelId`(s) to continuously mirror & auto-pin 24/7.
         #[arg(long = "mirror")]
         mirror_channels: Vec<String>,
@@ -136,18 +151,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             pin_budget_gb,
             http_port,
             offline,
+            relay_only,
+            relay_urls,
+            public_web,
+            public_base_url,
             mirror_channels,
         } => {
+            let relay = if offline {
+                RelaySetting::Disabled
+            } else if !relay_urls.is_empty() {
+                RelaySetting::Custom(relay_urls)
+            } else {
+                RelaySetting::Default
+            };
             let cfg = NodeConfig {
                 data_dir: cli.vault,
                 auto_pin_budget_bytes: pin_budget_gb * 1024 * 1024 * 1024,
                 http_gateway_port: http_port,
-                relay: if offline {
-                    RelaySetting::Disabled
-                } else {
-                    RelaySetting::Default
-                },
-                enable_mdns: !offline,
+                relay,
+                relay_only,
+                enable_mdns: !offline && !relay_only,
                 enable_mainline_dht: !offline,
                 bootstrap_peers: mirror_channels.clone(),
                 ..NodeConfig::default()
@@ -159,6 +182,22 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("  ChannelId:   {}", status.channel_id);
             println!("  HTTP 206:    {}/blob/<hash>", status.http_gateway_url);
             println!("  OBS Alerts:  {}/obs-alerts", status.http_gateway_url);
+            if relay_only {
+                println!("  Privacy:     Relay-Only (direct IP transports cleared)");
+            }
+
+            let _public_web_handle = if let Some(bind_addr) = public_web {
+                let (bound, handle) = localpeerd::public_web::serve_public_web(
+                    daemon.node(),
+                    bind_addr,
+                    public_base_url,
+                )
+                .await?;
+                println!("  Public Web:  http://{bound}/ (watch: /watch/<slug>, RSS: /rss.xml)");
+                Some(handle)
+            } else {
+                None
+            };
 
             // Auto-pin any configured `--mirror <channel_id>` targets immediately and refresh
             // every 60s so newly published creator uploads stay co-seeded 24/7.

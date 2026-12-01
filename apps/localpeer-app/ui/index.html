@@ -1686,13 +1686,17 @@
           <p class="muted" style="margin-top:4px">
             Direct QUIC hole-punching handles ~85–90% of connections peer-to-peer. For high-traffic communities or strict corporate firewalls, configure your own self-hosted <code>iroh-relay</code> (see <code>deploy/iroh-relay/docker-compose.yml</code>) or passive Cloudflare R2 / Blossom fallback mirrors (BLAKE3-verified by every viewer).
           </p>
-          <div class="row" style="margin-top:10px">
+          <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap;align-items:center">
             <label style="font-size:13px">Relay Mode:
               <select id="net-relay-mode" style="width:auto;margin-left:6px">
                 <option value="default">Default Public Relays (iroh)</option>
                 <option value="custom">Custom Self-Hosted iroh-relay URL(s)</option>
                 <option value="disabled">LAN / Direct Only (Relays Disabled)</option>
               </select>
+            </label>
+            <label class="pill" style="cursor:pointer" title="Hides your home IP from connected peers by disabling direct UDP hole-punching and routing all encrypted QUIC traffic strictly through your chosen iroh-relay.">
+              <input type="checkbox" id="net-relay-only" style="width:auto" />
+              Privacy Mode: Hide Home IP (Relay-Only)
             </label>
           </div>
           <div class="row" style="margin-top:8px">
@@ -5817,14 +5821,20 @@
         if (!res.ok) return;
         const cfg = await res.json();
         const modeEl = document.getElementById("net-relay-mode");
+        const relayOnlyEl = document.getElementById("net-relay-only");
         const relaysEl = document.getElementById("net-custom-relays");
         const mirrorsEl = document.getElementById("net-blossom-mirrors");
         const pillEl = document.getElementById("net-active-relay-pill");
         const topicsEl = document.getElementById("net-subscribed-topics");
         if (modeEl) modeEl.value = cfg.relay_mode || "default";
+        if (relayOnlyEl) relayOnlyEl.checked = !!cfg.relay_only;
         if (relaysEl) relaysEl.value = (cfg.custom_relay_urls || []).join(", ");
         if (mirrorsEl) mirrorsEl.value = (cfg.blossom_mirrors || []).join(", ");
-        if (pillEl) pillEl.textContent = "Relay: " + (cfg.active_relay || "default");
+        if (pillEl) {
+          const privLabel = cfg.active_relay_only ? " · Privacy: IP Hidden" : "";
+          pillEl.textContent = "Relay: " + (cfg.active_relay || "default") + privLabel;
+          pillEl.className = cfg.active_relay_only ? "pill online" : "pill";
+        }
         if (topicsEl) {
           const t = cfg.subscribed_topics || [];
           topicsEl.textContent = "Active #topic shards: " + (t.length ? t.map((x) => "#" + x).join(" · ") : "joined automatically when you publish tagged videos");
@@ -5835,16 +5845,17 @@
     document.getElementById("btn-save-network-settings")?.addEventListener("click", async () => {
       const out = document.getElementById("net-settings-status");
       const mode = document.getElementById("net-relay-mode").value;
+      const relayOnly = !!document.getElementById("net-relay-only")?.checked;
       const customRelays = document.getElementById("net-custom-relays").value.split(",").map((s) => s.trim()).filter(Boolean);
       const mirrors = document.getElementById("net-blossom-mirrors").value.split(",").map((s) => s.trim()).filter(Boolean);
       try {
         const res = await fetch("/api/network/settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ relay_mode: mode, custom_relay_urls: customRelays, blossom_mirrors: mirrors }),
+          body: JSON.stringify({ relay_mode: mode, relay_only: relayOnly, custom_relay_urls: customRelays, blossom_mirrors: mirrors }),
         });
         if (!res.ok) throw new Error(await res.text());
-        out.textContent = "Saved! Passive Blossom/R2 mirrors are live now; restart LocalPeer to apply relay mode changes.";
+        out.textContent = "Saved! Passive Blossom/R2 mirrors are live now; restart LocalPeer to apply relay/privacy transport changes.";
         await loadNetworkScaleSettings();
       } catch (e) {
         out.textContent = "Save failed: " + e.message;

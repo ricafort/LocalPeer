@@ -692,17 +692,43 @@ fn parse_media_kind(raw: &str) -> MediaKind {
 struct PeerVisualMeta {
     handle: String,
     avatar_url: Option<String>,
+    first_mirror: Option<String>,
+}
+
+fn percent_encode_query_val(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 12);
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 async fn build_visual_meta_map(state: &UiState) -> HashMap<ChannelId, PeerVisualMeta> {
     let mut map = HashMap::new();
     let self_ch = state.daemon.node().channel_id();
     let (local_handle, _, _, local_avatar, _, _) = current_local_profile(state).await;
+    let local_mirror = state
+        .daemon
+        .node()
+        .store()
+        .get_channel_profile(&self_ch)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|p| p.payload.blossom_mirrors.into_iter().next())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|m| m.starts_with("https://"));
     map.insert(
         self_ch,
         PeerVisualMeta {
             handle: local_handle,
             avatar_url: local_avatar,
+            first_mirror: local_mirror,
         },
     );
     for peer in state.daemon.node().discovered_peers() {
@@ -713,7 +739,25 @@ async fn build_visual_meta_map(state: &UiState) -> HashMap<ChannelId, PeerVisual
         let avatar_url = peer
             .avatar_blob
             .map(|b| format!("/api/thumb/{}/{}", hex, b.to_hex()));
-        map.insert(peer.channel_id, PeerVisualMeta { handle, avatar_url });
+        let first_mirror = state
+            .daemon
+            .node()
+            .store()
+            .get_channel_profile(&peer.channel_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|p| p.payload.blossom_mirrors.into_iter().next())
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|m| m.starts_with("https://"));
+        map.insert(
+            peer.channel_id,
+            PeerVisualMeta {
+                handle,
+                avatar_url,
+                first_mirror,
+            },
+        );
     }
     map
 }
@@ -814,8 +858,22 @@ fn manifest_to_dto(
         })
         .collect();
 
+    // When the creator has configured a public passive HTTPS R2 / Blossom mirror on their
+    // signed ChannelProfile, attach `?m=<mirror>` inside the private `#watch/...` fragment
+    // so viewers on iPhone/Chrome can play immediately with zero app install!
+    let share_url = match meta_map
+        .get(&env.author)
+        .and_then(|m| m.first_mirror.as_deref())
+    {
+        Some(mirror) => format!(
+            "{SHARE_LINK_BASE}{creator_hex}/{blob_hex}?m={}",
+            percent_encode_query_val(mirror)
+        ),
+        None => format!("{SHARE_LINK_BASE}{creator_hex}/{blob_hex}"),
+    };
+
     Some(CreationDto {
-        share_url: format!("{SHARE_LINK_BASE}{creator_hex}/{blob_hex}"),
+        share_url,
         creator: creator_hex,
         creator_handle,
         creator_avatar_url,
@@ -7163,6 +7221,9 @@ pub struct PersistedNetworkSettings {
     /// Self-hosted or regional `iroh-relay` HTTPS/HTTP URLs used when `relay_mode == "custom"`.
     #[serde(default)]
     pub custom_relay_urls: Vec<String>,
+    /// Privacy Mode: hide home IP by stripping direct IPv4/IPv6 UDP transports (`clear_ip_transports`).
+    #[serde(default)]
+    pub relay_only: bool,
 }
 
 /// Load persisted relay settings from `<data_dir>/network_settings.json` (defaults cleanly if missing).
@@ -7205,6 +7266,8 @@ struct SaveNetworkSettingsReq {
     #[serde(default)]
     custom_relay_urls: Vec<String>,
     #[serde(default)]
+    relay_only: bool,
+    #[serde(default)]
     blossom_mirrors: Vec<String>,
 }
 
@@ -7235,7 +7298,9 @@ async fn api_get_network_settings(State(state): State<Arc<UiState>>) -> impl Int
     Json(serde_json::json!({
         "relay_mode": persisted.relay_mode,
         "custom_relay_urls": persisted.custom_relay_urls,
+        "relay_only": persisted.relay_only,
         "active_relay": active_relay,
+        "active_relay_only": node.relay_only(),
         "blossom_mirrors": blossom_mirrors,
         "subscribed_topics": subscribed_topics,
     }))
@@ -7250,6 +7315,13 @@ async fn api_save_network_settings(
         return (
             StatusCode::BAD_REQUEST,
             "relay_mode must be 'default', 'custom', or 'disabled'",
+        )
+            .into_response();
+    }
+    if req.relay_only && mode == "disabled" {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Privacy Mode (Relay-Only) requires Relay Mode to be 'Default' or 'Custom' (cannot be 'Disabled')",
         )
             .into_response();
     }
@@ -7284,6 +7356,7 @@ async fn api_save_network_settings(
     let persisted = PersistedNetworkSettings {
         relay_mode: mode.clone(),
         custom_relay_urls: clean_relays.clone(),
+        relay_only: req.relay_only,
     };
     if let Err(e) = save_persisted_network_settings(node.data_dir(), &persisted) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
@@ -7300,6 +7373,7 @@ async fn api_save_network_settings(
         "restart_required_for_relay": true,
         "relay_mode": mode,
         "custom_relay_urls": clean_relays,
+        "relay_only": req.relay_only,
         "blossom_mirrors": updated_mirrors,
     }))
     .into_response()

@@ -313,10 +313,15 @@
       </nav>
     </header>
 
-    <!-- Privacy-preserving #watch/<creator>/<blake3> deep-link launcher (fragment NEVER leaves the browser) -->
+    <!-- Privacy-preserving #watch/<creator>/<blake3>[?m=<https_mirror>] deep-link & instant web player -->
     <section id="watch-box" class="watch-box">
-      <strong>Detected LocalPeer P2P Creation Link (Private Browser Fragment)</strong>
+      <strong id="watch-box-heading">Detected LocalPeer P2P Creation Link (Private Browser Fragment)</strong>
       <div id="watch-hash" class="hash"></div>
+      <div id="web-player-wrap" style="display:none; margin:12px 0 14px;">
+        <video id="web-instant-player" controls playsinline preload="metadata" crossorigin="anonymous"
+          style="width:100%; max-height:520px; aspect-ratio:16/9; background:#000; border-radius:12px; border:1px solid var(--border); display:block;"></video>
+        <div id="web-player-note" style="font-size:12px; color:var(--emerald); margin-top:6px;"></div>
+      </div>
       <div id="local-node-status" class="local-status">Checking for LocalPeer running on this device...</div>
       <div class="actions">
         <a id="open-local-btn" class="btn btn-primary" href="#">Open in Running LocalPeer</a>
@@ -328,7 +333,7 @@
     <section class="hero">
       <div class="badge-row">
         <span class="badge">Local-First · Global P2P (iroh 1.5)</span>
-        <span class="badge ok">Zero Central Servers · MIT OR Apache-2.0</span>
+        <span class="badge ok">Zero Central Backend · MIT OR Apache-2.0</span>
         <span class="badge" id="codec-badge">Checking codecs...</span>
       </div>
 
@@ -515,20 +520,24 @@
       badge.textContent = av1Supported ? "AV1 Hardware/MSE Ready" : "H.264 Fallback Ready";
       if (av1Supported) badge.classList.add("ok");
 
-      // Parse privacy-preserving `#watch/<creator_hex>/<blake3_hex>` or legacy `#watch/<blake3_hex>`.
-      const hash = window.location.hash || "";
-      const fullMatch = hash.match(/^#watch\/([0-9a-fA-F]{64})\/([0-9a-fA-F]{64})$/);
-      const legacyMatch = hash.match(/^#watch\/([0-9a-fA-F]{64})$/);
+      // Parse privacy-preserving `#watch/<creator_hex>/<blake3_hex>[?m=<https_mirror>]` or legacy `#watch/<blake3_hex>`.
+      const rawHash = window.location.hash || "";
+      const [hashPath, hashQuery] = rawHash.split("?");
+      const fragParams = new URLSearchParams(hashQuery || "");
+      const fullMatch = hashPath.match(/^#watch\/([0-9a-fA-F]{64})\/([0-9a-fA-F]{64})$/);
+      const legacyMatch = hashPath.match(/^#watch\/([0-9a-fA-F]{64})$/);
 
       if (fullMatch || legacyMatch) {
+        const blobHex = fullMatch ? fullMatch[2].toLowerCase() : legacyMatch[1].toLowerCase();
         const target = fullMatch
-          ? `${fullMatch[1].toLowerCase()}/${fullMatch[2].toLowerCase()}`
-          : legacyMatch[1].toLowerCase();
+          ? `${fullMatch[1].toLowerCase()}/${blobHex}`
+          : blobHex;
         const displayLabel = fullMatch
-          ? `Creator: ${fullMatch[1].toLowerCase().slice(0, 16)}… · BLAKE3: ${fullMatch[2].toLowerCase()}`
-          : `BLAKE3: ${legacyMatch[1].toLowerCase()}`;
+          ? `Creator: ${fullMatch[1].toLowerCase().slice(0, 16)}… · BLAKE3: ${blobHex}`
+          : `BLAKE3: ${blobHex}`;
 
         const box = document.getElementById("watch-box");
+        const headingEl = document.getElementById("watch-box-heading");
         const hashEl = document.getElementById("watch-hash");
         const statusEl = document.getElementById("local-node-status");
         const openLocalBtn = document.getElementById("open-local-btn");
@@ -536,9 +545,31 @@
         const copyBtn = document.getElementById("copy-hash-btn");
 
         box.classList.add("active");
+        const titleParam = fragParams.get("title");
+        if (titleParam && headingEl) {
+          headingEl.textContent = titleParam;
+        }
         hashEl.textContent = displayLabel;
         openLocalBtn.href = `http://127.0.0.1:4780/?watch=${encodeURIComponent(target)}`;
         openNativeBtn.href = `localpeer://watch/${target}`;
+
+        // Instant zero-install browser/iPhone playback when the creator includes a passive
+        // HTTPS R2 / Blossom mirror (`?m=https://...`) in the private browser fragment.
+        const rawMirror = (fragParams.get("m") || "").trim().replace(/\/+$/, "");
+        const safeMirror =
+          rawMirror.startsWith("https://") || rawMirror.startsWith("http://127.0.0.1:")
+            ? rawMirror
+            : "";
+        if (safeMirror) {
+          const wrap = document.getElementById("web-player-wrap");
+          const player = document.getElementById("web-instant-player");
+          const note = document.getElementById("web-player-note");
+          if (wrap && player && note) {
+            player.src = `${safeMirror}/${blobHex}`;
+            wrap.style.display = "block";
+            note.textContent = `Instant web playback via creator's mirror (${safeMirror}) — open in LocalPeer below for P2P co-seeding, subscriptions & 0%-cut tipping.`;
+          }
+        }
 
         copyBtn.addEventListener("click", () => {
           navigator.clipboard?.writeText(target);

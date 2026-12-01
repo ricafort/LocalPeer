@@ -2664,10 +2664,12 @@ dependencies = [
 name = "localpeerd"
 version = "0.4.5"
 dependencies = [
+ "axum",
  "clap",
  "irpc",
  "localpeer-node",
  "localpeer-proto",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

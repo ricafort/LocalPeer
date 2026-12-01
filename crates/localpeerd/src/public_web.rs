@@ -1,0 +1,519 @@
+//! Optional read-only public web watch server (`localpeerd start --public-web <bind>`).
+//!
+//! Why this exists (closing the viewer-friction & SEO gap with PeerTube without central servers):
+//! A creator running `localpeerd` on a Mini PC, NAS, or VPS (often behind Cloudflare Tunnel or
+//! Caddy/Nginx) can opt into `--public-web 0.0.0.0:8080` to serve:
+//! - `GET /` — Clean public channel gallery of non-members-only videos.
+//! - `GET /watch/{slug}` — Instant iPhone/Chrome HTML5 `<video>` playback with OpenGraph
+//!   (`og:title`, `og:description`, `og:image`, `twitter:card`) social preview cards and a
+//!   1-click `localpeer://watch/...` P2P upgrade link.
+//! - `GET /media/{blob_hex}` — HTTP `206 Partial Content` streaming strictly allowlisted to
+//!   blobs referenced by public (non-members-only) creations or public channel avatars/banners.
+//! - `GET /rss.xml` — Standard RSS 2.0 feed for RSS readers, podcasts, and Fediverse bridges.
+//!
+//! Security boundary:
+//! Strictly read-only. Never exposes Studio admin endpoints, `LP1-...` recovery keys,
+//! `LP_PASS1` membership passes, or encrypted members-only blobs.
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use localpeer_node::{LocalPeerNode, NodeError, ReplicaStore, SqliteReplicaStore};
+use localpeer_proto::{
+    BlobHash, ChannelId, ChannelProfile, CreationManifest, MediaKind, SignedEnvelope,
+    format_handle,
+};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+/// Shared state for the read-only public web watch server.
+///
+/// Why clone only `ChannelId` + `SqliteReplicaStore` + `gateway_base_url` instead of holding
+/// an owned `LocalPeerNode`: lets callers cleanly call `LocalDaemon::shutdown(self)` while
+/// the public web task reads published metadata and streams blobs through the loopback gateway.
+#[derive(Clone)]
+struct PublicWebState {
+    channel_id: ChannelId,
+    store: SqliteReplicaStore,
+    gateway_base_url: String,
+    http_client: reqwest::Client,
+    public_base_url: Option<String>,
+}
+
+/// Start the optional read-only public web watch server bound to `bind`.
+///
+/// Pass `public_base_url` (e.g. `Some("https://videos.mychannel.com".into())`) so OpenGraph
+/// `og:image` tags and `/rss.xml` links emit absolute HTTPS URLs for X/Discord/RSS clients.
+pub async fn serve_public_web(
+    node: &LocalPeerNode,
+    bind: SocketAddr,
+    public_base_url: Option<String>,
+) -> Result<(SocketAddr, JoinHandle<()>), NodeError> {
+    let clean_base = public_base_url
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
+
+    let state = PublicWebState {
+        channel_id: node.channel_id(),
+        store: node.store().clone(),
+        gateway_base_url: node.http_gateway_base_url(),
+        http_client: reqwest::Client::new(),
+        public_base_url: clean_base,
+    };
+
+    let app = Router::new()
+        .route("/", get(page_channel_home))
+        .route("/watch/{slug}", get(page_watch_video))
+        .route("/media/{blob_hex}", get(route_public_media))
+        .route("/rss.xml", get(route_rss_feed))
+        .with_state(state);
+
+    let listener = TcpListener::bind(bind)
+        .await
+        .map_err(|e| NodeError::Transport(format!("bind public-web {bind}: {e}")))?;
+    let local_addr = listener
+        .local_addr()
+        .map_err(|e| NodeError::Transport(format!("public-web local_addr: {e}")))?;
+
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    Ok((local_addr, handle))
+}
+
+/// Collect all public (non-members-only) creations hosted by this seedbox (own channel first,
+/// followed by subscribed/mirrored channels), newest first.
+async fn collect_public_creations(
+    state: &PublicWebState,
+) -> Vec<(ChannelId, Option<SignedEnvelope<ChannelProfile>>, SignedEnvelope<CreationManifest>)> {
+    let mut channels = vec![state.channel_id];
+    if let Ok(subs) = state.store.list_subscriptions().await {
+        for ch in subs {
+            if !channels.contains(&ch) {
+                channels.push(ch);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for ch in channels {
+        let profile = state.store.get_channel_profile(&ch).await.ok().flatten();
+        if let Ok(list) = state.store.list_creations(&ch).await {
+            for env in list {
+                // Never publish members-only encrypted content on the public web mirror.
+                if env.payload.member_tier_key_id.is_some() {
+                    continue;
+                }
+                out.push((ch, profile.clone(), env));
+            }
+        }
+    }
+    out.sort_by(|a, b| b.2.created_at.cmp(&a.2.created_at));
+    out
+}
+
+/// Collect the exact set of `BlobHash` hex strings authorized for public HTTP streaming.
+///
+/// Why an explicit allowlist: prevents anyone guessing arbitrary internal/encrypted blob hashes
+/// from reading members-only or unreferenced vault blobs through `/media/{hash}`.
+async fn allowed_public_blob_hashes(state: &PublicWebState) -> HashSet<String> {
+    let mut allowed = HashSet::new();
+    let mut channels = vec![state.channel_id];
+    if let Ok(subs) = state.store.list_subscriptions().await {
+        for ch in subs {
+            if !channels.contains(&ch) {
+                channels.push(ch);
+            }
+        }
+    }
+
+    for ch in channels {
+        if let Ok(Some(prof)) = state.store.get_channel_profile(&ch).await {
+            if let Some(av) = prof.payload.avatar_blob {
+                allowed.insert(av.to_hex());
+            }
+            if let Some(bn) = prof.payload.banner_blob {
+                allowed.insert(bn.to_hex());
+            }
+        }
+        if let Ok(list) = state.store.list_creations(&ch).await {
+            for env in list {
+                if env.payload.member_tier_key_id.is_some() {
+                    continue;
+                }
+                for r in &env.payload.renditions {
+                    allowed.insert(r.blob.to_hex());
+                }
+                if let Some(th) = env.payload.thumbnail_blob {
+                    allowed.insert(th.to_hex());
+                }
+                for cap in &env.payload.captions {
+                    allowed.insert(cap.vtt_blob.to_hex());
+                }
+            }
+        }
+    }
+    allowed
+}
+
+fn security_html_response(html: String) -> Response {
+    let mut resp = Html(html).into_response();
+    let h = resp.headers_mut();
+    h.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
+    h.insert(
+        header::HeaderName::from_static("content-security-policy"),
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'none'; frame-ancestors 'none'",
+        ),
+    );
+    resp
+}
+
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn abs_url(base: Option<&str>, path: &str) -> String {
+    match base {
+        Some(b) => format!("{b}{path}"),
+        None => path.to_string(),
+    }
+}
+
+fn format_duration(ms: u64) -> String {
+    let total = ms / 1000;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+const PUBLIC_CSS: &str = r#"
+:root{--bg:#070b14;--surface:#0f172a;--surface2:#162033;--border:#24324a;--text:#e2e8f0;--muted:#94a3b8;--cyan:#22d3ee;--emerald:#10b981;}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.55;padding:24px 16px 56px;}
+.wrap{max-width:1040px;margin:0 auto;}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--border);margin-bottom:24px;}
+a{color:var(--cyan);text-decoration:none;}
+a:hover{text-decoration:underline;}
+.brand{font-size:20px;font-weight:800;color:var(--text);}
+.btn{display:inline-block;padding:9px 15px;border-radius:10px;font-weight:700;font-size:13px;background:linear-gradient(135deg,var(--cyan),var(--emerald));color:#041019;}
+.btn.sec{background:var(--surface2);color:var(--text);border:1px solid var(--border);}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px;}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;}
+.thumb{width:100%;aspect-ratio:16/9;background:#050912;object-fit:cover;display:block;}
+.thumb-ph{width:100%;aspect-ratio:16/9;background:linear-gradient(135deg,#0b192f,#0f2c38);display:flex;align-items:center;justify-content:center;color:var(--cyan);font-weight:700;font-size:13px;}
+.card-body{padding:13px;}
+.card-title{font-weight:700;font-size:15px;color:var(--text);margin-bottom:5px;}
+.muted{color:var(--muted);font-size:13px;}
+video{width:100%;aspect-ratio:16/9;max-height:620px;background:#000;border-radius:12px;border:1px solid var(--border);display:block;}
+video::cue{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:14px;line-height:1.35;color:#f8fafc;background-color:rgba(9,13,22,0.78);}
+.box{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;margin-top:14px;}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px;}
+"#;
+
+async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
+    let self_ch = state.channel_id;
+    let profile = state.store.get_channel_profile(&self_ch).await.ok().flatten();
+    let display_name = profile
+        .as_ref()
+        .map(|p| p.payload.display_name.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "LocalPeer Channel".to_string());
+    let slug = profile
+        .as_ref()
+        .map(|p| p.payload.slug.clone())
+        .unwrap_or_else(|| "creator".to_string());
+    let handle = format_handle(&slug, &self_ch).unwrap_or_else(|_| "@creator".to_string());
+    let bio = profile
+        .as_ref()
+        .map(|p| p.payload.bio.clone())
+        .unwrap_or_default();
+
+    let items = collect_public_creations(&state).await;
+    let mut cards = String::new();
+    for (_ch, _prof, env) in &items {
+        let slug_esc = escape_html(&env.payload.slug);
+        let title_esc = escape_html(&env.payload.title);
+        let dur = env
+            .payload
+            .duration_ms
+            .filter(|&ms| ms > 0)
+            .map(format_duration)
+            .unwrap_or_else(|| "Video".to_string());
+        let thumb_html = match env.payload.thumbnail_blob {
+            Some(th) => format!(
+                "<img class=\"thumb\" src=\"/media/{}\" alt=\"{title_esc}\" loading=\"lazy\" />",
+                th.to_hex()
+            ),
+            None => "<div class=\"thumb-ph\">LocalPeer Video</div>".to_string(),
+        };
+        cards.push_str(&format!(
+            "<a class=\"card\" href=\"/watch/{slug_esc}\">{thumb_html}<div class=\"card-body\"><div class=\"card-title\">{title_esc}</div><div class=\"muted\">{dur}</div></div></a>"
+        ));
+    }
+    if cards.is_empty() {
+        cards.push_str("<div class=\"box muted\">No public videos published on this seedbox yet.</div>");
+    }
+
+    let name_esc = escape_html(&display_name);
+    let handle_esc = escape_html(&handle);
+    let bio_esc = escape_html(&bio);
+    let ch_hex = self_ch.to_hex();
+    let rss_url = abs_url(state.public_base_url.as_deref(), "/rss.xml");
+
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{name_esc} ({handle_esc}) — LocalPeer</title>
+<meta name="description" content="{bio_esc}" />
+<meta property="og:title" content="{name_esc} ({handle_esc})" />
+<meta property="og:description" content="{bio_esc}" />
+<meta property="og:type" content="website" />
+<link rel="alternate" type="application/rss+xml" title="{name_esc} RSS" href="{rss_url}" />
+<style>{PUBLIC_CSS}</style></head><body><div class="wrap">
+<header>
+  <div><div class="brand">{name_esc}</div><div class="muted">{handle_esc} · Self-Hosted LocalPeer Web Mirror</div></div>
+  <div class="row" style="margin-top:0">
+    <a class="btn" href="localpeer://channel/{ch_hex}">Open in LocalPeer P2P</a>
+    <a class="btn sec" href="/rss.xml">RSS Feed</a>
+  </div>
+</header>
+<div class="grid">{cards}</div>
+</div></body></html>"#
+    );
+    security_html_response(html)
+}
+
+async fn page_watch_video(
+    State(state): State<PublicWebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    let items = collect_public_creations(&state).await;
+    let Some((ch, prof, env)) = items
+        .into_iter()
+        .find(|(_, _, e)| e.payload.slug == slug)
+    else {
+        return (StatusCode::NOT_FOUND, "Video not found").into_response();
+    };
+
+    let Some(first) = env.payload.renditions.first() else {
+        return (StatusCode::NOT_FOUND, "No playable rendition").into_response();
+    };
+
+    let blob_hex = first.blob.to_hex();
+    let ch_hex = ch.to_hex();
+    let title_esc = escape_html(&env.payload.title);
+    let desc_esc = escape_html(&env.payload.description_md);
+    let creator_name = prof
+        .as_ref()
+        .map(|p| p.payload.display_name.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "LocalPeer Creator".to_string());
+    let creator_slug = prof
+        .as_ref()
+        .map(|p| p.payload.slug.clone())
+        .unwrap_or_else(|| "creator".to_string());
+    let handle_esc = escape_html(&format_handle(&creator_slug, &ch).unwrap_or_default());
+    let creator_esc = escape_html(&creator_name);
+
+    let og_image_tag = match env.payload.thumbnail_blob {
+        Some(th) => {
+            let img_url = abs_url(
+                state.public_base_url.as_deref(),
+                &format!("/media/{}", th.to_hex()),
+            );
+            format!(
+                "<meta property=\"og:image\" content=\"{}\" />\n<meta name=\"twitter:card\" content=\"summary_large_image\" />\n<meta name=\"twitter:image\" content=\"{}\" />",
+                escape_html(&img_url),
+                escape_html(&img_url)
+            )
+        }
+        None => "<meta name=\"twitter:card\" content=\"summary\" />".to_string(),
+    };
+
+    let caption_track = env
+        .payload
+        .captions
+        .first()
+        .map(|c| {
+            format!(
+                "<track kind=\"subtitles\" label=\"{}\" srclang=\"{}\" src=\"/media/{}\" default />",
+                escape_html(&c.label),
+                escape_html(&c.lang),
+                c.vtt_blob.to_hex()
+            )
+        })
+        .unwrap_or_default();
+
+    let media_html = match env.payload.kind {
+        MediaKind::Audio => format!(
+            "<audio controls style=\"width:100%\" src=\"/media/{blob_hex}\"></audio>"
+        ),
+        _ => format!(
+            "<video controls playsinline preload=\"metadata\" src=\"/media/{blob_hex}\">{caption_track}</video>"
+        ),
+    };
+
+    let watch_url = abs_url(
+        state.public_base_url.as_deref(),
+        &format!("/watch/{}", escape_html(&env.payload.slug)),
+    );
+
+    let html = format!(
+        r#"<!doctype html><html lang="en"><head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{title_esc} — {creator_esc} on LocalPeer</title>
+<meta name="description" content="{desc_esc}" />
+<meta property="og:title" content="{title_esc}" />
+<meta property="og:description" content="{desc_esc}" />
+<meta property="og:type" content="video.other" />
+<meta property="og:url" content="{watch_url}" />
+{og_image_tag}
+<style>{PUBLIC_CSS}</style></head><body><div class="wrap">
+<header>
+  <a class="brand" href="/">← {creator_esc}</a>
+  <div class="row" style="margin-top:0">
+    <a class="btn" href="localpeer://watch/{ch_hex}/{blob_hex}">Open in LocalPeer P2P</a>
+    <a class="btn sec" href="/rss.xml">RSS</a>
+  </div>
+</header>
+{media_html}
+<div class="box">
+  <h1 style="font-size:21px;margin-bottom:6px">{title_esc}</h1>
+  <div class="muted">{creator_esc} ({handle_esc}) · BLAKE3: <code>{blob_hex}</code></div>
+  <p style="margin-top:12px;white-space:pre-wrap">{desc_esc}</p>
+</div>
+</div></body></html>"#
+    );
+    security_html_response(html)
+}
+
+async fn route_public_media(
+    State(state): State<PublicWebState>,
+    Path(blob_hex): Path<String>,
+    req_headers: HeaderMap,
+) -> Response {
+    let Ok(blob) = BlobHash::from_hex(blob_hex.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid blob hash").into_response();
+    };
+    let canonical_hex = blob.to_hex();
+    let allowed = allowed_public_blob_hashes(&state).await;
+    if !allowed.contains(&canonical_hex) {
+        return (StatusCode::NOT_FOUND, "blob not publicly listed").into_response();
+    }
+
+    // Stream directly through the local loopback HTTP 206 gateway so multi-GB range seeking,
+    // MIME sniffing, and progressive P2P chunk fetching all reuse one battle-tested code path.
+    let upstream_url = format!("{}/blob/{canonical_hex}", state.gateway_base_url);
+    let mut req = state.http_client.get(&upstream_url);
+    if let Some(range) = req_headers.get(header::RANGE) {
+        req = req.header(header::RANGE, range);
+    }
+
+    let Ok(upstream) = req.send().await else {
+        return (StatusCode::BAD_GATEWAY, "local media gateway unavailable").into_response();
+    };
+    let status = upstream.status();
+    let mut builder = Response::builder().status(status);
+    for hdr_name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+        header::CACHE_CONTROL,
+    ] {
+        if let Some(val) = upstream.headers().get(&hdr_name) {
+            builder = builder.header(&hdr_name, val);
+        }
+    }
+    builder = builder.header(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+
+    let body = Body::from_stream(upstream.bytes_stream());
+    builder
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn route_rss_feed(State(state): State<PublicWebState>) -> Response {
+    let self_ch = state.channel_id;
+    let profile = state.store.get_channel_profile(&self_ch).await.ok().flatten();
+    let title = profile
+        .as_ref()
+        .map(|p| p.payload.display_name.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "LocalPeer Channel".to_string());
+    let desc = profile
+        .as_ref()
+        .map(|p| p.payload.bio.clone())
+        .unwrap_or_default();
+    let home_url = abs_url(state.public_base_url.as_deref(), "/");
+
+    let items = collect_public_creations(&state).await;
+    let mut xml_items = String::new();
+    for (ch, _prof, env) in &items {
+        let slug_esc = escape_html(&env.payload.slug);
+        let item_title = escape_html(&env.payload.title);
+        let item_desc = escape_html(&env.payload.description_md);
+        let link = abs_url(
+            state.public_base_url.as_deref(),
+            &format!("/watch/{slug_esc}"),
+        );
+        let guid = format!("localpeer:{}:{}", ch.to_hex(), slug_esc);
+        xml_items.push_str(&format!(
+            "  <item>\n    <title>{item_title}</title>\n    <link>{}</link>\n    <guid isPermaLink=\"false\">{guid}</guid>\n    <description>{item_desc}</description>\n  </item>\n",
+            escape_html(&link)
+        ));
+    }
+
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\">\n<channel>\n  <title>{}</title>\n  <link>{}</link>\n  <description>{}</description>\n{xml_items}</channel>\n</rss>\n",
+        escape_html(&title),
+        escape_html(&home_url),
+        escape_html(&desc)
+    );
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
+        .body(Body::from(xml))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}

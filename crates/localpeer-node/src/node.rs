@@ -113,6 +113,11 @@ impl LocalPeerNode {
             .map_err(|e| NodeError::Storage(format!("load iroh-blobs FsStore: {e}")))?;
 
         let secret_key = SecretKey::from_bytes(&identity.to_seed_bytes());
+        if config.relay_only && matches!(config.relay, RelaySetting::Disabled) {
+            return Err(NodeError::Transport(
+                "relay_only privacy mode requires an enabled relay (Default or Custom)".into(),
+            ));
+        }
         let relay_mode = match &config.relay {
             RelaySetting::Disabled => RelayMode::Disabled,
             RelaySetting::Default => RelayMode::Default,
@@ -135,6 +140,12 @@ impl LocalPeerNode {
             .relay_mode(relay_mode)
             .address_lookup(memory_lookup.clone());
 
+        // Privacy Mode (`relay_only`): remove all direct IPv4/IPv6 UDP transports so this node
+        // never binds/advertises home IP addresses and routes all encrypted QUIC strictly via relay.
+        if config.relay_only {
+            builder = builder.clear_ip_transports();
+        }
+
         if config.enable_mainline_dht {
             builder = builder.address_lookup(DhtAddressLookup::builder());
         }
@@ -144,7 +155,8 @@ impl LocalPeerNode {
             .await
             .map_err(|e| NodeError::Transport(format!("bind iroh endpoint: {e}")))?;
 
-        let mdns_lookup = if config.enable_mdns {
+        // Never advertise local LAN IPs via mDNS when Privacy Mode (`relay_only`) is active.
+        let mdns_lookup = if config.enable_mdns && !config.relay_only {
             match MdnsAddressLookup::builder().build(endpoint.id()) {
                 Ok(mdns) => {
                     if let Ok(services) = endpoint.address_lookup() {
@@ -1612,6 +1624,16 @@ impl LocalPeerNode {
     /// Current `RelaySetting` active on this node (`Default`, `Custom(urls)`, or `Disabled`).
     pub fn relay_setting(&self) -> &RelaySetting {
         &self.config.relay
+    }
+
+    /// True when Privacy Mode (`relay_only` / `clear_ip_transports()`) is hiding home IPs.
+    pub fn relay_only(&self) -> bool {
+        self.config.relay_only
+    }
+
+    /// Direct IPv4/IPv6 UDP sockets currently bound by the `iroh` endpoint (empty in `relay_only` mode).
+    pub fn bound_sockets(&self) -> Vec<std::net::SocketAddr> {
+        self.endpoint.bound_sockets()
     }
 
     /// Return the sorted list of normalized `#topic` gossip shards this node is actively joined to.

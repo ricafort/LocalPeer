@@ -6,6 +6,7 @@
 //! any UI controls.
 
 pub mod mcp;
+pub mod public_web;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
