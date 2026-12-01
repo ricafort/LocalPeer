@@ -399,6 +399,8 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/seedbox", get(api_seedbox_status))
         .route("/api/seedbox/pair", post(api_seedbox_pair))
         .route("/api/export/nip71/{slug}", get(api_export_nip71))
+        .route("/api/export/static-site", post(api_export_static_site))
+        .route("/api/export/static-site.zip", get(api_export_static_site_zip))
         .route("/api/posts/publish", post(api_publish_post))
         .route("/api/article/{creator}/{blob}", get(api_article_body))
         .route("/api/download/{creator}/{blob}/{filename}", get(api_download_asset))
@@ -7394,6 +7396,109 @@ async fn api_join_topic_mesh(
             .into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct StaticSiteExportReq {
+    #[serde(default)]
+    output_dir: Option<String>,
+    #[serde(default)]
+    public_base_url: Option<String>,
+    #[serde(default)]
+    bundle_media_max_mb: u64,
+}
+
+#[derive(Deserialize)]
+struct StaticSiteZipQuery {
+    #[serde(default)]
+    public_base_url: Option<String>,
+    #[serde(default)]
+    bundle_media_max_mb: u64,
+}
+
+/// Export the creator's public channel catalog into a ready-to-host static website directory
+/// (`index.html`, `watch/<slug>.html` with OpenGraph cards, `rss.xml`, `sitemap.xml`, `.nojekyll`,
+/// and `.well-known/localpeer.json`).
+async fn api_export_static_site(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<StaticSiteExportReq>,
+) -> impl IntoResponse {
+    let node = state.daemon.node();
+    let out_dir = match req
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(custom) => PathBuf::from(custom),
+        None => node.data_dir().join("static-site-export"),
+    };
+    let clean_base = normalize_optional_https_base(req.public_base_url.as_deref());
+    let capped_mb = req.bundle_media_max_mb.min(100);
+    match localpeerd::static_export::export_static_channel_site(
+        node,
+        localpeerd::static_export::StaticSiteExportOptions {
+            output_dir: out_dir,
+            public_base_url: clean_base,
+            bundle_media_max_mb: capped_mb,
+        },
+    )
+    .await
+    {
+        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// 1-click browser download of the creator's exported static channel site as a `.zip` archive
+/// ready to drag-and-drop onto Cloudflare Pages, Netlify, or GitHub Pages.
+async fn api_export_static_site_zip(
+    State(state): State<Arc<UiState>>,
+    Query(q): Query<StaticSiteZipQuery>,
+) -> impl IntoResponse {
+    let node = state.daemon.node();
+    let stage_dir = node.data_dir().join("static-site-export");
+    let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+    let clean_base = normalize_optional_https_base(q.public_base_url.as_deref());
+    let capped_mb = q.bundle_media_max_mb.min(100);
+
+    if let Err(e) = localpeerd::static_export::export_static_channel_site(
+        node,
+        localpeerd::static_export::StaticSiteExportOptions {
+            output_dir: stage_dir.clone(),
+            public_base_url: clean_base,
+            bundle_media_max_mb: capped_mb,
+        },
+    )
+    .await
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+
+    match localpeerd::static_export::zip_directory_to_bytes(&stage_dir) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/zip")
+            .header(
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"localpeer-channel-site.zip\"",
+            )
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+fn normalize_optional_https_base(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return None;
+    }
+    if s.starts_with("https://") || s.starts_with("http://") {
+        Some(s.to_string())
+    } else {
+        Some(format!("https://{s}"))
     }
 }
 

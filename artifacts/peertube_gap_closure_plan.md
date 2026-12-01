@@ -69,5 +69,5 @@
 - [x] **Phase A (Priority 1 — Privacy Mode):** `NodeConfig.relay_only` (`iroh` `clear_ip_transports()`), `network_settings.json`, `--relay-only` CLI flags, Studio toggle, and offline test
 - [x] **Phase B (Priority 2 — Instant Browser Playback):** `docs/index.html` instant mirror `<video>` player + `localpeerd --public-web` read-only channel/watch/media/RSS/OpenGraph server + offline tests
 - [ ] **Phase C (Priority 3 — 24/7 Zero-Cost Mirroring):** 1-click R2 / Blossom auto-upload on publish + `ghcr.io` multi-arch Docker image
-- [ ] **Phase D (Priority 4 — Free SEO & Static Export):** 1-click Static Channel Site export (`sitemap.xml`, `og:image`, `rss.xml`)
+- [x] **Phase D (Priority 4 — Free SEO & Static Export):** 1-click Static Channel Site export (`index.html`, `watch/<slug>.html`, `og:image`, Whisper transcripts, `sitemap.xml`, `rss.xml`, `.nojekyll`, `.well-known/localpeer.json` + `.zip` download & `localpeerd export-site` CLI)
 - [ ] **Phase E (Priority 5 — Packaging & Mobile):** Homebrew tap, `winget`, Umbrel/CasaOS PRs, Mobile PWA / Tauri Mobile

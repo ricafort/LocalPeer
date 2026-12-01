@@ -95,6 +95,19 @@ enum Command {
         #[command(subcommand)]
         action: SponsorCommand,
     },
+    /// Export your public channel catalog as a $0/month static website (GitHub Pages / Cloudflare Pages)
+    /// with OpenGraph preview cards, Google-indexable transcripts, `sitemap.xml`, `rss.xml`, and `.well-known/localpeer.json`.
+    ExportSite {
+        /// Destination folder for the generated static website.
+        #[arg(long, default_value = "static-site")]
+        out: PathBuf,
+        /// Optional canonical public HTTPS base URL (e.g. `https://ricafort.github.io/LocalPeer`).
+        #[arg(long)]
+        public_base_url: Option<String>,
+        /// Optional max file size (MiB) for bundling small videos directly into `media/` (`0` = off).
+        #[arg(long, default_value_t = 0)]
+        bundle_media_max_mb: u64,
+    },
     /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
 }
@@ -355,6 +368,39 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 daemon.shutdown().await?;
             }
         },
+        Command::ExportSite {
+            out,
+            public_base_url,
+            bundle_media_max_mb,
+        } => {
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let report = localpeerd::static_export::export_static_channel_site(
+                daemon.node(),
+                localpeerd::static_export::StaticSiteExportOptions {
+                    output_dir: out,
+                    public_base_url,
+                    bundle_media_max_mb,
+                },
+            )
+            .await?;
+            println!("Exported static channel website to {}", report.output_dir);
+            println!(
+                "  Pages: {} | Thumbs: {} | Captions: {} | Bundled Media: {} | Total Files: {}",
+                report.pages_written,
+                report.thumbs_written,
+                report.captions_written,
+                report.media_bundled,
+                report.files.len()
+            );
+            daemon.shutdown().await?;
+        }
         Command::Mcp => {
             let cfg = NodeConfig {
                 data_dir: cli.vault,

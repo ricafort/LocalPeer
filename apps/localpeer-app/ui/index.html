@@ -1659,6 +1659,28 @@
           </div>
         </div>
 
+        <div class="card" style="border-color:rgba(34,211,238,0.45)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>1-Click Static Channel Website Export (Free Google SEO, X Cards &amp; RSS)</h3>
+            <span class="pill online">$0/mo · GitHub / Cloudflare Pages</span>
+          </div>
+          <p class="muted" style="margin-top:6px">
+            Export your public channel as a ready-to-host static website (<code>index.html</code>, <code>watch/&lt;slug&gt;.html</code> with rich OpenGraph/X thumbnail cards, Whisper transcripts, <code>sitemap.xml</code>, <code>rss.xml</code>, and <code>.well-known/localpeer.json</code>). Members-only encrypted videos are never exported.
+          </p>
+          <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+            <input id="static-export-base-url" class="mono" placeholder="Your website URL (e.g. https://ricafort.github.io/LocalPeer or https://videos.yourdomain.com)" style="flex:1;min-width:260px" />
+            <label class="pill" style="cursor:pointer" title="Bundles small videos directly into media/ so they play immediately on GitHub Pages or Cloudflare Pages without needing an R2 bucket.">
+              <input type="checkbox" id="static-export-bundle-small" style="width:auto" />
+              Bundle small videos (≤ 25 MB) for instant web playback
+            </label>
+          </div>
+          <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+            <button class="btn sm" id="btn-download-static-zip">Download Ready-to-Host .zip</button>
+            <button class="btn secondary sm" id="btn-export-static-folder">Export to Vault Folder</button>
+            <span class="muted" id="static-export-status"></span>
+          </div>
+        </div>
+
         <div class="card" style="border-color:rgba(16,185,129,0.35)">
           <h3>24/7 Background Seeding &amp; System Tray</h3>
           <p class="muted" style="margin-top:4px">
@@ -3452,6 +3474,10 @@
         const lowDom = statusData.vanity_domain.toLowerCase();
         if (lowDom.includes("github.com/")) selectVerifyTab("github");
         else if (lowDom.includes(".github.io")) selectVerifyTab("website");
+        const staticUrlInput = document.getElementById("static-export-base-url");
+        if (staticUrlInput && !staticUrlInput.value && !lowDom.includes("github.com/")) {
+          staticUrlInput.value = `https://${statusData.vanity_domain}`;
+        }
       }
       const domPill = document.getElementById("domain-verify-pill");
       if (domPill) {
@@ -5880,6 +5906,52 @@
         await loadNetworkScaleSettings();
       } catch (e) {
         out.textContent = "Join failed: " + e.message;
+      }
+    });
+
+    // === 1-Click Static Channel Website Export (Google SEO, OpenGraph X/Discord Cards, RSS) ===
+    document.getElementById("btn-download-static-zip")?.addEventListener("click", () => {
+      const base = (document.getElementById("static-export-base-url")?.value || "").trim();
+      const bundleMb = document.getElementById("static-export-bundle-small")?.checked ? 25 : 0;
+      const out = document.getElementById("static-export-status");
+      const params = new URLSearchParams();
+      if (base) params.set("public_base_url", base);
+      if (bundleMb > 0) params.set("bundle_media_max_mb", String(bundleMb));
+      if (out) {
+        out.style.color = "var(--emerald)";
+        out.textContent = "Generating localpeer-channel-site.zip (extract to docs/ for GitHub Pages or drag onto Cloudflare Pages)…";
+      }
+      window.location.href = `/api/export/static-site.zip?${params.toString()}`;
+    });
+
+    document.getElementById("btn-export-static-folder")?.addEventListener("click", async () => {
+      const base = (document.getElementById("static-export-base-url")?.value || "").trim();
+      const bundleMb = document.getElementById("static-export-bundle-small")?.checked ? 25 : 0;
+      const out = document.getElementById("static-export-status");
+      if (out) {
+        out.style.color = "var(--muted)";
+        out.textContent = "Exporting static channel website...";
+      }
+      try {
+        const res = await fetch("/api/export/static-site", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            public_base_url: base || null,
+            bundle_media_max_mb: bundleMb,
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const rep = await res.json();
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = `Exported ${rep.pages_written} page(s), ${rep.thumbs_written} thumbnail(s), ${rep.captions_written} caption(s), ${rep.media_bundled} bundled video(s) to ${rep.output_dir}`;
+        }
+      } catch (e) {
+        if (out) {
+          out.style.color = "#f59e0b";
+          out.textContent = "Export failed: " + e.message;
+        }
       }
     });
 

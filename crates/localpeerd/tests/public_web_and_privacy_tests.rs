@@ -176,3 +176,111 @@ async fn public_web_serves_watch_page_opengraph_http206_rss_and_hides_member_blo
     web_handle.abort();
     daemon.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn static_channel_site_export_generates_seo_opengraph_rss_sitemap_zip_and_hides_members() {
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "seocreator".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+
+    let video_file = dir.path().join("ep1.mp4");
+    let thumb_file = dir.path().join("ep1.png");
+    let vtt_file = dir.path().join("ep1.vtt");
+    std::fs::write(&video_file, b"FAKE-MP4-STATIC-BUNDLE-BYTES").unwrap();
+    std::fs::write(&thumb_file, b"\x89PNG\r\n\x1a\nFAKEPNG").unwrap();
+    std::fs::write(
+        &vtt_file,
+        "WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nWelcome to quantum sovereign streaming.\n",
+    )
+    .unwrap();
+
+    daemon
+        .node()
+        .publish_media_full(
+            &video_file,
+            Some(&thumb_file),
+            Some(&vtt_file),
+            "Static SEO Episode".to_string(),
+            "Indexable by Google with rich OpenGraph cards.".to_string(),
+            MediaKind::Video,
+            Some("static-seo-ep".to_string()),
+            vec!["seo".to_string()],
+            Some(95_000),
+            vec![],
+        )
+        .await
+        .expect("publish public media");
+
+    // Also publish an encrypted members-only video — MUST NEVER appear in static export!
+    let secret_file = dir.path().join("vip.mp4");
+    std::fs::write(&secret_file, b"SECRET-VIP-VIDEO").unwrap();
+    daemon
+        .node()
+        .publish_member_only_media(
+            &secret_file,
+            None,
+            None,
+            "VIP Secret Episode".to_string(),
+            "Should never leak to static HTML".to_string(),
+            MediaKind::Video,
+            vec![],
+            None,
+            vec![],
+            "vip".to_string(),
+        )
+        .await
+        .expect("publish member media");
+
+    let export_dir = dir.path().join("exported_site");
+    let report = localpeerd::static_export::export_static_channel_site(
+        daemon.node(),
+        localpeerd::static_export::StaticSiteExportOptions {
+            output_dir: export_dir.clone(),
+            public_base_url: Some("https://ricafort.github.io/LocalPeer".to_string()),
+            bundle_media_max_mb: 10,
+        },
+    )
+    .await
+    .expect("export static site");
+
+    assert_eq!(report.pages_written, 2); // index.html + watch/static-seo-ep.html
+    assert_eq!(report.thumbs_written, 1);
+    assert_eq!(report.captions_written, 1);
+    assert_eq!(report.media_bundled, 1);
+
+    assert!(export_dir.join(".nojekyll").exists());
+    assert!(export_dir.join(".well-known/localpeer.json").exists());
+
+    let index_html = std::fs::read_to_string(export_dir.join("index.html")).unwrap();
+    assert!(index_html.contains("Static SEO Episode"));
+    assert!(!index_html.contains("VIP Secret Episode"));
+
+    let watch_html = std::fs::read_to_string(export_dir.join("watch/static-seo-ep.html")).unwrap();
+    assert!(watch_html.contains("property=\"og:image\" content=\"https://ricafort.github.io/LocalPeer/thumbs/static-seo-ep.png\""));
+    assert!(watch_html.contains("Welcome to quantum sovereign streaming."));
+    assert!(watch_html.contains("<video controls playsinline"));
+    assert!(watch_html.contains("src=\"../media/static-seo-ep.mp4\""));
+
+    let sitemap = std::fs::read_to_string(export_dir.join("sitemap.xml")).unwrap();
+    assert!(sitemap.contains("https://ricafort.github.io/LocalPeer/watch/static-seo-ep.html"));
+
+    let rss = std::fs::read_to_string(export_dir.join("rss.xml")).unwrap();
+    assert!(rss.contains("<title>Static SEO Episode</title>"));
+    assert!(!rss.contains("VIP Secret Episode"));
+
+    let zip_bytes = localpeerd::static_export::zip_directory_to_bytes(&export_dir).unwrap();
+    assert!(zip_bytes.starts_with(b"PK\x03\x04"), "must produce valid ZIP archive");
+
+    daemon.shutdown().await.unwrap();
+}

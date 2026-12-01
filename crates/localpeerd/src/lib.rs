@@ -7,6 +7,7 @@
 
 pub mod mcp;
 pub mod public_web;
+pub mod static_export;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
