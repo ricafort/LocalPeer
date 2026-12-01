@@ -6,17 +6,18 @@
 //! - For complete local blobs, `/blob/{hash}` streams directly from `iroh_blobs::api::Store`
 //!   via `AsyncSeekExt` + 64 KiB `ReaderStream` with near-zero RAM overhead.
 //! - For remote blobs registered via `register_remote_hint`, missing byte ranges are fetched
-//!   lazily on demand over QUIC using `GetRequest::blob_ranges(hash, ChunkRanges::bytes(..))`
-//!   in bounded 2 MiB windows, verifying every Bao chunk with BLAKE3 so 4K playback and
-//!   timeline seeking start in ~1 second without waiting for a full multi-GB download.
+//!   lazily on demand over pooled QUIC connections using `GetRequest::blob_ranges(hash, missing)`
+//!   in bounded 512 KiB windows with a progress-aware stall watchdog, immediately serving
+//!   already-prefetched faststart prefixes and verifying every Bao chunk with BLAKE3 so 4K
+//!   playback and timeline seeking start in ~1 second even across internet relay paths.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::SeekFrom;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -27,14 +28,17 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{Stream, StreamExt};
+use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use iroh_blobs::api::Store;
 use iroh_blobs::api::blobs::BlobStatus;
+use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use localpeer_proto::{BlobHash, ChannelId, SignedBoost};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
+use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
 use crate::NodeError;
@@ -43,14 +47,30 @@ use crate::discovery::NetworkDiscoveryState;
 /// Chunk size (64 KiB) used when streaming byte ranges to keep RAM usage tiny.
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
-/// Maximum byte window (2 MiB) fetched on a single progressive P2P range request.
-/// Capping open-ended `Range: bytes=start-` requests lets browsers start 4K playback
-/// and scrub anywhere on the timeline immediately instead of waiting for the entire file.
-const PROGRESSIVE_WINDOW_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum byte window (512 KiB) fetched on a single progressive P2P range request.
+/// Why 512 KiB instead of 2 MiB:
+/// Cross-internet relayed connections start in QUIC slow-start; a 512 KiB window completes
+/// quickly so `<video>` starts playback and seeks responsively without hitting stalls, while
+/// sequential requests reuse the same persistent QUIC connection with near-zero overhead.
+const PROGRESSIVE_WINDOW_BYTES: u64 = 512 * 1024;
 
-/// Per-peer QUIC connect + Bao chunk-range fetch timeout before failing over to the next
-/// co-seeder or passive Blossom HTTP mirror.
-const PEER_FETCH_TIMEOUT: Duration = Duration::from_secs(4);
+/// Minimum contiguous locally cached prefix (64 KiB) served immediately on open-ended
+/// `Range: bytes=start-` requests without waiting for additional remote chunks.
+/// Lets `<video>` consume the 256 KiB faststart header prefetched by `/api/watch` in ~2 ms.
+const MIN_CACHED_PREFIX_BYTES: u64 = 64 * 1024;
+
+/// Timeout for establishing a QUIC connection to a candidate peer before failing over to
+/// the next co-seeder or passive Blossom HTTP mirror.
+const PEER_DIAL_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Per-progress stall watchdog while streaming verified Bao chunks from a connected peer.
+/// Resets whenever new verified bytes arrive so slower cross-internet links are never
+/// aborted while actively transferring, whereas hung peers still fail over promptly.
+const PEER_STALL_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// Hard ceiling for a single progressive range transfer from one peer so a trickle peer
+/// cannot monopolize the per-blob lock indefinitely.
+const PEER_MAX_TRANSFER_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Bounded HTTP timeout when pulling a verified fallback blob from a passive Blossom/R2 mirror.
 const BLOSSOM_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,6 +103,13 @@ struct GatewayState {
     discovery: Arc<NetworkDiscoveryState>,
     remote_hints: Arc<RwLock<HashMap<BlobHash, RemoteBlobHint>>>,
     inflight_locks: Arc<Mutex<HashMap<BlobHash, Arc<Mutex<()>>>>>,
+    /// Persistent `iroh-blobs` QUIC connections keyed by peer `ChannelId`.
+    /// Why pool connections instead of dialing per HTTP range request:
+    /// `iroh-blobs` multiplexes unlimited bidirectional streams on one QUIC connection.
+    /// Reusing the connection avoids repeated DHT/relay handshakes, lets QUIC congestion
+    /// control stay ramped up, and gives `iroh` NAT hole-punching time to upgrade from
+    /// relay to direct UDP mid-stream.
+    peer_conns: Arc<StdMutex<HashMap<ChannelId, Connection>>>,
     bytes_fetched: Arc<AtomicU64>,
     http_client: reqwest::Client,
 }
@@ -125,6 +152,7 @@ impl HttpRangeGateway {
             discovery,
             remote_hints,
             inflight_locks: Arc::new(Mutex::new(HashMap::new())),
+            peer_conns: Arc::new(StdMutex::new(HashMap::new())),
             bytes_fetched,
             http_client,
         };
@@ -230,8 +258,13 @@ impl HttpRangeGateway {
         format!("http://{}/blob/{}", self.addr, hash.to_hex())
     }
 
-    /// Gracefully stop the loopback HTTP gateway.
+    /// Gracefully stop the loopback HTTP gateway and close any pooled peer QUIC connections.
     pub fn shutdown(&mut self) {
+        if let Ok(mut guard) = self.state.peer_conns.lock() {
+            for (_, conn) in guard.drain() {
+                conn.close(0u32.into(), b"gateway-shutdown");
+            }
+        }
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -381,6 +414,157 @@ fn temp_mirror_path(blob_hex: &str) -> PathBuf {
     std::env::temp_dir().join(format!("localpeer-mirror-{short}-{pid}-{seq}.bin"))
 }
 
+/// Returns the inclusive end byte offset of the contiguous locally cached range covering `start`,
+/// if any. Uses `ChunkRanges::boundaries()` (alternating `[lo, hi)` 1 KiB Bao `ChunkNum`s).
+fn cached_contiguous_end_from_ranges(
+    ranges: &ChunkRanges,
+    start: u64,
+    total_size: u64,
+) -> Option<u64> {
+    if total_size == 0 || start >= total_size {
+        return None;
+    }
+    let boundaries = ranges.boundaries();
+    let mut i = 0;
+    while i < boundaries.len() {
+        let seg_start = boundaries[i].to_bytes();
+        let seg_end_excl = boundaries
+            .get(i + 1)
+            .map(|c| c.to_bytes())
+            .unwrap_or(total_size)
+            .min(total_size);
+        if start >= seg_start && start < seg_end_excl {
+            return Some(seg_end_excl - 1);
+        }
+        if seg_start > start {
+            break;
+        }
+        i += 2;
+    }
+    None
+}
+
+/// Snapshot the current local Bao bitfield for `iroh_hash` and return the inclusive end byte
+/// of any contiguous locally cached range covering `start`.
+async fn local_cached_contiguous_end(
+    blobs: &Store,
+    iroh_hash: iroh_blobs::Hash,
+    start: u64,
+    total_size: u64,
+) -> Option<u64> {
+    let stream = blobs.blobs().observe(iroh_hash).stream().await.ok()?;
+    let mut stream = std::pin::pin!(stream);
+    let bitfield = stream.next().await?;
+    cached_contiguous_end_from_ranges(&bitfield.ranges, start, total_size)
+}
+
+/// Returns a live pooled QUIC connection to `peer_ch` (`reused = true`) or dials a fresh one
+/// under `PEER_DIAL_TIMEOUT` and caches it for subsequent range requests (`reused = false`).
+async fn get_or_connect_peer(
+    state: &GatewayState,
+    peer_ch: ChannelId,
+) -> Result<(Connection, bool), String> {
+    if let Ok(mut guard) = state.peer_conns.lock()
+        && let Some(existing) = guard.get(&peer_ch)
+    {
+        if existing.close_reason().is_none() {
+            return Ok((existing.clone(), true));
+        }
+        guard.remove(&peer_ch);
+    }
+
+    let peer_addr = match state.discovery.known_peer_addr(&peer_ch) {
+        Some(addr) => addr,
+        None => match EndpointId::from_bytes(peer_ch.as_bytes()) {
+            Ok(ep_id) => EndpointAddr::from(ep_id),
+            Err(e) => return Err(format!("invalid EndpointId ({e})")),
+        },
+    };
+
+    let conn = tokio::time::timeout(
+        PEER_DIAL_TIMEOUT,
+        state.endpoint.connect(peer_addr, iroh_blobs::ALPN),
+    )
+    .await
+    .map_err(|_| "dial timed out".to_string())?
+    .map_err(|e| format!("dial failed: {e}"))?;
+
+    if let Ok(mut guard) = state.peer_conns.lock() {
+        guard.insert(peer_ch, conn.clone());
+    }
+    Ok((conn, false))
+}
+
+/// Evicts a failed/stale pooled connection only if it is still the active entry for `peer_ch`.
+fn evict_peer_conn(state: &GatewayState, peer_ch: &ChannelId, bad_conn: &Connection) {
+    if let Ok(mut guard) = state.peer_conns.lock()
+        && let Some(current) = guard.get(peer_ch)
+        && current.stable_id() == bad_conn.stable_id()
+    {
+        guard.remove(peer_ch);
+    }
+}
+
+/// Executes a Bao range `GetRequest` with a progress-aware stall watchdog.
+///
+/// Why progress-aware instead of a fixed short total timeout:
+/// Over cross-internet relays or residential upload links, 512 KiB can take several seconds
+/// even while bytes are arriving steadily. Resetting `PEER_STALL_TIMEOUT` on every verified
+/// `GetProgressItem::Progress` event avoids aborting healthy streams while still failing over
+/// promptly when a peer stalls or disconnects.
+async fn execute_range_get_with_watchdog(
+    state: &GatewayState,
+    conn: Connection,
+    req: GetRequest,
+) -> Result<(), String> {
+    let deadline = Instant::now() + PEER_MAX_TRANSFER_TIMEOUT;
+    let progress = state.blobs.remote().execute_get(conn, req);
+    let mut stream = std::pin::pin!(progress.stream());
+
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err("transfer exceeded max timeout".to_string());
+        }
+        let step_timeout = PEER_STALL_TIMEOUT.min(deadline - now);
+        match tokio::time::timeout(step_timeout, stream.next()).await {
+            Ok(Some(GetProgressItem::Progress(_))) => continue,
+            Ok(Some(GetProgressItem::Done(_stats))) => return Ok(()),
+            Ok(Some(GetProgressItem::Error(e))) => {
+                return Err(format!("bao range fetch failed: {e}"));
+            }
+            Ok(None) => return Err("bao range stream closed unexpectedly".to_string()),
+            Err(_) => return Err("stalled waiting for bao chunks".to_string()),
+        }
+    }
+}
+
+/// Computes which chunks in `needed` are still absent from the local `FsStore`.
+/// Returns `Ok(None)` when the full range is already cached locally.
+async fn compute_missing_chunks(
+    blobs: &Store,
+    iroh_hash: iroh_blobs::Hash,
+    needed: &ChunkRanges,
+) -> Option<ChunkRanges> {
+    match blobs.blobs().status(iroh_hash).await {
+        Ok(BlobStatus::Complete { .. }) => None,
+        Ok(BlobStatus::Partial { .. }) => {
+            if let Ok(stream) = blobs.blobs().observe(iroh_hash).stream().await {
+                let mut stream = std::pin::pin!(stream);
+                if let Some(bitfield) = stream.next().await {
+                    let missing = needed - &bitfield.ranges;
+                    if missing.is_empty() {
+                        return None;
+                    }
+                    return Some(missing);
+                }
+            }
+            Some(needed.clone())
+        }
+        Ok(BlobStatus::NotFound) | Err(_) => Some(needed.clone()),
+    }
+}
+
 /// Fetches only the missing Bao chunks covering `start..=end` from co-seeding P2P peers
 /// (failing over across `hint.seeders` + `hint.creator`), and if all P2P sources fail,
 /// falls back to BLAKE3-verified passive HTTP/Blossom mirrors (`hint.blossom_mirrors`).
@@ -388,7 +572,8 @@ fn temp_mirror_path(blob_hex: &str) -> PathBuf {
 /// Tricky concurrency detail:
 /// Browsers frequently issue overlapping HTTP byte-range requests during seeks. Serializing
 /// remote fetches per `BlobHash` prevents duplicate QUIC downloads and concurrent partial writes,
-/// while checking `observe(hash)` inside the lock immediately short-circuits already-cached ranges.
+/// while subtracting the local `observe(hash)` bitfield inside the lock guarantees we never
+/// re-download already-verified chunks.
 async fn ensure_range_present(
     state: &GatewayState,
     blob_hash: BlobHash,
@@ -409,64 +594,55 @@ async fn ensure_range_present(
     let end_exclusive = end.saturating_add(1);
     let needed = ChunkRanges::bytes(start..end_exclusive);
 
-    // Fast path: check if the local partial/complete blob already contains every needed Bao chunk.
-    match state.blobs.blobs().status(iroh_hash).await {
-        Ok(BlobStatus::Complete { .. }) => return Ok(()),
-        Ok(BlobStatus::Partial { .. }) => {
-            if let Ok(stream) = state.blobs.blobs().observe(iroh_hash).stream().await {
-                let mut stream = std::pin::pin!(stream);
-                if let Some(bitfield) = stream.next().await
-                    && bitfield.ranges.is_superset(&needed)
-                {
-                    return Ok(());
-                }
-            }
-        }
-        Ok(BlobStatus::NotFound) | Err(_) => {}
-    }
+    // Fast path: skip networking completely if local partial/complete store covers `needed`.
+    let mut missing = match compute_missing_chunks(&state.blobs, iroh_hash, &needed).await {
+        Some(m) => m,
+        None => return Ok(()),
+    };
 
     let candidates = ordered_candidate_peers(&state.discovery, hint);
     let mut p2p_errors = Vec::new();
 
     for peer_ch in candidates {
-        let peer_addr = match state.discovery.known_peer_addr(&peer_ch) {
-            Some(addr) => addr,
-            None => match EndpointId::from_bytes(peer_ch.as_bytes()) {
-                Ok(ep_id) => EndpointAddr::from(ep_id),
+        let short_id = &peer_ch.to_hex()[..12];
+
+        // Allow one transparent reconnect if a cached pooled QUIC connection went stale
+        // (e.g., peer restarted or NAT idle-expired the UDP mapping).
+        for attempt in 0..2 {
+            let (conn, reused) = match get_or_connect_peer(state, peer_ch).await {
+                Ok(pair) => pair,
                 Err(e) => {
-                    p2p_errors.push(format!("{}: invalid EndpointId ({e})", peer_ch.to_hex()));
-                    continue;
+                    p2p_errors.push(format!("{short_id}: {e}"));
+                    break;
                 }
-            },
-        };
+            };
 
-        let fetch_attempt = tokio::time::timeout(PEER_FETCH_TIMEOUT, async {
-            let conn = state
-                .endpoint
-                .connect(peer_addr, iroh_blobs::ALPN)
-                .await
-                .map_err(|e| format!("dial failed: {e}"))?;
-            let req = GetRequest::blob_ranges(iroh_hash, needed.clone());
-            let res = state
-                .blobs
-                .remote()
-                .execute_get(conn.clone(), req)
-                .complete()
-                .await;
-            conn.close(0u32.into(), b"range-done");
-            res.map_err(|e| format!("bao range fetch failed: {e}"))
-        })
-        .await;
-
-        match fetch_attempt {
-            Ok(Ok(_stats)) => {
-                state
-                    .bytes_fetched
-                    .fetch_add(end - start + 1, Ordering::Relaxed);
-                return Ok(());
+            let req = GetRequest::blob_ranges(iroh_hash, missing.clone());
+            match execute_range_get_with_watchdog(state, conn.clone(), req).await {
+                Ok(()) => {
+                    // Keep `conn` open in `peer_conns` so subsequent progressive ranges
+                    // reuse the warmed QUIC congestion window & hole-punched direct path.
+                    state
+                        .bytes_fetched
+                        .fetch_add(end - start + 1, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Err(e) => {
+                    evict_peer_conn(state, &peer_ch, &conn);
+                    conn.close(0u32.into(), b"range-retry");
+                    // Recompute `missing` because `iroh-blobs` persists verified chunks as they
+                    // arrive; even a partial transfer before disconnect shrinks what remains.
+                    match compute_missing_chunks(&state.blobs, iroh_hash, &needed).await {
+                        None => return Ok(()),
+                        Some(remaining) => missing = remaining,
+                    }
+                    if reused && attempt == 0 {
+                        continue;
+                    }
+                    p2p_errors.push(format!("{short_id}: {e}"));
+                    break;
+                }
             }
-            Ok(Err(e)) => p2p_errors.push(format!("{}: {e}", &peer_ch.to_hex()[..12])),
-            Err(_) => p2p_errors.push(format!("{}: timed out", &peer_ch.to_hex()[..12])),
         }
     }
 
@@ -492,6 +668,20 @@ async fn ensure_range_present(
     ))
 }
 
+/// Builds an error response for `/blob/{hash}` while preserving loopback-only CORS headers
+/// so `<video crossorigin="anonymous">` receives real HTTP statuses instead of opaque CORS blocks.
+fn blob_error_response(headers: &HeaderMap, status: StatusCode, msg: impl Into<String>) -> Response {
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8");
+    if let Some(allowed_origin) = allowed_loopback_origin(headers) {
+        builder = apply_loopback_cors_headers(builder, &allowed_origin);
+    }
+    builder
+        .body(Body::from(msg.into()))
+        .unwrap_or_else(|_| status.into_response())
+}
+
 /// Serves `GET /blob/{hash}` with RFC 9110 `Accept-Ranges: bytes`, `206 Partial Content`,
 /// and lazy BLAKE3-verified P2P Bao chunk fetching for remote videos.
 async fn serve_blob_range(
@@ -500,7 +690,7 @@ async fn serve_blob_range(
     headers: HeaderMap,
 ) -> Response {
     let Ok(blob_hash) = BlobHash::from_hex(&hash_hex) else {
-        return (StatusCode::BAD_REQUEST, "invalid blake3 hex hash").into_response();
+        return blob_error_response(&headers, StatusCode::BAD_REQUEST, "invalid blake3 hex hash");
     };
     let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
 
@@ -510,28 +700,38 @@ async fn serve_blob_range(
         Ok(BlobStatus::Partial { size }) => {
             match size.or_else(|| remote_hint.as_ref().map(|h| h.total_size)) {
                 Some(sz) => (false, sz),
-                None => return (StatusCode::NOT_FOUND, "blob size unknown").into_response(),
+                None => return blob_error_response(&headers, StatusCode::NOT_FOUND, "blob size unknown"),
             }
         }
         Ok(BlobStatus::NotFound) => match remote_hint.as_ref() {
             Some(h) if h.total_size > 0 => (false, h.total_size),
-            _ => return (StatusCode::NOT_FOUND, "blob not complete locally").into_response(),
+            _ => {
+                return blob_error_response(
+                    &headers,
+                    StatusCode::NOT_FOUND,
+                    "blob not complete locally",
+                );
+            }
         },
         Err(e) => {
-            return (
+            return blob_error_response(
+                &headers,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("blob status error: {e}"),
-            )
-                .into_response();
+            );
         }
     };
 
     if total_size == 0 {
-        return Response::builder()
+        let mut builder = Response::builder()
             .status(StatusCode::OK)
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CONTENT_LENGTH, "0")
-            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(header::CONTENT_TYPE, "application/octet-stream");
+        if let Some(allowed_origin) = allowed_loopback_origin(&headers) {
+            builder = apply_loopback_cors_headers(builder, &allowed_origin);
+        }
+        return builder
             .body(Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
@@ -540,33 +740,59 @@ async fn serve_blob_range(
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok());
 
-    let (mut status, start, mut end) = match range_header {
+    let (mut status, start, mut end, is_open_ended) = match range_header {
         Some(raw) => match parse_single_byte_range(raw, total_size) {
-            Some((s, e)) => (StatusCode::PARTIAL_CONTENT, s, e),
+            Some((s, e, open_ended)) => (StatusCode::PARTIAL_CONTENT, s, e, open_ended),
             None => {
-                return Response::builder()
+                let mut builder = Response::builder()
                     .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                    .header(header::CONTENT_RANGE, format!("bytes */{total_size}"))
+                    .header(header::CONTENT_RANGE, format!("bytes */{total_size}"));
+                if let Some(allowed_origin) = allowed_loopback_origin(&headers) {
+                    builder = apply_loopback_cors_headers(builder, &allowed_origin);
+                }
+                return builder
                     .body(Body::empty())
                     .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
             }
         },
-        None => (StatusCode::OK, 0, total_size - 1),
+        None => (StatusCode::OK, 0, total_size - 1, true),
     };
 
     if !is_complete {
-        // Clamp progressive P2P fetches to a 2 MiB window so seeking/startup stays instant.
-        let window_end = start
-            .saturating_add(PROGRESSIVE_WINDOW_BYTES - 1)
-            .min(total_size - 1);
-        if end > window_end {
-            end = window_end;
-            status = StatusCode::PARTIAL_CONTENT;
+        // Why serve an already-cached contiguous prefix immediately on open-ended ranges:
+        // `prepare_progressive_stream` prefetches the first 256 KiB faststart header (`moov`).
+        // Returning that cached prefix right away lets `<video>` parse duration & render the
+        // first frame in ~2 ms instead of blocking while fetching a larger window over the internet.
+        let cached_end = if is_open_ended {
+            local_cached_contiguous_end(&state.blobs, iroh_hash, start, total_size).await
+        } else {
+            None
+        };
+
+        if let Some(c_end) = cached_end
+            && (c_end >= total_size - 1
+                || c_end.saturating_sub(start).saturating_add(1) >= MIN_CACHED_PREFIX_BYTES)
+        {
+            if end > c_end {
+                end = c_end;
+                status = StatusCode::PARTIAL_CONTENT;
+            }
+        } else {
+            // Clamp progressive P2P fetches to a 512 KiB window so startup and timeline seeking
+            // stay responsive even over slower cross-internet relay paths.
+            let window_end = start
+                .saturating_add(PROGRESSIVE_WINDOW_BYTES - 1)
+                .min(total_size - 1);
+            if end > window_end {
+                end = window_end;
+                status = StatusCode::PARTIAL_CONTENT;
+            }
         }
+
         if let Some(ref hint) = remote_hint
             && let Err(e) = ensure_range_present(&state, blob_hash, iroh_hash, hint, start, end).await
         {
-            return (StatusCode::BAD_GATEWAY, e).into_response();
+            return blob_error_response(&headers, StatusCode::BAD_GATEWAY, e);
         }
     }
 
@@ -580,11 +806,11 @@ async fn serve_blob_range(
     if start > 0
         && let Err(e) = reader.seek(SeekFrom::Start(start)).await
     {
-        return (
+        return blob_error_response(
+            &headers,
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("blob seek failed: {e}"),
-        )
-            .into_response();
+        );
     }
 
     // Bound the reader strictly to `content_len` and stream in 64 KiB chunks (zero full-file buffering).
@@ -702,14 +928,15 @@ async fn sniff_blob_content_type(blobs: &Store, iroh_hash: iroh_blobs::Hash) -> 
     "application/octet-stream"
 }
 
-/// Parses a single RFC 9110 `Range: bytes=...` specification into inclusive `(start, end)`.
+/// Parses a single RFC 9110 `Range: bytes=...` specification into `(start, end, is_open_ended)`
+/// where `start..=end` is inclusive and `is_open_ended` is `true` for `bytes=start-` requests.
 ///
 /// Tricky edge cases handled:
-/// - `bytes=1024-4095` -> `(1024, 4095)` (clamping `end` to `total_size - 1`)
-/// - `bytes=1024-` -> `(1024, total_size - 1)`
-/// - `bytes=-512` (suffix range) -> `(total_size.saturating_sub(512), total_size - 1)`
+/// - `bytes=1024-4095` -> `(1024, 4095, false)` (clamping `end` to `total_size - 1`)
+/// - `bytes=1024-` -> `(1024, total_size - 1, true)`
+/// - `bytes=-512` (suffix range) -> `(total_size.saturating_sub(512), total_size - 1, false)`
 /// - Invalid/out-of-bounds ranges return `None` so caller responds `416 Range Not Satisfiable`.
-fn parse_single_byte_range(header_val: &str, total_size: u64) -> Option<(u64, u64)> {
+fn parse_single_byte_range(header_val: &str, total_size: u64) -> Option<(u64, u64, bool)> {
     let spec = header_val.trim().strip_prefix("bytes=")?;
     // Multi-range requests are rare for video seeking; take the first range cleanly.
     let first = spec.split(',').next()?.trim();
@@ -722,22 +949,22 @@ fn parse_single_byte_range(header_val: &str, total_size: u64) -> Option<(u64, u6
             return None;
         }
         let start = total_size.saturating_sub(suffix);
-        Some((start, total_size - 1))
+        Some((start, total_size - 1, false))
     } else {
         let start: u64 = raw_start.parse().ok()?;
         if start >= total_size {
             return None;
         }
-        let end = if raw_end.is_empty() {
-            total_size - 1
+        let (end, is_open_ended) = if raw_end.is_empty() {
+            (total_size - 1, true)
         } else {
             let parsed_end: u64 = raw_end.parse().ok()?;
             if parsed_end < start {
                 return None;
             }
-            parsed_end.min(total_size - 1)
+            (parsed_end.min(total_size - 1), false)
         };
-        Some((start, end))
+        Some((start, end, is_open_ended))
     }
 }
 
@@ -833,4 +1060,80 @@ fn escape_json(s: &str) -> String {
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_single_byte_range_distinguishes_open_and_bounded_ranges() {
+        assert_eq!(parse_single_byte_range("bytes=0-", 2_461_174), Some((0, 2_461_173, true)));
+        assert_eq!(parse_single_byte_range("bytes=0-100", 2_461_174), Some((0, 100, false)));
+        assert_eq!(parse_single_byte_range("bytes=-512", 10_000), Some((9_488, 9_999, false)));
+        assert_eq!(parse_single_byte_range("bytes=10000-", 10_000), None);
+        assert_eq!(parse_single_byte_range("bytes=500-400", 10_000), None);
+    }
+
+    #[test]
+    fn cached_contiguous_end_handles_prefix_disjoint_and_full_ranges() {
+        let empty = ChunkRanges::empty();
+        assert_eq!(cached_contiguous_end_from_ranges(&empty, 0, 2_461_174), None);
+
+        // First 256 KiB cached (`0..262144`)
+        let prefix = ChunkRanges::bytes(0..262_144);
+        assert_eq!(
+            cached_contiguous_end_from_ranges(&prefix, 0, 2_461_174),
+            Some(262_143)
+        );
+        assert_eq!(
+            cached_contiguous_end_from_ranges(&prefix, 65_536, 2_461_174),
+            Some(262_143)
+        );
+        assert_eq!(
+            cached_contiguous_end_from_ranges(&prefix, 262_144, 2_461_174),
+            None
+        );
+
+        // Disjoint prefix + tail (e.g., moov atom fetched at end of non-faststart MP4)
+        let tail = ChunkRanges::bytes(2_400_000..2_461_174);
+        let combined = &prefix | &tail;
+        assert_eq!(
+            cached_contiguous_end_from_ranges(&combined, 0, 2_461_174),
+            Some(262_143)
+        );
+        assert_eq!(
+            cached_contiguous_end_from_ranges(&combined, 2_400_000, 2_461_174),
+            Some(2_461_173)
+        );
+
+        // Unbounded `ChunkRanges::all()` clamps cleanly to `total_size - 1`
+        let all = ChunkRanges::all();
+        assert_eq!(cached_contiguous_end_from_ranges(&all, 0, 1_000), Some(999));
+    }
+
+    #[test]
+    fn blob_error_response_includes_loopback_cors_only() {
+        let mut loopback_headers = HeaderMap::new();
+        loopback_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:4780"),
+        );
+        let resp = blob_error_response(&loopback_headers, StatusCode::BAD_GATEWAY, "peer timed out");
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            resp.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("http://127.0.0.1:4780")
+        );
+
+        let mut external_headers = HeaderMap::new();
+        external_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        let ext_resp = blob_error_response(&external_headers, StatusCode::BAD_GATEWAY, "peer timed out");
+        assert!(ext_resp.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+    }
 }

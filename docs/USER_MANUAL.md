@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.4.4+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+> **Version:** `v0.4.5+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
@@ -118,7 +118,7 @@ Because LocalPeer has **zero central servers**, nobody can ban your account—an
   LocalPeer polls unauthenticated public Atom RSS feeds locally (zero Google login) and automatically upgrades any mirrored video to native ad-free P2P playback!
 
 ### Cinema Watch Player Controls & Hotkeys
-- **Instant Progressive 4K Seeking:** Powered by loopback HTTP `206` Bao chunk ranges—starts in ~1 second without downloading multi-GB files upfront.
+- **Instant Progressive 4K Seeking:** Powered by loopback HTTP `206` Bao chunk ranges over pooled QUIC connections—serves the prefetched faststart header immediately, streams missing 512 KiB verified windows on demand across the internet, and shows live buffering status with automatic reconnect + 1-click **↻ Retry Stream** recovery if a peer drops mid-playback.
 - **Quality Switcher:** Switch between uploaded renditions (`2160p AV1`, `1080p`, `720p`, etc.) while preserving your exact playback timestamp.
 - **Keyboard Shortcuts:** `Space` / `K` (Play/Pause), `J` (-10s), `L` (+10s), `T` (Theater Mode), `F` (Fullscreen), `M` (Mute).
 - **Interactive Features:** Clickable timestamp chapters, WebVTT captions, Watch Later, Playlists, transparent Likes/Dislikes, and threaded comments.
@@ -262,7 +262,7 @@ Because LocalPeer has **zero central video servers**, at least **one** copy of y
 | :--- | :--- | :---: | :--- |
 | **1. Casual Creator on a Laptop / Desktop** | Keep LocalPeer seeding in your Windows System Tray while your PC is awake, and let subscribed fans co-seed automatically via Auto-Pinning. | **\$0 / mo** | Enable **Start LocalPeer automatically in System Tray** in Studio → 6. Customization. Once even 2–5 fans pin your videos, playback keeps working when your laptop sleeps! |
 | **2. Pro Creator / Official Demo Channel (`@localpeerdemos`)** | Run a 5W Mac Mini / N100 Mini PC / NAS / \$5 VPS running `localpeerd --mirror <CHANNEL_ID>` **AND/OR** attach a free-tier **Cloudflare R2** passive `blossom_mirrors` URL (`/{blake3_hex}`). | **\$0 – \$5 / mo** | **Zero-downtime trick:** Upload blobs named by their 64-hex BLAKE3 hash to a free R2 bucket (10 GB free, \$0 egress) and paste the URL in **Network Scale → Passive Blossom Mirrors**. Even if your home PC is off at 3 AM, viewers stream BLAKE3-verified bytes and immediately re-seed them into P2P! |
-| **3. Viral Video Spike (500 – 10,000+ Viewers)** | Multi-peer Bao chunk swarming pulls 2 MiB windows from **co-seeding fans & seedboxes first** (offloading your home upload line), failing over to passive R2/Blossom mirrors if saturated. | **\$0 – \$20 / mo** | Deploy a stateless TLS `iroh-relay` (`deploy/iroh-relay/docker-compose.yml`) if many viewers sit behind strict CGNAT/corporate firewalls. |
+| **3. Viral Video Spike (500 – 10,000+ Viewers)** | Multi-peer Bao chunk swarming pulls 512 KiB progressive windows over pooled QUIC connections from **co-seeding fans & seedboxes first** (offloading your home upload line), failing over to passive R2/Blossom mirrors if saturated. | **\$0 – \$20 / mo** | Deploy a stateless TLS `iroh-relay` (`deploy/iroh-relay/docker-compose.yml`) if many viewers sit behind strict CGNAT/corporate firewalls. |
 | **4. Company / University On-Prem Training Vault** | Run `localpeerd` on an office Linux server, Kubernetes cluster, or NAS (`--private-channel`), issue `XChaCha20` team passes, and verify **`✓ Verified @company.com`**. | **\$0 SaaS fees** | Employees on the office LAN automatically co-seed an all-hands recording over local gigabit Ethernet — zero internet WAN bottleneck and zero cloud AI leaks! |
 
 ### Quick Rule of Thumb for Viewers & Creators
@@ -297,4 +297,5 @@ Because LocalPeer is **100% zero-server open-source software** with no central b
   - **Identity & Encrypted Passes:** Never locked to hardware! Restoring your `LP1-...` Recovery Key on a second PC gives you the exact same `ChannelId`, so your `LP_PASS1...` encrypted memberships unlock on every device.
   - **Subscriptions & Watch History:** In `v0.4.3`, subscriptions live locally in each device's `replica.sqlite` (or connect from your phone/laptop to your home PC via LAN/Tailscale to share the exact same subscriptions immediately). **Zero-server encrypted multi-device sync** (1-click QR pairing + revocable Viewer Sub-Keys + `.lpsync` encrypted backup) is slated for `v0.5.0` — see [`artifacts/scale_and_roadmap.md`](../artifacts/scale_and_roadmap.md).
 - **Does LocalPeer work behind strict corporate firewalls?** Yes — ~85–90% of connections punch directly over UDP/QUIC, and strict NATs automatically fail over to `iroh-relay` (or your company's own self-hosted `iroh-relay` inside your VPC/LAN).
+- **A remote peer's video buffers briefly or shows `↻ Retry Stream`:** Cross-internet streams start immediately over `iroh-relay` and automatically upgrade to faster direct UDP over the reused QUIC connection. If a creator's laptop goes offline (with no co-seeders or Blossom mirror configured), the player shows an error banner with **↻ Retry Stream** once the peer comes back online.
 - **Need help or found a bug?** Open an issue at https://github.com/ricafort/LocalPeer/issues.

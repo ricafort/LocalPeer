@@ -873,6 +873,7 @@
             <div class="player-controls-bar" id="player-controls-bar">
               <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · C (CC) · T (Theater) · M · F</div>
               <div class="row" style="margin-top:0;gap:6px">
+                <button class="btn secondary sm" id="btn-retry-stream" style="display:none">↻ Retry Stream</button>
                 <select id="sel-quality" style="display:none;width:auto;padding:4px 8px;font-size:12px" title="Switch video quality"></select>
                 <select id="sel-cc-size" style="width:auto;padding:4px 8px;font-size:12px" title="Caption size (press C to toggle captions on/off)">
                   <option value="off">CC: Off</option>
@@ -2401,6 +2402,59 @@
     });
     let activePlaylist = null;
     let activePlaylistIdx = 0;
+    let activePlayerReadyLabel = "Progressive P2P stream ready (instant seek)";
+    let streamRetryCount = 0;
+    const retryStreamBtn = document.getElementById("btn-retry-stream");
+
+    // Surface real P2P buffering/error states on `<video>` instead of leaving a stale "ready"
+    // message when a remote peer stalls or drops mid-stream, and auto-recover once on hiccups.
+    video.addEventListener("waiting", () => {
+      if (!video.getAttribute("src")) return;
+      document.getElementById("player-status").textContent = "Buffering verified P2P chunks from peer...";
+    });
+    video.addEventListener("stalled", () => {
+      if (!video.getAttribute("src") || video.paused) return;
+      document.getElementById("player-status").textContent = "Waiting for next P2P chunk from peer...";
+    });
+    video.addEventListener("canplay", () => {
+      if (!video.getAttribute("src")) return;
+      streamRetryCount = 0;
+      if (retryStreamBtn) retryStreamBtn.style.display = "none";
+      document.getElementById("player-status").textContent = activePlayerReadyLabel;
+    });
+    video.addEventListener("playing", () => {
+      streamRetryCount = 0;
+      if (retryStreamBtn) retryStreamBtn.style.display = "none";
+      document.getElementById("player-status").textContent = activePlayerReadyLabel;
+    });
+    video.addEventListener("error", () => {
+      if (!video.getAttribute("src") || !currentCreation) return;
+      const pStatus = document.getElementById("player-status");
+      const savedPos = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      if (streamRetryCount < 1) {
+        streamRetryCount += 1;
+        pStatus.textContent = "Peer stream interrupted — reconnecting over P2P...";
+        const retryTarget = currentCreation;
+        setTimeout(() => {
+          if (currentCreation === retryTarget) {
+            loadCreation(retryTarget, savedPos, true);
+          }
+        }, 600);
+        return;
+      }
+      pStatus.textContent = "Could not fetch video chunks from peer (peer may be slow or offline) — click Retry Stream.";
+      if (retryStreamBtn) retryStreamBtn.style.display = "inline-block";
+    });
+    if (retryStreamBtn) {
+      retryStreamBtn.addEventListener("click", () => {
+        if (!currentCreation) return;
+        streamRetryCount = 0;
+        retryStreamBtn.style.display = "none";
+        const savedPos = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        loadCreation(currentCreation, savedPos, true);
+      });
+    }
+
     video.addEventListener("ended", () => {
       if (activePlaylist && activePlaylist.items && activePlaylistIdx + 1 < activePlaylist.items.length) {
         activePlaylistIdx += 1;
@@ -3792,6 +3846,15 @@
         pStatus.textContent = "Locked Members-Only Video (import LP_PASS1 pass below)";
       } else if (res.ok) {
         const info = await res.json();
+        if (retryStreamBtn) retryStreamBtn.style.display = "none";
+        activePlayerReadyLabel = info.member_decrypted
+          ? "Decrypted locally via XChaCha20-Poly1305 (0% Platform Cut)"
+          : info.fetched_from_network
+            ? (info.progressive ? "Progressive P2P stream ready (instant seek)" : "Streamed & verified over P2P swarm")
+            : "Playing from local vault";
+        pStatus.textContent = info.fetched_from_network
+          ? "Loading verified P2P video stream..."
+          : activePlayerReadyLabel;
         video.src = info.stream_url;
         const ccSel = document.getElementById("sel-cc-size");
         if (c.caption_url) {
@@ -3819,11 +3882,6 @@
         if (resumeSec > 3) {
           video.onloadedmetadata = () => { video.currentTime = resumeSec; video.onloadedmetadata = null; };
         }
-        pStatus.textContent = info.member_decrypted
-          ? "Decrypted locally via XChaCha20-Poly1305 (0% Platform Cut)"
-          : info.fetched_from_network
-            ? (info.progressive ? "Progressive P2P stream ready (instant seek)" : "Streamed & verified over P2P swarm")
-            : "Playing from local vault";
 
         // Record Watch History immediately & periodically save playback position.
         fetch("/api/history", {

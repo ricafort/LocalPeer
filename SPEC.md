@@ -312,7 +312,7 @@ pub enum ChannelRoutingMode {
 ### 3.3 Local HTTP `206 Partial Content` Gateway & OBS Alert Endpoint
 
 - `localpeerd` binds a loopback-only HTTP server (`127.0.0.1:<ephemeral_port>`) with a per-session bearer token.
-- `GET /blob/<blake3-hash>` serves `Accept-Ranges: bytes` and HTTP `206 Partial Content` directly from `iroh-blobs` (reading local verified chunks or streaming missing byte ranges on-demand from connected swarm peers).
+- `GET /blob/<blake3-hash>` serves `Accept-Ranges: bytes` and HTTP `206 Partial Content` directly from `iroh-blobs` (reading local verified chunks or streaming missing Bao chunk ranges on-demand in bounded 512 KiB windows over pooled per-peer QUIC connections with a progress-aware stall watchdog, immediately returning already-cached faststart prefixes for open-ended `Range: bytes=0-` requests, and applying loopback-only CORS headers to all responses).
 - `GET /obs-alerts` serves a lightweight local Browser Source overlay + SSE stream that fires on-screen SuperChat / TTS alerts **only** after the creator's node verifies payment (`BOLT 12` preimage or local read-only Stripe webhook) and countersigns a `SignedBoost`.
 - Keeps RAM footprint tiny (< 64 MB buffer overhead) even for multi-gigabyte 4K AV1 files while giving `<video>` and native players instant scrubbing.
 

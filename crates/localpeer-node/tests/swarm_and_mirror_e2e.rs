@@ -419,3 +419,106 @@ async fn gateway_enforces_loopback_only_cors_and_sniffs_mp4_content_type() {
 
     node.shutdown().await.expect("shutdown node");
 }
+
+#[tokio::test]
+async fn progressive_open_ended_range_serves_prefetched_prefix_and_streams_full_video() {
+    let dir_a = TempDir::new().expect("tempdir a");
+    let dir_b = TempDir::new().expect("tempdir b");
+
+    let node_a = LocalPeerNode::start(SigningIdentity::from_seed([0x92; 32]), offline_config(&dir_a))
+        .await
+        .expect("start creator");
+    let node_b = LocalPeerNode::start(SigningIdentity::from_seed([0x93; 32]), offline_config(&dir_b))
+        .await
+        .expect("start viewer");
+
+    // 1.5 MiB synthetic faststart MP4 (> 256 KiB prefetch and > 512 KiB progressive window).
+    let total_size = 1536 * 1024usize;
+    let mut payload: Vec<u8> = (0..total_size)
+        .map(|i| ((i.wrapping_mul(29) ^ (i >> 7)) & 0xFF) as u8)
+        .collect();
+    payload[0..12].copy_from_slice(b"\x00\x00\x00\x18ftypisom");
+    let media_path = dir_a.path().join("progressive-multi-window.mp4");
+    std::fs::write(&media_path, &payload).expect("write synthetic mp4");
+
+    let env = node_a
+        .publish_media_with_thumbnail(
+            &media_path,
+            None,
+            "Multi-Window Progressive Test".to_string(),
+            String::new(),
+            MediaKind::Video,
+            Some("multi-window-prog".to_string()),
+            vec![],
+            Some(90_000),
+        )
+        .await
+        .expect("publish synthetic mp4");
+    let blob = env.payload.renditions[0].blob;
+    let creator_ch = node_a.channel_id();
+
+    let ticket_a = serde_json::to_string(&node_a.endpoint_addr()).expect("ticket a");
+    node_b
+        .connect_and_discover_peer(&ticket_a)
+        .await
+        .expect("viewer discovers creator");
+
+    // Prefetches initial 256 KiB faststart header (`0..=262143`).
+    let prepared = node_b
+        .prepare_progressive_stream(creator_ch, blob, total_size as u64)
+        .await
+        .expect("prepare progressive stream");
+    assert!(prepared);
+
+    let client = reqwest::Client::new();
+    let url = node_b.http_blob_url(&blob);
+
+    // 1. Open-ended `Range: bytes=0-` MUST immediately return the cached 256 KiB prefix.
+    let first_resp = client
+        .get(&url)
+        .header("Origin", "http://127.0.0.1:4780")
+        .header("Range", "bytes=0-")
+        .send()
+        .await
+        .expect("initial open-ended range");
+    assert_eq!(first_resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        first_resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok()),
+        Some("bytes 0-262143/1572864")
+    );
+    assert_eq!(
+        first_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("video/mp4")
+    );
+    let mut assembled = first_resp.bytes().await.expect("read first window").to_vec();
+    assert_eq!(assembled.len(), 262_144);
+
+    // 2. Continue issuing open-ended `Range: bytes=<offset>-` requests (just like Chrome `<video>`)
+    //    until EOF — reuses the pooled QUIC connection across every 512 KiB window.
+    while assembled.len() < total_size {
+        let offset = assembled.len();
+        let resp = client
+            .get(&url)
+            .header("Origin", "http://127.0.0.1:4780")
+            .header("Range", format!("bytes={offset}-"))
+            .send()
+            .await
+            .expect("subsequent open-ended range");
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        let chunk = resp.bytes().await.expect("read subsequent window");
+        assert!(!chunk.is_empty(), "progressive chunk must not be empty");
+        assembled.extend_from_slice(&chunk);
+    }
+
+    assert_eq!(assembled.len(), payload.len());
+    assert_eq!(assembled, payload);
+
+    node_b.shutdown().await.expect("shutdown viewer");
+    node_a.shutdown().await.expect("shutdown creator");
+}

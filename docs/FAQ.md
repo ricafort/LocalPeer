@@ -63,7 +63,7 @@ Because there is no central video server, at least **one copy** needs to be onli
 3. **24/7 Always-On Seedbox (\$0 hardware you own or \$5/mo VPS):** Run `localpeerd --mirror <YOUR_CHANNEL_ID>` on a 5W Mac Mini, N100 Mini PC, NAS, Umbrel/CasaOS box, or cheap VPS — **without ever putting your private key on that server**.
 
 ### Q: Do I have to download a giant 4 GB video before it starts playing?
-**No!** LocalPeer streams progressively using HTTP `206` byte ranges + BLAKE3 Bao verified chunks — playback starts in ~1 second and lets you scrub straight to minute 45 without downloading the middle first.
+**No!** LocalPeer streams progressively using HTTP `206` byte ranges + BLAKE3 Bao verified 512 KiB windows over pooled QUIC connections (automatically upgrading from relay to direct UDP) — playback starts in ~1 second and lets you scrub straight to minute 45 without downloading the middle first.
 
 ---
 

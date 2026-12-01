@@ -96,7 +96,7 @@ Because LocalPeer has **zero central servers**, nobody can ban your channel—an
 
 ### Viewer & Discovery (Zero Central Servers)
 - **Global Serverless Discovery:** LAN mDNS + `iroh-gossip` mesh + `BEP-44` BitTorrent Mainline DHT keyword, `@handle`, and `#topic` search.
-- **Instant Progressive 4K Streaming:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) starts playback and seeks mid-file in ~1 second without downloading multi-GB files upfront.
+- **Instant Progressive 4K Streaming:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) over pooled QUIC connections with a progress-aware stall watchdog starts playback and seeks mid-file in ~1 second—even across internet relays—without downloading multi-GB files upfront.
 - **Familiar Clean-Room Watch Experience:** 2-column Watch Page, Up Next + Autoplay, Theater Mode (`T`), Playback Speed, PiP, `J`/`K`/`L` hotkeys, Timeline Chapters, WebVTT Subtitles, Clickable Timestamps, Threaded Replies, Watch History, Watch Later, Liked Videos, and binge-watching **Playlists / Series**.
 - **Day-1 RSS Subscriptions Feed:** Import YouTube `subscriptions.csv`, FreeTube `.db`, NewPipe `.json`, or OPML (100% offline, zero Google login) and poll unauthenticated public Atom feeds—automatically upgrading mirrored videos to ad-free native P2P.
 
