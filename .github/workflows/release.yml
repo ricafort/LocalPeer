@@ -152,6 +152,9 @@ jobs:
 
   deploy-pages:
     name: Deploy docs/index.html to GitHub Pages
+    # Why guard to main: GitHub Pages environment deployment rules allow `main` but reject
+    # `refs/tags/v*` pushes, which previously caused tag-triggered release runs to show a red X.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
