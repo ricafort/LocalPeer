@@ -139,7 +139,8 @@ extensions/browser-companion  Manifest V3 YouTube Lifeboat Companion extension
 
 ## Security & Non-Ban Guarantees
 
-- **Zero Central Servers / Zero Kill Switch:** Direct subscriptions (`ChannelId`) always bypass heuristic filters and rate limits.
+- **Zero Central Platform Servers / Zero Kill Switch:** No central video host, account database, search server, or ban switch. Direct subscriptions (`ChannelId`) always bypass heuristic filters and rate limits.
+- **Direct P2P First · Optional Blind Relays:** `iroh 1.5` punches direct UDP/QUIC peer-to-peer (~85–90% of connections, plus LAN mDNS). Stateless `iroh-relay` nodes only assist NAT hole-punching or forward end-to-end QUIC-encrypted packets for strict symmetric NATs—they store zero data, cannot inspect or ban traffic, and can be disabled or self-hosted (`--relay-url` / [`deploy/iroh-relay/docker-compose.yml`](./deploy/iroh-relay/docker-compose.yml)).
 - **Hardened Loopback Shell:** Strict `127.0.0.1` binding, same-origin CSRF protection (`Origin` + `Sec-Fetch-Site`), `CSP`, `X-Frame-Options: DENY`, `nosniff`, and `https://`/`http://` URL allowlisting.
 - **Strict Offline Google/YouTube Quarantine:** Zero embedded Google OAuth client secrets, zero Google login required, and 100% offline test suite.
 

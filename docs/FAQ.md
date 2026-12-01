@@ -65,6 +65,14 @@ Because there is no central video server, at least **one copy** needs to be onli
 ### Q: Do I have to download a giant 4 GB video before it starts playing?
 **No!** LocalPeer streams progressively using HTTP `206` byte ranges + BLAKE3 Bao verified 512 KiB windows over pooled QUIC connections (automatically upgrading from relay to direct UDP) — playback starts in ~1 second and lets you scrub straight to minute 45 without downloading the middle first.
 
+### Q: Is it really "zero-server" if it uses an `iroh` relay?
+More precisely, LocalPeer has **zero central platform or backend servers**: there is no central video host, user/account database, search server, or ban/kill switch—identity, discovery (LAN mDNS + `iroh-gossip` + BitTorrent Mainline DHT), media blobs, comments, and search all live on peers.
+
+For NAT traversal, `iroh 1.5` uses relays **only as an optional, blind transport helper**:
+1. **Direct P2P first:** Peers coordinate hole-punching and upgrade to direct UDP/QUIC (~85–90% of internet connections bypass the relay once established, and LAN peers connect directly via mDNS).
+2. **Stateless & end-to-end encrypted fallback:** When both peers sit behind strict symmetric NATs or corporate firewalls, the relay only forwards end-to-end QUIC-encrypted packets—it stores zero videos or accounts and cannot read traffic or ban channels.
+3. **Disableable or self-hostable:** You can disable relays completely (pure direct UDP/LAN) or point LocalPeer at your own stateless `iroh-relay` via `--relay-url` or **Studio → 6. Customization → Network Scale** ([`deploy/iroh-relay/docker-compose.yml`](../deploy/iroh-relay/docker-compose.yml)), so you never depend on any single relay operator.
+
 ---
 
 ## 4. Identity, Multi-Device & Channel Insurance
