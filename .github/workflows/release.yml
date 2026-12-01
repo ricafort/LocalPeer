@@ -20,18 +20,21 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            bundle_name: LocalPeer-x86_64-unknown-linux-gnu
             app_name: LocalPeer
             daemon_name: localpeerd
             ext: ""
             archive: tar.gz
           - os: macos-latest
             target: aarch64-apple-darwin
+            bundle_name: LocalPeer-aarch64-apple-darwin
             app_name: LocalPeer
             daemon_name: localpeerd
             ext: ""
             archive: macos-bundle
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            bundle_name: LocalPeer-windows-x86_64
             app_name: LocalPeer.exe
             daemon_name: localpeerd.exe
             ext: ".exe"
@@ -97,11 +100,15 @@ jobs:
         if: matrix.archive != 'macos-bundle'
         shell: bash
         run: |
-          BUNDLE="LocalPeer-${{ matrix.target }}"
+          BUNDLE="${{ matrix.bundle_name }}"
           STAGE="dist/${BUNDLE}"
           mkdir -p "${STAGE}/browser-companion"
           cp "target/release/localpeer-app${{ matrix.ext }}" "${STAGE}/${{ matrix.app_name }}"
           cp "target/release/localpeerd${{ matrix.ext }}" "${STAGE}/${{ matrix.daemon_name }}"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            cp scripts/install-localpeer.ps1 "${STAGE}/Install-LocalPeer.ps1"
+            cp scripts/uninstall-localpeer.ps1 "${STAGE}/Uninstall-LocalPeer.ps1"
+          fi
           cp LICENSE-MIT LICENSE-APACHE "${STAGE}/"
           cp -r extensions/browser-companion/* "${STAGE}/browser-companion/"
           cat > "${STAGE}/README-QUICKSTART.txt" <<'EOF'
@@ -146,8 +153,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # Why `--repo` is mandatory here: this job intentionally skips `actions/checkout`,
+          # so without `--repo` the `gh` CLI fails with "not a git repository".
           gh release create "${GITHUB_REF_NAME}" all-assets/* \
-            --title "LocalPeer ${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "LocalPeer ${GITHUB_REF_NAME} — Cross-OS Release (Windows, macOS Apple Silicon & Linux)" \
             --generate-notes
 
   deploy-pages:
