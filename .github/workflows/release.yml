@@ -140,6 +140,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history lets us collect commit summaries since the previous `v*` tag.
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: all-assets
@@ -149,16 +153,75 @@ jobs:
           cd all-assets
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - name: Create GitHub Release
+      - name: Build rich release notes and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Why `--repo` is mandatory here: this job intentionally skips `actions/checkout`,
-          # so without `--repo` the `gh` CLI fails with "not a git repository".
-          gh release create "${GITHUB_REF_NAME}" all-assets/* \
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="release-notes.md"
+          TITLE="LocalPeer ${TAG} — Cross-OS Release (Windows, macOS Apple Silicon & Linux)"
+
+          # Prefer curated release notes in `docs/releases/<tag>.md` when provided; otherwise
+          # auto-generate a rich changelog from direct commits (since GitHub's `--generate-notes`
+          # only lists merged PRs and omits direct pushes to `main`).
+          if [ -f "docs/releases/${TAG}.md" ]; then
+            cp "docs/releases/${TAG}.md" "${NOTES_FILE}"
+            EXTRACTED_TITLE="$(grep -m1 '^## ' "${NOTES_FILE}" | sed -E 's/^## //; s/`//g' || true)"
+            if [ -n "${EXTRACTED_TITLE}" ]; then
+              TITLE="${EXTRACTED_TITLE}"
+            fi
+            if ! grep -q "SHA256SUMS.txt" "${NOTES_FILE}"; then
+              {
+                echo ""
+                echo "### Verification Checksums (\`SHA256SUMS.txt\`)"
+                echo '```text'
+                cat all-assets/SHA256SUMS.txt
+                echo '```'
+              } >> "${NOTES_FILE}"
+            fi
+          else
+            PREV_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | grep -vx "${TAG}" | head -n1 || true)"
+            {
+              echo "## LocalPeer \`${TAG}\` — Cross-OS Release (Windows, macOS Apple Silicon & Linux)"
+              echo ""
+              echo "> **100% Free & Open Source (\`MIT OR Apache-2.0\`) · Zero Servers · Zero Platform Fees**"
+              echo ""
+              echo "### What's Changed in \`${TAG}\`"
+              echo ""
+              if [ -n "${PREV_TAG}" ]; then
+                git log "${PREV_TAG}..${TAG}" --no-merges --pretty=format:'- %s (`%h`)'
+              else
+                git log -n 20 --no-merges --pretty=format:'- %s (`%h`)'
+              fi
+              echo ""
+              echo ""
+              echo "---"
+              echo ""
+              echo "### Quick Start by Platform"
+              echo ""
+              echo "- **Windows (\`LocalPeer-windows-x86_64.zip\`):** Extract and double-click \`LocalPeer.exe\` (Portable), or right-click \`Install-LocalPeer.ps1\` → **Run with PowerShell** (1-Click Install, no Admin required)."
+              echo "- **macOS Apple Silicon M1–M4 (1-Line Zero-Gatekeeper Installer):**"
+              echo '  ```bash'
+              echo '  curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh'
+              echo '  ```'
+              echo "- **Linux \`x86_64\` (\`LocalPeer-x86_64-unknown-linux-gnu.tar.gz\`):** Extract and run \`./LocalPeer\`."
+              echo ""
+              echo "### Verification Checksums (\`SHA256SUMS.txt\`)"
+              echo '```text'
+              cat all-assets/SHA256SUMS.txt
+              echo '```'
+              if [ -n "${PREV_TAG}" ]; then
+                echo ""
+                echo "**Full Changelog:** https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+              fi
+            } > "${NOTES_FILE}"
+          fi
+
+          gh release create "${TAG}" all-assets/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "LocalPeer ${GITHUB_REF_NAME} — Cross-OS Release (Windows, macOS Apple Silicon & Linux)" \
-            --generate-notes
+            --title "${TITLE}" \
+            --notes-file "${NOTES_FILE}"
 
   deploy-pages:
     name: Deploy docs/index.html to GitHub Pages
