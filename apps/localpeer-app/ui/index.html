@@ -1079,6 +1079,14 @@
                 </div>
                 <button class="btn secondary sm" id="btn-dash-goto-subs">View List</button>
               </div>
+              <div style="grid-column:span 2;padding:10px 12px;border-radius:10px;background:rgba(34,211,238,0.08);border:1px solid rgba(34,211,238,0.3);display:flex;justify-content:space-between;align-items:center;gap:10px">
+                <div>
+                  <div class="muted" style="font-size:12px">Total Views (Honest 3-Tier)</div>
+                  <div class="stat-num" id="dash-views" style="color:var(--cyan)">0</div>
+                  <div class="muted" id="dash-views-breakdown" style="font-size:11px;margin-top:2px">Direct P2P: 0 · 30s Swarm: 0 · Web: 0</div>
+                </div>
+                <button class="btn secondary sm" id="btn-dash-goto-analytics">Analytics</button>
+              </div>
               <div><div class="muted">Videos Seeded</div><div class="stat-num" id="stat-creations">0</div></div>
               <div><div class="muted">Online Peers</div><div class="stat-num" id="stat-peers">0</div></div>
               <div><div class="muted">Verified Likes</div><div class="stat-num" id="dash-likes">0</div></div>
@@ -3553,6 +3561,12 @@
         const an = await anRes.json();
         const s = an.summary || {};
         document.getElementById("dash-subscribers").textContent = s.total_subscribers || 0;
+        const dashViewsEl = document.getElementById("dash-views");
+        if (dashViewsEl) dashViewsEl.textContent = s.total_views || 0;
+        const dashViewsBreakEl = document.getElementById("dash-views-breakdown");
+        if (dashViewsBreakEl) {
+          dashViewsBreakEl.textContent = `Direct P2P: ${s.total_direct_p2p_streams || 0} · 30s Swarm: ${s.total_swarm_views || 0} · Web: ${s.total_web_portal_views || 0}`;
+        }
         document.getElementById("dash-likes").textContent = s.total_likes || 0;
         document.getElementById("dash-comments").textContent = s.total_comments || 0;
         document.getElementById("dash-vault-line").textContent = `Vault: ${fmtBytes(s.vault_bytes || 0)} · Auto-pinned: ${fmtBytes(s.auto_pinned_bytes || 0)}`;
@@ -3562,7 +3576,7 @@
           latestBox.innerHTML = `
             ${v.thumbnail_url ? `<img src="${v.thumbnail_url}" class="thumb-preview" style="margin-bottom:10px" />` : ""}
             <strong style="color:var(--text)">${escapeHtml(v.title)}</strong>
-            <div class="muted" style="margin-top:6px">Likes: ${v.likes} · Dislikes: ${v.dislikes} · Comments: ${v.comments}</div>
+            <div class="muted" style="margin-top:6px">Views: ${v.views || 0} · Likes: ${v.likes} · Dislikes: ${v.dislikes} · Comments: ${v.comments}</div>
           `;
         }
       }
@@ -3577,6 +3591,7 @@
     }
     document.getElementById("btn-dash-goto-inbox").addEventListener("click", () => switchTab("community"));
     document.getElementById("btn-dash-goto-subs")?.addEventListener("click", () => switchTab("community"));
+    document.getElementById("btn-dash-goto-analytics")?.addEventListener("click", () => switchTab("analytics"));
 
     async function loadSubscribers() {
       const res = await fetch("/api/subscribers");
