@@ -506,3 +506,62 @@ fn safety_label_list_family_pin_kdf_owner_badge_and_wot_ranking() {
     assert!(sub_with_label > verified_unsub);
     assert!(verified_unsub > flagged_unsub);
 }
+
+#[test]
+fn device_subkey_grant_signs_revokes_and_pairing_sas_is_deterministic() {
+    use localpeer_proto::{
+        DeviceSubKeyGrant, DeviceSubKeyRole, compute_pairing_sas_digits, derive_sync_bundle_key,
+        is_device_grant_active,
+    };
+
+    let root = test_identity(0x81);
+    let laptop = test_identity(0x82);
+    let fake_signer = test_identity(0x83);
+
+    // 1. Active grant passes verification; forged signer or revoked grant fails.
+    let active_grant = DeviceSubKeyGrant {
+        root_channel: root.channel_id(),
+        device_key: laptop.channel_id(),
+        device_name: "MacBook Pro".to_string(),
+        role: DeviceSubKeyRole::ViewerSync,
+        issued_at: 1_765_000_000,
+        expires_at: 1_796_536_000,
+        revoked: false,
+        seq: 1,
+    };
+    let env_ok = SignedEnvelope::sign(&root, 1_765_000_000, active_grant.clone()).unwrap();
+    assert!(is_device_grant_active(&env_ok, 1_765_000_010));
+    assert!(!is_device_grant_active(&env_ok, 1_800_000_000)); // expired
+
+    let env_forged = SignedEnvelope::sign(&fake_signer, 1_765_000_000, active_grant).unwrap();
+    assert!(!is_device_grant_active(&env_forged, 1_765_000_010));
+
+    let revoked_grant = DeviceSubKeyGrant {
+        root_channel: root.channel_id(),
+        device_key: laptop.channel_id(),
+        device_name: "MacBook Pro".to_string(),
+        role: DeviceSubKeyRole::ViewerSync,
+        issued_at: 1_765_000_100,
+        expires_at: 1_796_536_000,
+        revoked: true,
+        seq: 2,
+    };
+    let env_revoked = SignedEnvelope::sign(&root, 1_765_000_100, revoked_grant).unwrap();
+    assert!(!is_device_grant_active(&env_revoked, 1_765_000_110));
+
+    // 2. `.lpsync` KDF and 4-digit visual SAS code are deterministic & sensitive to inputs.
+    let salt = [0x44u8; 16];
+    let k1 = derive_sync_bundle_key(&salt, "correct-horse");
+    let k2 = derive_sync_bundle_key(&salt, "correct-horse");
+    let k3 = derive_sync_bundle_key(&salt, "wrong-horse");
+    assert_eq!(k1, k2);
+    assert_ne!(k1, k3);
+
+    let blob_hash = BlobHash::of_bytes(b"encrypted-lpsync-bytes");
+    let secret = [0x77u8; 32];
+    let sas_a = compute_pairing_sas_digits(&root.channel_id(), blob_hash.as_bytes(), &secret);
+    let sas_b = compute_pairing_sas_digits(&root.channel_id(), blob_hash.as_bytes(), &secret);
+    assert_eq!(sas_a, sas_b);
+    assert_eq!(sas_a.len(), 4);
+    assert!(sas_a.chars().all(|c| c.is_ascii_digit()));
+}

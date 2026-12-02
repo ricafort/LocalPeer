@@ -7,6 +7,7 @@
 //! stamps, and `@slug#tag` handles across Windows, macOS, Linux, Android, and WASM.
 
 pub mod bytes;
+pub mod device_sync;
 pub mod envelope;
 pub mod handle;
 pub mod identity;
@@ -70,6 +71,9 @@ pub enum ProtoError {
 }
 
 pub use bytes::{BlobHash, ChannelId, PerceptualHash, SignatureBytes};
+pub use device_sync::{
+    compute_pairing_sas_digits, derive_sync_bundle_key, is_device_grant_active,
+};
 pub use envelope::{SignablePayload, SignedEnvelope, canonical_cbor_bytes};
 pub use handle::{
     LookalikeAssessment, LookalikeInput, ParsedHandle, VanityDomainProof, assess_lookalike,
@@ -85,9 +89,9 @@ pub use safety::{
 };
 pub use schema::{
     AdvisoryLabel, CaptionTrack, ChannelProfile, ChannelRoutingMode, ChapterSegment, CommentEntry,
-    CreationManifest, CreationRef, DisputeNotice, LicenseKind, LifeboatClaim,
-    LifeboatVerificationTier, LiveSegmentAnnouncement, MediaKind, MediaRendition, MembershipPass,
-    PaymentMethod, ReactionEntry, ReleaseArtifact, ReleaseManifest, SafetyLabelEntry,
-    SafetyLabelKind, SafetyLabelList, SafetyLabelTarget, SignedBoost, SponsorSlotManifest,
-    SponsorTarget, SubscribeEntry, ThreadModerationList,
+    CreationManifest, CreationRef, DeviceSubKeyGrant, DeviceSubKeyRole, DisputeNotice, LicenseKind,
+    LifeboatClaim, LifeboatVerificationTier, LiveSegmentAnnouncement, MediaKind, MediaRendition,
+    MembershipPass, PaymentMethod, ReactionEntry, ReleaseArtifact, ReleaseManifest,
+    SafetyLabelEntry, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget, SignedBoost,
+    SponsorSlotManifest, SponsorTarget, SubscribeEntry, ThreadModerationList,
 };

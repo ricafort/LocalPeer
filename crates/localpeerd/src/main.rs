@@ -166,8 +166,76 @@ enum Command {
         #[command(subcommand)]
         action: SafetyCommand,
     },
+    /// Zero-Server Encrypted Multi-Device Sync (`.lpsync` bundles, 60s ephemeral P2P pairing & revocable sub-keys).
+    DeviceSync {
+        #[command(subcommand)]
+        action: DeviceSyncCommand,
+    },
     /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
+}
+
+#[derive(Debug, Subcommand)]
+enum DeviceSyncCommand {
+    /// Export an XChaCha20-Poly1305 encrypted `.lpsync` library bundle (never exports root LP1 key).
+    Export {
+        /// Passphrase protecting the encrypted `.lpsync` file (min 4 chars).
+        #[arg(long)]
+        passphrase: String,
+        /// Destination file path (e.g. `my-library.lpsync`).
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Decrypt and idempotently merge an `.lpsync` library bundle into this vault.
+    Import {
+        /// Passphrase used when exporting the `.lpsync` file.
+        #[arg(long)]
+        passphrase: String,
+        /// Source `.lpsync` file path.
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Stage a 60-second ephemeral P2P pairing code (`LPPAIR1-...`) and 4-digit visual SAS code.
+    PairStart {
+        /// Friendly name for the joining device (e.g. `"Laptop"`).
+        #[arg(long, default_value = "Paired Device")]
+        device_name: String,
+        /// Role for the joining device (`viewer` or `seedbox`).
+        #[arg(long, default_value = "viewer")]
+        role: String,
+    },
+    /// Redeem a 60-second `LPPAIR1-...` pairing code directly over `iroh 1.5` QUIC.
+    PairJoin {
+        /// `LPPAIR1-...` ephemeral pairing token from the host device.
+        #[arg(long)]
+        code: String,
+        /// Optional 4-digit visual verification code displayed on the host screen.
+        #[arg(long)]
+        sas: Option<String>,
+    },
+    /// List authorized and revoked secondary device sub-keys.
+    Devices,
+    /// Authorize a revocable secondary device sub-key (`64-hex ChannelId`).
+    Authorize {
+        /// Secondary device's 64-hex public key.
+        #[arg(long)]
+        device_key: String,
+        /// Friendly device name.
+        #[arg(long, default_value = "Secondary Device")]
+        name: String,
+        /// Permission role (`viewer` or `seedbox`).
+        #[arg(long, default_value = "viewer")]
+        role: String,
+        /// Validity window in days (default: 365).
+        #[arg(long, default_value_t = 365)]
+        days: u64,
+    },
+    /// Permanently revoke a lost or retired secondary device sub-key (`seq + 1, revoked = true`).
+    Revoke {
+        /// Secondary device's 64-hex public key to revoke.
+        #[arg(long)]
+        device_key: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -831,6 +899,153 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     policy.import_signed_labeler(env)?;
                     policy.save_to_dir(&cli.vault)?;
                     println!("Verified & subscribed to SafetyLabelList '{name}' ({count} entries, signed by {author}).");
+                }
+            }
+        }
+        Command::DeviceSync { action } => {
+            let offline_cfg = NodeConfig {
+                data_dir: cli.vault.clone(),
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            match action {
+                DeviceSyncCommand::Export { passphrase, out } => {
+                    let daemon = LocalDaemon::start(slug, offline_cfg).await?;
+                    let bundle = daemon.node().export_encrypted_sync_bundle(&passphrase).await?;
+                    let raw = serde_json::to_string_pretty(&bundle)?;
+                    std::fs::write(&out, raw)?;
+                    println!(
+                        "Exported encrypted .lpsync bundle from {} -> {}",
+                        bundle.source_channel,
+                        out.display()
+                    );
+                    daemon.shutdown().await?;
+                }
+                DeviceSyncCommand::Import { passphrase, file } => {
+                    let raw = std::fs::read_to_string(&file)?;
+                    let bundle: localpeer_node::EncryptedSyncBundle = serde_json::from_str(&raw)?;
+                    let daemon = LocalDaemon::start(slug, offline_cfg).await?;
+                    let rep = daemon
+                        .node()
+                        .import_encrypted_sync_bundle(&bundle, &passphrase)
+                        .await?;
+                    println!(
+                        "Imported .lpsync from {}: {} sub(s), {} playlist(s), {} watch-later, {} history, {} pass(es), {} grant(s).",
+                        rep.source_channel,
+                        rep.subscriptions_merged,
+                        rep.playlists_merged,
+                        rep.watch_later_merged,
+                        rep.watch_history_merged,
+                        rep.membership_passes_merged,
+                        rep.device_grants_merged
+                    );
+                    daemon.shutdown().await?;
+                }
+                DeviceSyncCommand::PairStart { device_name, role } => {
+                    let parsed_role = localpeer_proto::DeviceSubKeyRole::parse_loose(&role)
+                        .ok_or_else(|| format!("unknown device role: {role}"))?;
+                    let live_cfg = NodeConfig {
+                        data_dir: cli.vault,
+                        ..NodeConfig::default()
+                    };
+                    let daemon = LocalDaemon::start(slug, live_cfg).await?;
+                    let offer = daemon
+                        .node()
+                        .create_ephemeral_pairing_offer(device_name, parsed_role)
+                        .await?;
+                    println!("4-Digit Visual SAS Code: {}", offer.sas_code);
+                    println!("Expires At (Unix):       {} (60s window)", offer.expires_at);
+                    println!("Pairing Code:            {}", offer.pairing_code);
+                    println!("Serving pairing blob for 60 seconds (Ctrl+C to cancel)...");
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
+                    }
+                    daemon.shutdown().await?;
+                }
+                DeviceSyncCommand::PairJoin { code, sas } => {
+                    let live_cfg = NodeConfig {
+                        data_dir: cli.vault,
+                        ..NodeConfig::default()
+                    };
+                    let daemon = LocalDaemon::start(slug, live_cfg).await?;
+                    let rep = daemon
+                        .node()
+                        .redeem_ephemeral_pairing_code(&code, sas.as_deref())
+                        .await?;
+                    println!(
+                        "Paired with {} (SAS {}): merged {} sub(s), {} playlist(s), {} pass(es).",
+                        rep.host_channel,
+                        rep.sas_code,
+                        rep.import_report.subscriptions_merged,
+                        rep.import_report.playlists_merged,
+                        rep.import_report.membership_passes_merged
+                    );
+                    daemon.shutdown().await?;
+                }
+                DeviceSyncCommand::Devices => {
+                    let grants = localpeer_node::load_device_grants(&cli.vault);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    println!("Device Sub-Key Grants: {}", grants.len());
+                    for g in grants {
+                        let active = localpeer_proto::is_device_grant_active(&g, now);
+                        println!(
+                            "  - {} [{}] role={} seq={} status={}",
+                            g.payload.device_name,
+                            g.payload.device_key.to_hex(),
+                            g.payload.role.as_str(),
+                            g.payload.seq,
+                            if g.payload.revoked {
+                                "REVOKED"
+                            } else if active {
+                                "ACTIVE"
+                            } else {
+                                "EXPIRED"
+                            }
+                        );
+                    }
+                }
+                DeviceSyncCommand::Authorize {
+                    device_key,
+                    name,
+                    role,
+                    days,
+                } => {
+                    let parsed_key = localpeer_proto::ChannelId::from_hex(device_key.trim())?;
+                    let parsed_role = localpeer_proto::DeviceSubKeyRole::parse_loose(&role)
+                        .ok_or_else(|| format!("unknown device role: {role}"))?;
+                    let daemon = LocalDaemon::start(slug, offline_cfg).await?;
+                    let env = daemon.node().authorize_device_subkey(
+                        parsed_key,
+                        name,
+                        parsed_role,
+                        days,
+                    )?;
+                    println!(
+                        "Authorized device '{}' ({}) role={} seq={}",
+                        env.payload.device_name,
+                        env.payload.device_key.to_hex(),
+                        env.payload.role.as_str(),
+                        env.payload.seq
+                    );
+                    daemon.shutdown().await?;
+                }
+                DeviceSyncCommand::Revoke { device_key } => {
+                    let parsed_key = localpeer_proto::ChannelId::from_hex(device_key.trim())?;
+                    let daemon = LocalDaemon::start(slug, offline_cfg).await?;
+                    let env = daemon.node().revoke_device_subkey(parsed_key)?;
+                    println!(
+                        "REVOKED device '{}' ({}) at seq={}",
+                        env.payload.device_name,
+                        env.payload.device_key.to_hex(),
+                        env.payload.seq
+                    );
+                    daemon.shutdown().await?;
                 }
             }
         }

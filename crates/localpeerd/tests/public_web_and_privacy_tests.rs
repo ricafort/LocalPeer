@@ -897,3 +897,201 @@ async fn zero_server_safety_suite_enforces_family_pin_labelers_direct_sub_bypass
 
     daemon.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn zero_server_multi_device_sync_lpsync_p2p_pairing_and_subkey_revocation() {
+    use localpeer_node::{
+        ReplicaStore, decode_pairing_code, encode_pairing_code, is_device_authorized,
+    };
+    use localpeer_proto::DeviceSubKeyRole;
+
+    let host_dir = TempDir::new().unwrap();
+    let laptop_dir = TempDir::new().unwrap();
+    let backup_dir = TempDir::new().unwrap();
+
+    let host = LocalDaemon::start(
+        "desktop_host".to_string(),
+        NodeConfig {
+            data_dir: host_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start host");
+
+    let laptop = LocalDaemon::start(
+        "secondary_laptop".to_string(),
+        NodeConfig {
+            data_dir: laptop_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start laptop");
+
+    let backup_node = LocalDaemon::start(
+        "backup_restore".to_string(),
+        NodeConfig {
+            data_dir: backup_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start backup restore node");
+
+    let fav_creator = SigningIdentity::from_seed([0x91; 32]).channel_id();
+    let muted_spammer = SigningIdentity::from_seed([0x92; 32]).channel_id();
+
+    // 1. Seed host library: subscription, playlist + item, watch-later, watch history, muted channel,
+    //    and an authorized revocable Viewer Sub-Key for the laptop.
+    host.node()
+        .store()
+        .subscribe(fav_creator, true)
+        .await
+        .expect("sub");
+    host.node()
+        .store()
+        .create_playlist(
+            "pl-rust-1",
+            &host.node().channel_id(),
+            "Rust P2P Talks",
+            "Offline favorite talks",
+            1_765_000_000,
+        )
+        .expect("create playlist");
+    host.node()
+        .store()
+        .add_playlist_item("pl-rust-1", &fav_creator, "iroh-deep-dive", 1_765_000_010)
+        .expect("add playlist item");
+    host.node()
+        .store()
+        .toggle_watch_later(&fav_creator, "iroh-deep-dive", 1_765_000_020)
+        .expect("watch later");
+    host.node()
+        .store()
+        .record_watch_history(&fav_creator, "iroh-deep-dive", 245, 1_765_000_030)
+        .expect("watch history");
+
+    let mut sp = host.node().load_safety_policy();
+    sp.muted_channels.push(muted_spammer.to_hex());
+    host.node().save_safety_policy(&sp).expect("save safety");
+
+    let grant = host
+        .node()
+        .authorize_device_subkey(
+            laptop.node().channel_id(),
+            "Travel Laptop".to_string(),
+            DeviceSubKeyRole::ViewerSync,
+            365,
+        )
+        .expect("authorize laptop subkey");
+    assert_eq!(grant.payload.seq, 1);
+    assert!(is_device_authorized(
+        &host.node().list_device_subkeys(),
+        &host.node().channel_id(),
+        &laptop.node().channel_id(),
+        grant.payload.issued_at + 10
+    ));
+
+    // 2. Test `.lpsync` encrypted export/import (rejects wrong passphrase; merges cleanly on right passphrase).
+    let bundle = host
+        .node()
+        .export_encrypted_sync_bundle("my-strong-sync-pass")
+        .await
+        .expect("export .lpsync");
+    assert!(
+        backup_node
+            .node()
+            .import_encrypted_sync_bundle(&bundle, "wrong-pass")
+            .await
+            .is_err(),
+        "wrong passphrase MUST fail XChaCha20-Poly1305 authentication"
+    );
+    let imp = backup_node
+        .node()
+        .import_encrypted_sync_bundle(&bundle, "my-strong-sync-pass")
+        .await
+        .expect("import .lpsync");
+    assert_eq!(imp.subscriptions_merged, 1);
+    assert_eq!(imp.playlists_merged, 1);
+    assert_eq!(imp.watch_later_merged, 1);
+    assert_eq!(imp.watch_history_merged, 1);
+    assert_eq!(imp.device_grants_merged, 1);
+    assert!(imp.safety_policy_merged);
+    // Root identity MUST stay distinct (never overwrote backup_node's own identity).
+    assert_ne!(backup_node.node().channel_id(), host.node().channel_id());
+
+    // 3. Test live 60-second ephemeral P2P pairing over iroh 1.5 QUIC (100% offline loopback).
+    let offer = host
+        .node()
+        .create_ephemeral_pairing_offer("Travel Laptop".to_string(), DeviceSubKeyRole::ViewerSync)
+        .await
+        .expect("create pairing offer");
+    assert_eq!(offer.sas_code.len(), 4);
+
+    // Wrong 4-digit SAS MUST reject pairing before fetching.
+    let bad_sas = if offer.sas_code == "0000" { "9999" } else { "0000" };
+    assert!(
+        laptop
+            .node()
+            .redeem_ephemeral_pairing_code(&offer.pairing_code, Some(bad_sas))
+            .await
+            .is_err()
+    );
+
+    // Expired pairing token MUST be rejected immediately.
+    let mut expired_payload = decode_pairing_code(&offer.pairing_code).unwrap();
+    expired_payload.expires_at = 1;
+    let expired_code = encode_pairing_code(&expired_payload).unwrap();
+    assert!(
+        laptop
+            .node()
+            .redeem_ephemeral_pairing_code(&expired_code, None)
+            .await
+            .is_err()
+    );
+
+    // Valid code + matching 4-digit SAS fetches encrypted blob over iroh-blobs and merges cleanly!
+    let paired = laptop
+        .node()
+        .redeem_ephemeral_pairing_code(&offer.pairing_code, Some(&offer.sas_code))
+        .await
+        .expect("redeem live P2P pairing code");
+    assert_eq!(paired.sas_code, offer.sas_code);
+    assert_eq!(paired.import_report.subscriptions_merged, 1);
+    assert_eq!(paired.import_report.playlists_merged, 1);
+    assert!(
+        laptop
+            .node()
+            .load_safety_policy()
+            .muted_channels
+            .contains(&muted_spammer.to_hex())
+    );
+
+    // 4. Revoke the lost laptop sub-key (`seq = 2, revoked = true`) without rotating root identity.
+    let revoked = host
+        .node()
+        .revoke_device_subkey(laptop.node().channel_id())
+        .expect("revoke laptop");
+    assert_eq!(revoked.payload.seq, 2);
+    assert!(revoked.payload.revoked);
+    assert!(!is_device_authorized(
+        &host.node().list_device_subkeys(),
+        &host.node().channel_id(),
+        &laptop.node().channel_id(),
+        revoked.payload.issued_at + 1
+    ));
+
+    host.shutdown().await.unwrap();
+    laptop.shutdown().await.unwrap();
+    backup_node.shutdown().await.unwrap();
+}

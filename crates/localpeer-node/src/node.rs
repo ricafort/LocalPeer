@@ -2652,6 +2652,426 @@ impl LocalPeerNode {
         Ok(SignedEnvelope::sign(&self.identity, unix_now(), list)?)
     }
 
+    // === v0.5.2 Zero-Server Encrypted Multi-Device Sync ===
+
+    /// Captures subscriptions, playlists, watch-later, watch history, verified supporter passes,
+    /// safety policy, and revocable device grants into a portable snapshot (NEVER exports the
+    /// user's root `identity.key` private seed).
+    pub async fn build_sync_bundle_payload(&self) -> Result<crate::SyncBundlePayload, NodeError> {
+        let now = unix_now();
+        let subs: Vec<String> = self
+            .store
+            .list_subscriptions()
+            .await?
+            .into_iter()
+            .map(|c| c.to_hex())
+            .collect();
+        let playlists: Vec<crate::SyncPlaylistEntry> = self
+            .store
+            .list_playlists()?
+            .into_iter()
+            .map(|p| crate::SyncPlaylistEntry {
+                playlist_id: p.playlist_id,
+                owner_hex: p.owner_id.to_hex(),
+                title: p.title,
+                description: p.description,
+                created_at: p.created_at,
+                updated_at: p.updated_at,
+                items: p
+                    .items
+                    .into_iter()
+                    .map(|(ch, slug)| (ch.to_hex(), slug))
+                    .collect(),
+            })
+            .collect();
+        let watch_later: Vec<(String, String, u64)> = self
+            .store
+            .list_watch_later()?
+            .into_iter()
+            .map(|(ch, slug, ts)| (ch.to_hex(), slug, ts))
+            .collect();
+        let watch_history: Vec<(String, String, u64, u64)> = self
+            .store
+            .list_watch_history(500)?
+            .into_iter()
+            .map(|(ch, slug, pos, ts)| (ch.to_hex(), slug, pos, ts))
+            .collect();
+        let membership_passes = self.store.list_membership_passes()?;
+        let safety_policy = Some(self.load_safety_policy());
+        let device_grants = self.list_device_subkeys();
+
+        Ok(crate::SyncBundlePayload {
+            version: 1,
+            source_channel: self.identity.channel_id().to_hex(),
+            exported_at: now,
+            subscriptions: subs,
+            playlists,
+            watch_later,
+            watch_history,
+            membership_passes,
+            safety_policy,
+            device_grants,
+        })
+    }
+
+    /// Exports an `XChaCha20-Poly1305` encrypted `.lpsync` bundle protected by `passphrase`.
+    pub async fn export_encrypted_sync_bundle(
+        &self,
+        passphrase: &str,
+    ) -> Result<crate::EncryptedSyncBundle, NodeError> {
+        let payload = self.build_sync_bundle_payload().await?;
+        crate::seal_sync_bundle(&payload, passphrase)
+    }
+
+    /// Idempotently merges a decrypted `SyncBundlePayload` into this node's local SQLite store,
+    /// safety policy, and revocable device registry (never overwrites this device's identity).
+    pub async fn apply_sync_bundle_payload(
+        &self,
+        payload: crate::SyncBundlePayload,
+    ) -> Result<crate::SyncBundleImportReport, NodeError> {
+        let mut report = crate::SyncBundleImportReport {
+            source_channel: payload.source_channel,
+            ..Default::default()
+        };
+
+        // 1. Merge subscriptions.
+        let existing_subs: std::collections::HashSet<ChannelId> = self
+            .store
+            .list_subscriptions()
+            .await?
+            .into_iter()
+            .collect();
+        for ch_hex in payload.subscriptions {
+            if let Ok(ch) = ChannelId::from_hex(&ch_hex)
+                && !existing_subs.contains(&ch)
+                && self.store.subscribe(ch, true).await.is_ok()
+            {
+                report.subscriptions_merged += 1;
+            }
+        }
+
+        // 2. Merge playlists and ordered items.
+        let existing_pl: std::collections::HashSet<String> = self
+            .store
+            .list_playlists()?
+            .into_iter()
+            .map(|p| p.playlist_id)
+            .collect();
+        for pl in payload.playlists {
+            let Ok(owner) = ChannelId::from_hex(&pl.owner_hex) else {
+                continue;
+            };
+            if !existing_pl.contains(&pl.playlist_id) {
+                let _ = self.store.create_playlist(
+                    &pl.playlist_id,
+                    &owner,
+                    &pl.title,
+                    &pl.description,
+                    pl.created_at,
+                );
+                report.playlists_merged += 1;
+            }
+            for (item_ch_hex, item_slug) in pl.items {
+                if let Ok(item_ch) = ChannelId::from_hex(&item_ch_hex) {
+                    let _ = self
+                        .store
+                        .add_playlist_item(&pl.playlist_id, &item_ch, &item_slug, pl.updated_at);
+                }
+            }
+        }
+
+        // 3. Merge Watch Later entries without toggling off already-saved items.
+        let existing_wl: std::collections::HashSet<(ChannelId, String)> = self
+            .store
+            .list_watch_later()?
+            .into_iter()
+            .map(|(ch, slug, _)| (ch, slug))
+            .collect();
+        for (ch_hex, slug, added_at) in payload.watch_later {
+            if let Ok(ch) = ChannelId::from_hex(&ch_hex)
+                && !existing_wl.contains(&(ch, slug.clone()))
+                && self.store.toggle_watch_later(&ch, &slug, added_at).is_ok()
+            {
+                report.watch_later_merged += 1;
+            }
+        }
+
+        // 4. Merge Watch History resume positions.
+        for (ch_hex, slug, pos, watched_at) in payload.watch_history {
+            if let Ok(ch) = ChannelId::from_hex(&ch_hex)
+                && self
+                    .store
+                    .record_watch_history(&ch, &slug, pos, watched_at)
+                    .is_ok()
+            {
+                report.watch_history_merged += 1;
+            }
+        }
+
+        // 5. Merge cryptographically verified MembershipPasses.
+        for pass in payload.membership_passes {
+            if pass.verify().is_ok() && self.store.put_membership_pass(pass).is_ok() {
+                report.membership_passes_merged += 1;
+            }
+        }
+
+        // 6. Merge safety policy (muted channels, refused hashes, and verified labelers).
+        if let Some(incoming_safety) = payload.safety_policy {
+            let mut local = self.load_safety_policy();
+            for m in incoming_safety.muted_channels {
+                if !local.muted_channels.contains(&m) {
+                    local.muted_channels.push(m);
+                }
+            }
+            for b in incoming_safety.refused_blobs {
+                if !local.refused_blobs.contains(&b) {
+                    local.refused_blobs.push(b);
+                }
+            }
+            for p in incoming_safety.refused_phashes {
+                if !local.refused_phashes.contains(&p) {
+                    local.refused_phashes.push(p);
+                }
+            }
+            for lab in incoming_safety.subscribed_labelers {
+                let _ = local.import_signed_labeler(lab);
+            }
+            self.save_safety_policy(&local)?;
+            report.safety_policy_merged = true;
+        }
+
+        // 7. Merge verified revocable DeviceSubKeyGrant entries (highest seq wins).
+        if !payload.device_grants.is_empty() {
+            let mut local_grants = self.list_device_subkeys();
+            for grant in payload.device_grants {
+                if crate::upsert_device_grant(&mut local_grants, grant).unwrap_or(false) {
+                    report.device_grants_merged += 1;
+                }
+            }
+            crate::save_device_grants(&self.config.data_dir, &local_grants)?;
+        }
+
+        Ok(report)
+    }
+
+    /// Decrypts and imports an `.lpsync` bundle using `passphrase`.
+    pub async fn import_encrypted_sync_bundle(
+        &self,
+        bundle: &crate::EncryptedSyncBundle,
+        passphrase: &str,
+    ) -> Result<crate::SyncBundleImportReport, NodeError> {
+        let payload = crate::open_sync_bundle(bundle, passphrase)?;
+        self.apply_sync_bundle_payload(payload).await
+    }
+
+    /// Creates a 60-second ephemeral P2P device pairing offer: seals the current library into
+    /// an `XChaCha20-Poly1305` blob pinned in `iroh-blobs` and returns the compact `LPPAIR1-...`
+    /// code + deterministic 4-digit visual SAS code.
+    pub async fn create_ephemeral_pairing_offer(
+        &self,
+        device_name: String,
+        role: localpeer_proto::DeviceSubKeyRole,
+    ) -> Result<crate::EphemeralPairingOffer, NodeError> {
+        let now = unix_now();
+        let expires_at = now.saturating_add(crate::EPHEMERAL_PAIRING_TTL_SECS);
+        let secret_bytes = crate::iroh_secret_key_random();
+        let mut pairing_secret_hex = String::with_capacity(64);
+        for b in secret_bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut pairing_secret_hex, "{b:02x}");
+        }
+
+        let bundle = self.export_encrypted_sync_bundle(&pairing_secret_hex).await?;
+        let bundle_json = serde_json::to_vec(&bundle)
+            .map_err(|e| NodeError::Storage(format!("serialize pairing bundle: {e}")))?;
+
+        let add_out = self
+            .blobs
+            .blobs()
+            .add_slice(&bundle_json)
+            .with_tag()
+            .await
+            .map_err(|e| NodeError::Storage(format!("stage ephemeral pairing blob: {e}")))?;
+        let bundle_blob = BlobHash::from_bytes(*add_out.hash.as_bytes());
+        let host_peer_ticket = serde_json::to_string(&self.endpoint_addr())
+            .map_err(|e| NodeError::Storage(format!("serialize host peer ticket: {e}")))?;
+
+        let pairing_payload = crate::EphemeralPairingPayload {
+            host_channel: self.identity.channel_id().to_hex(),
+            host_peer_ticket,
+            bundle_blob: bundle_blob.to_hex(),
+            pairing_secret_hex,
+            device_name: if device_name.trim().is_empty() {
+                "Paired Device".to_string()
+            } else {
+                device_name.trim().to_string()
+            },
+            role,
+            expires_at,
+        };
+        let sas_code = crate::pairing_payload_sas(&pairing_payload)?;
+        let pairing_code = crate::encode_pairing_code(&pairing_payload)?;
+
+        Ok(crate::EphemeralPairingOffer {
+            pairing_code,
+            sas_code,
+            expires_at,
+            bundle_blob: bundle_blob.to_hex(),
+        })
+    }
+
+    /// Redeems a 60-second `LPPAIR1-...` ephemeral pairing code directly over `iroh 1.5` QUIC:
+    /// validates the strict 60-second expiry, checks the optional 4-digit visual SAS code, fetches
+    /// the encrypted `.lpsync` blob from the host peer, decrypts, and merges all library state.
+    pub async fn redeem_ephemeral_pairing_code(
+        &self,
+        code: &str,
+        expected_sas: Option<&str>,
+    ) -> Result<crate::PairingRedeemReport, NodeError> {
+        let payload = crate::decode_pairing_code(code)?;
+        let now = unix_now();
+        if now > payload.expires_at {
+            return Err(NodeError::Storage(
+                "Ephemeral pairing code has expired (60-second window elapsed); generate a fresh code".into(),
+            ));
+        }
+
+        let sas_code = crate::pairing_payload_sas(&payload)?;
+        if let Some(expected) = expected_sas.map(str::trim).filter(|s| !s.is_empty())
+            && expected != sas_code
+        {
+            return Err(NodeError::Storage(format!(
+                "4-digit visual verification code mismatch (expected {expected}, computed {sas_code})"
+            )));
+        }
+
+        let blob_hash = BlobHash::from_hex(&payload.bundle_blob)?;
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
+
+        // Fetch encrypted `.lpsync` blob directly from the host over `iroh-blobs` if not local.
+        let already_have = self
+            .blobs
+            .blobs()
+            .has(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("check pairing blob: {e}")))?;
+        if !already_have {
+            let (_host_ch, host_addr) = parse_peer_target(&payload.host_peer_ticket)?;
+            self.memory_lookup.add_endpoint_info(host_addr.clone());
+            let blob_conn = self
+                .endpoint
+                .connect(host_addr, iroh_blobs::ALPN)
+                .await
+                .map_err(|e| NodeError::Transport(format!("dial pairing host: {e}")))?;
+            self.blobs
+                .remote()
+                .execute_get(blob_conn, GetRequest::blob(iroh_hash))
+                .complete()
+                .await
+                .map_err(|e| NodeError::Transport(format!("fetch pairing bundle blob: {e}")))?;
+        }
+
+        let bundle_bytes = self
+            .blobs
+            .blobs()
+            .get_bytes(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("read pairing bundle bytes: {e}")))?;
+        let encrypted: crate::EncryptedSyncBundle = serde_json::from_slice(&bundle_bytes)
+            .map_err(|e| NodeError::Storage(format!("decode pairing bundle json: {e}")))?;
+
+        let import_report = self
+            .import_encrypted_sync_bundle(&encrypted, &payload.pairing_secret_hex)
+            .await?;
+
+        Ok(crate::PairingRedeemReport {
+            host_channel: payload.host_channel,
+            sas_code,
+            import_report,
+        })
+    }
+
+    /// Lists all verified revocable `DeviceSubKeyGrant` entries stored on this node.
+    pub fn list_device_subkeys(&self) -> Vec<SignedEnvelope<localpeer_proto::DeviceSubKeyGrant>> {
+        crate::load_device_grants(&self.config.data_dir)
+    }
+
+    /// Signs and persists a revocable `DeviceSubKeyGrant` delegating `role` to `device_key`
+    /// without ever copying this node's root Ed25519 private seed.
+    pub fn authorize_device_subkey(
+        &self,
+        device_key: ChannelId,
+        device_name: String,
+        role: localpeer_proto::DeviceSubKeyRole,
+        valid_days: u64,
+    ) -> Result<SignedEnvelope<localpeer_proto::DeviceSubKeyGrant>, NodeError> {
+        let now = unix_now();
+        let mut grants = self.list_device_subkeys();
+        let next_seq = grants
+            .iter()
+            .find(|g| g.payload.device_key == device_key && g.payload.root_channel == self.identity.channel_id())
+            .map(|g| g.payload.seq.saturating_add(1))
+            .unwrap_or(1);
+
+        let grant = localpeer_proto::DeviceSubKeyGrant {
+            root_channel: self.identity.channel_id(),
+            device_key,
+            device_name: if device_name.trim().is_empty() {
+                "Secondary Device".to_string()
+            } else {
+                device_name.trim().to_string()
+            },
+            role,
+            issued_at: now,
+            expires_at: now.saturating_add(valid_days.max(1) * 86_400),
+            revoked: false,
+            seq: next_seq,
+        };
+        let env = SignedEnvelope::sign(&self.identity, now, grant)?;
+        crate::upsert_device_grant(&mut grants, env.clone())?;
+        crate::save_device_grants(&self.config.data_dir, &grants)?;
+        Ok(env)
+    }
+
+    /// Permanently revokes a secondary device sub-key by signing a higher-`seq` grant with `revoked: true`.
+    pub fn revoke_device_subkey(
+        &self,
+        device_key: ChannelId,
+    ) -> Result<SignedEnvelope<localpeer_proto::DeviceSubKeyGrant>, NodeError> {
+        let now = unix_now();
+        let mut grants = self.list_device_subkeys();
+        let existing = grants
+            .iter()
+            .find(|g| g.payload.device_key == device_key && g.payload.root_channel == self.identity.channel_id())
+            .cloned();
+        let (device_name, role, next_seq) = match existing {
+            Some(g) => (
+                g.payload.device_name,
+                g.payload.role,
+                g.payload.seq.saturating_add(1),
+            ),
+            None => (
+                "Revoked Device".to_string(),
+                localpeer_proto::DeviceSubKeyRole::ViewerSync,
+                1,
+            ),
+        };
+        let grant = localpeer_proto::DeviceSubKeyGrant {
+            root_channel: self.identity.channel_id(),
+            device_key,
+            device_name,
+            role,
+            issued_at: now,
+            expires_at: now,
+            revoked: true,
+            seq: next_seq,
+        };
+        let env = SignedEnvelope::sign(&self.identity, now, grant)?;
+        crate::upsert_device_grant(&mut grants, env.clone())?;
+        crate::save_device_grants(&self.config.data_dir, &grants)?;
+        Ok(env)
+    }
+
     /// Attach or clear an optional mirrored YouTube video ID on an owned creation so the
     /// LocalPeer Companion extension can auto-match active or terminated YouTube URLs offline.
     pub async fn set_creation_youtube_mirror_id(

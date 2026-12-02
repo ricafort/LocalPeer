@@ -6,6 +6,7 @@
 //! loopback HTTP `206 Partial Content` streaming, and the pluggable `LiveTransport`
 //! abstraction so `localpeerd` and `localpeer-app` share one tested P2P engine.
 
+pub mod device_sync;
 pub mod dht_directory;
 pub mod discovery;
 pub mod gateway;
@@ -28,6 +29,14 @@ use localpeer_proto::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use device_sync::{
+    DEVICE_GRANTS_FILENAME, EPHEMERAL_PAIRING_TTL_SECS, EncryptedSyncBundle,
+    EphemeralPairingOffer, EphemeralPairingPayload, LPPAIR_PREFIX, LPSYNC_MAGIC,
+    PairingRedeemReport, SyncBundleImportReport, SyncBundlePayload, SyncPlaylistEntry,
+    decode_pairing_code, encode_pairing_code, is_device_authorized, load_device_grants,
+    open_sync_bundle, pairing_payload_sas, save_device_grants, seal_sync_bundle,
+    upsert_device_grant,
+};
 pub use dht_directory::{
     DhtDirectory, MAX_SLOT_CHANNELS, encode_directory_packet, extract_search_keywords,
     parse_directory_packet, query_to_dht_slots, sharded_topic_slot, slot_keypair,

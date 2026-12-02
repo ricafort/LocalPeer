@@ -473,6 +473,13 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/safety/labelers/import", post(api_import_safety_labeler))
         .route("/api/safety/labelers/remove", post(api_remove_safety_labeler))
         .route("/api/safety/labelers/sign", post(api_sign_safety_labeler))
+        .route("/api/device-sync/export", post(api_device_sync_export))
+        .route("/api/device-sync/import", post(api_device_sync_import))
+        .route("/api/device-sync/pair/create", post(api_device_sync_pair_create))
+        .route("/api/device-sync/pair/redeem", post(api_device_sync_pair_redeem))
+        .route("/api/device-sync/devices", get(api_device_sync_list_devices))
+        .route("/api/device-sync/devices/authorize", post(api_device_sync_authorize_device))
+        .route("/api/device-sync/devices/revoke", post(api_device_sync_revoke_device))
         .merge(upload_routes)
         .layer(middleware::from_fn(security_middleware))
         .with_state(state)
@@ -8326,6 +8333,195 @@ async fn api_sign_safety_labeler(
     };
     match state.daemon.node().sign_safety_label_list(list) {
         Ok(env) => Json(env).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+// === v0.5.2 Zero-Server Encrypted Multi-Device Sync HTTP APIs ===
+
+#[derive(Deserialize)]
+struct DeviceSyncExportReq {
+    passphrase: String,
+}
+
+async fn api_device_sync_export(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<DeviceSyncExportReq>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .export_encrypted_sync_bundle(&req.passphrase)
+        .await
+    {
+        Ok(bundle) => Json(bundle).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct DeviceSyncImportReq {
+    passphrase: String,
+    bundle_json: String,
+}
+
+async fn api_device_sync_import(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<DeviceSyncImportReq>,
+) -> impl IntoResponse {
+    let bundle: localpeer_node::EncryptedSyncBundle =
+        match serde_json::from_str(req.bundle_json.trim()) {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid .lpsync bundle JSON: {e}"),
+                )
+                    .into_response();
+            }
+        };
+    match state
+        .daemon
+        .node()
+        .import_encrypted_sync_bundle(&bundle, &req.passphrase)
+        .await
+    {
+        Ok(rep) => Json(rep).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PairCreateReq {
+    #[serde(default)]
+    device_name: String,
+    #[serde(default)]
+    role: String,
+}
+
+async fn api_device_sync_pair_create(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<PairCreateReq>,
+) -> impl IntoResponse {
+    let role = localpeer_proto::DeviceSubKeyRole::parse_loose(&req.role)
+        .unwrap_or(localpeer_proto::DeviceSubKeyRole::ViewerSync);
+    match state
+        .daemon
+        .node()
+        .create_ephemeral_pairing_offer(req.device_name, role)
+        .await
+    {
+        Ok(offer) => Json(offer).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PairRedeemReq {
+    pairing_code: String,
+    #[serde(default)]
+    expected_sas: Option<String>,
+}
+
+async fn api_device_sync_pair_redeem(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<PairRedeemReq>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .redeem_ephemeral_pairing_code(&req.pairing_code, req.expected_sas.as_deref())
+        .await
+    {
+        Ok(rep) => Json(rep).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+async fn api_device_sync_list_devices(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let now = unix_now();
+    let devices: Vec<serde_json::Value> = state
+        .daemon
+        .node()
+        .list_device_subkeys()
+        .into_iter()
+        .map(|g| {
+            let active = localpeer_proto::is_device_grant_active(&g, now);
+            serde_json::json!({
+                "root_channel": g.payload.root_channel.to_hex(),
+                "device_key": g.payload.device_key.to_hex(),
+                "device_name": g.payload.device_name,
+                "role": g.payload.role.as_str(),
+                "issued_at": g.payload.issued_at,
+                "expires_at": g.payload.expires_at,
+                "revoked": g.payload.revoked,
+                "active": active,
+                "seq": g.payload.seq,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "devices": devices }))
+}
+
+#[derive(Deserialize)]
+struct AuthorizeDeviceReq {
+    device_key: String,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default)]
+    role: String,
+    #[serde(default = "default_365")]
+    valid_days: u64,
+}
+
+fn default_365() -> u64 {
+    365
+}
+
+async fn api_device_sync_authorize_device(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<AuthorizeDeviceReq>,
+) -> impl IntoResponse {
+    let Ok(key) = ChannelId::from_hex(req.device_key.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid 64-hex device_key").into_response();
+    };
+    let role = localpeer_proto::DeviceSubKeyRole::parse_loose(&req.role)
+        .unwrap_or(localpeer_proto::DeviceSubKeyRole::ViewerSync);
+    match state
+        .daemon
+        .node()
+        .authorize_device_subkey(key, req.device_name, role, req.valid_days)
+    {
+        Ok(env) => Json(serde_json::json!({
+            "authorized": true,
+            "device_key": env.payload.device_key.to_hex(),
+            "device_name": env.payload.device_name,
+            "seq": env.payload.seq,
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RevokeDeviceReq {
+    device_key: String,
+}
+
+async fn api_device_sync_revoke_device(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<RevokeDeviceReq>,
+) -> impl IntoResponse {
+    let Ok(key) = ChannelId::from_hex(req.device_key.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid 64-hex device_key").into_response();
+    };
+    match state.daemon.node().revoke_device_subkey(key) {
+        Ok(env) => Json(serde_json::json!({
+            "revoked": true,
+            "device_key": env.payload.device_key.to_hex(),
+            "seq": env.payload.seq,
+        }))
+        .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

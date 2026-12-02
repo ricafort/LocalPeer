@@ -417,6 +417,64 @@ impl SignablePayload for SafetyLabelList {
     const TYPE_TAG: &'static str = "safety_label_list";
 }
 
+/// Permission scope granted to a secondary device sub-key without exposing the root `LP1-...` key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceSubKeyRole {
+    /// Secondary phone/tablet/laptop viewer syncing subscriptions, playlists, passes & history.
+    ViewerSync,
+    /// Always-on headless mini-PC/NAS seedbox co-seeding the creator's public vault.
+    SeedboxMirror,
+}
+
+impl DeviceSubKeyRole {
+    /// Canonical lowercase role slug.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ViewerSync => "viewer_sync",
+            Self::SeedboxMirror => "seedbox_mirror",
+        }
+    }
+
+    /// Parses CLI/UI aliases into a `DeviceSubKeyRole`.
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "viewer" | "viewer_sync" | "sync" => Some(Self::ViewerSync),
+            "seedbox" | "seedbox_mirror" | "mirror" => Some(Self::SeedboxMirror),
+            _ => None,
+        }
+    }
+}
+
+/// Cryptographically signed delegation authorizing a revocable secondary device sub-key.
+///
+/// Why revocable sub-keys beat copying the root seed:
+/// If a phone or laptop is lost or stolen, the owner signs a higher-`seq` `DeviceSubKeyGrant`
+/// with `revoked: true`—revoking that device cleanly without ever rotating their root `ChannelId`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceSubKeyGrant {
+    /// Owner's permanent root `ChannelId` (must match `SignedEnvelope.author`).
+    pub root_channel: ChannelId,
+    /// Secondary device's own Ed25519 public key (`ChannelId`).
+    pub device_key: ChannelId,
+    /// Human-friendly label (e.g., `"Living Room Tablet"`, `"Garage Seedbox"`).
+    pub device_name: String,
+    /// Scoped permission role for this secondary device.
+    pub role: DeviceSubKeyRole,
+    /// Unix timestamp (seconds) when this grant was issued.
+    pub issued_at: u64,
+    /// Unix timestamp (seconds) when this grant expires automatically.
+    pub expires_at: u64,
+    /// True if the root owner has permanently revoked this device sub-key.
+    pub revoked: bool,
+    /// Monotonic sequence number (higher `seq` supersedes older grants for the same `device_key`).
+    pub seq: u64,
+}
+
+impl SignablePayload for DeviceSubKeyGrant {
+    const TYPE_TAG: &'static str = "device_subkey_grant";
+}
+
 /// Scope targeted by a dynamic, hot-swappable `SponsorSlotManifest`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SponsorTarget {
