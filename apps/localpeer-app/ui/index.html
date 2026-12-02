@@ -695,6 +695,7 @@
         </button>
       </div>
       <div class="top-actions">
+        <button class="btn secondary pill-btn" id="family-mode-pill" style="display:none;border-color:rgba(16,185,129,0.55);color:var(--emerald)" title="Family / Kids PIN Mode is active. Click to unlock with your PIN.">🔒 Family Mode</button>
         <button class="btn secondary pill-btn" id="btn-go-live"><span class="live-dot"></span> Go Live</button>
         <button class="btn pill-btn" id="btn-open-upload">
           <svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -922,6 +923,7 @@
                 </div>
                 <button class="btn contrast-pill" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
                 <button class="btn secondary pill-btn" id="btn-watch-coseed" style="display:none" title="Auto-pin this creator's videos inside your local vault disk budget so their channel stays online 24/7 even when their PC sleeps">Help Co-Seed Channel</button>
+                <button class="btn secondary pill-btn" id="btn-watch-mute" style="display:none" title="Hide this channel locally on your own device only (never bans anyone globally)">Mute Locally</button>
                 <button class="btn secondary pill-btn" id="btn-watch-tip" style="display:none">Support (0% Cut)</button>
               </div>
               <div class="row" style="margin-top:0">
@@ -1827,6 +1829,52 @@
           </div>
         </div>
 
+        <div class="card" style="border-color:rgba(16,185,129,0.4)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>Zero-Server Safety Suite (Family PIN Mode, Safe Mode &amp; Safety Labelers)</h3>
+            <span class="pill" id="safety-mode-pill">Safe Mode: On</span>
+          </div>
+          <p class="muted" style="margin-top:4px">
+            100% client-side protection with zero central bans. Direct subscriptions always bypass heuristic blurs; refused BLAKE3 hashes are blocked from playback and auto-pin co-seeding strictly on your device.
+          </p>
+          <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap;align-items:center">
+            <label class="pill" style="cursor:pointer">
+              <input type="checkbox" id="safety-safe-mode" checked style="width:auto" />
+              Safe Mode Default (Blur NSFW/Scam From Unknown Channels)
+            </label>
+            <label class="pill" style="cursor:pointer">
+              <input type="checkbox" id="safety-wot-ranking" checked style="width:auto" />
+              Web-of-Trust Discover Ranking (Subscriptions &amp; Verified Domains First)
+            </label>
+            <button class="btn sm" id="btn-save-safety-prefs">Save Safety Prefs</button>
+          </div>
+          <div style="margin-top:12px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+            <strong style="font-size:13.5px">Family / Kids PIN Mode (Allowlist-Only Viewing)</strong>
+            <div class="muted" style="margin-top:3px;font-size:12px">
+              Locks Discover &amp; Watch strictly to your allowlisted channels, hides comments &amp; external links, and disables global internet search until unlocked with your PIN (stored only as a salted 65,536-round BLAKE3 hash).
+            </div>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input id="family-pin-input" type="password" placeholder="4–16 character Family PIN" style="width:200px" />
+              <input id="family-allowlist-input" class="mono" placeholder="Allowlisted 64-hex ChannelIds (comma-separated; leave blank for own channel only)" style="flex:1;min-width:240px" />
+              <button class="btn sm" id="btn-family-enable">Lock Family Mode</button>
+              <button class="btn secondary sm" id="btn-family-disable" style="display:none">Unlock With PIN</button>
+            </div>
+          </div>
+          <div style="margin-top:12px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+            <strong style="font-size:13.5px">Composable Opt-In Safety Labelers &amp; Local Refusal Lists</strong>
+            <div class="muted" id="safety-labelers-summary" style="margin-top:4px;font-size:12px">Subscribed labelers: 0 · Muted channels: 0 · Refused hashes: 0</div>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <textarea id="safety-labeler-json" rows="2" class="mono" placeholder="Paste Ed25519-signed SafetyLabelList JSON to verify &amp; subscribe locally..." style="flex:1;min-width:260px"></textarea>
+              <button class="btn secondary sm" id="btn-import-labeler">Verify &amp; Subscribe Labeler</button>
+            </div>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input id="safety-refuse-hash-input" class="mono" placeholder="Refuse a 64-hex BLAKE3 blob hash locally (blocks playback &amp; co-seeding)" style="flex:1;min-width:240px" />
+              <button class="btn secondary sm" id="btn-refuse-blob-hash">Refuse Hash Locally</button>
+            </div>
+          </div>
+          <div class="muted" id="safety-action-status" style="margin-top:8px"></div>
+        </div>
+
         <div class="card" style="border-color:rgba(34,211,238,0.35)">
           <h3>Storage Vault Manager &amp; Co-Seeding Disk Budget</h3>
           <div class="muted" id="vault-summary-line" style="margin-top:4px">Loading storage breakdown...</div>
@@ -2633,10 +2681,19 @@
       const memberBadge = item.member_tier_key_id
         ? `<span class="badge live" style="margin-left:0;margin-right:5px">★ Members</span>`
         : "";
+      const safeBlur = !!item.safety_blurred;
+      const safeLabelsText = (item.safety_labels || []).join(", ");
+      const safeOverlay = safeBlur
+        ? `<div class="safe-blur-curtain" data-safe-reveal="1" style="position:absolute;inset:0;backdrop-filter:blur(16px);background:rgba(7,11,20,0.78);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:12px;text-align:center;z-index:4;cursor:pointer">
+             <span class="pill" style="border-color:rgba(245,158,11,0.55);color:#fbbf24">Safe Mode · ${escapeHtml(safeLabelsText || "advisory")}</span>
+             <span class="muted" style="font-size:11.5px">Hidden by local Safe Mode · Click to reveal</span>
+           </div>`
+        : "";
 
       card.innerHTML = `
         <div class="thumb-wrap">
           ${thumbHtml}
+          ${safeOverlay}
           <span class="origin-badge ${item.origin === "local" ? "local" : ""}">${originLabel}</span>
           <button class="wl-card-btn ${item.in_watch_later ? "saved" : ""}" data-wl="1">${item.in_watch_later ? "Saved ✓" : "+ Watch Later"}</button>
           ${dur ? `<span class="dur-badge">${dur}</span>` : ""}
@@ -2650,6 +2707,10 @@
           </div>
         </div>
       `;
+      card.querySelector('[data-safe-reveal="1"]')?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        e.currentTarget.remove();
+      });
       card.querySelector('[data-wl="1"]').addEventListener("click", (e) => {
         e.stopPropagation();
         toggleWatchLater(item.creator, item.slug, e.target);
@@ -3841,11 +3902,16 @@
 
       const subBtn = document.getElementById("btn-watch-subscribe");
       const coseedBtn = document.getElementById("btn-watch-coseed");
+      const muteBtn = document.getElementById("btn-watch-mute");
       subBtn.style.display = c.origin === "local" ? "none" : "inline-block";
       subBtn.textContent = c.origin === "subscription" ? "Subscribed ✓" : "Subscribe";
       if (coseedBtn) {
         coseedBtn.style.display = c.origin === "local" ? "none" : "inline-block";
         coseedBtn.textContent = c.origin === "subscription" ? "Co-Seeding ✓" : "Help Co-Seed Channel";
+      }
+      if (muteBtn) {
+        muteBtn.style.display = c.origin === "local" ? "none" : "inline-block";
+        muteBtn.textContent = "Mute Locally";
       }
 
       const chBar = document.getElementById("chapters-bar");
@@ -4166,6 +4232,7 @@
       const row = document.createElement("div");
       row.className = "comment-row";
       const badges = [
+        c.is_channel_owner ? '<span class="badge live" title="Cryptographically verified Ed25519 signature matching this channel owner">✓ Channel Owner</span>' : "",
         c.pinned ? '<span class="badge pin">Pinned</span>' : "",
         c.hearted ? '<span class="badge heart">♥ Creator</span>' : "",
         c.hidden ? '<span class="badge hide">Hidden by creator</span>' : "",
@@ -4216,6 +4283,11 @@
       const list = document.getElementById("comments-list");
       const toggleBtn = document.getElementById("btn-toggle-hidden");
       list.innerHTML = "";
+      if (currentSocial?.comments_disabled_by_family_mode) {
+        toggleBtn.style.display = "none";
+        list.innerHTML = `<div class="muted">🔒 Comments and external links are hidden while <strong>Family Mode</strong> is active.</div>`;
+        return;
+      }
       const all = currentSocial?.comments || [];
       const hiddenCount = all.filter((c) => c.hidden).length;
       if (hiddenCount > 0) {
@@ -5991,6 +6063,7 @@
       } catch {}
       await loadMirrorUploadConfig();
       await loadSocialAnnounceConfig();
+      await loadSafetyPolicy();
     }
 
     function updateMirrorModeVisibility() {
@@ -6279,6 +6352,192 @@
           statusEl.style.color = "#f59e0b";
           statusEl.textContent = "Mastodon post failed (configure your instance & token in Studio → 6. Customization): " + e.message;
         }
+      }
+    });
+
+    // === v0.5.2 Zero-Server Safety Suite (Family PIN Mode, Safe Mode, Labelers & Local Mute/Refusal) ===
+    function applyFamilyModeChrome(cfg) {
+      const pill = document.getElementById("family-mode-pill");
+      const searchShell = document.querySelector(".search-shell");
+      const active = !!cfg?.family_mode_enabled;
+      if (pill) pill.style.display = active ? "inline-flex" : "none";
+      if (searchShell) {
+        searchShell.style.display = (active && cfg.family_disable_global_search) ? "none" : "flex";
+      }
+    }
+
+    async function loadSafetyPolicy() {
+      try {
+        const res = await fetch("/api/safety/policy");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        const safeEl = document.getElementById("safety-safe-mode");
+        const wotEl = document.getElementById("safety-wot-ranking");
+        const allowEl = document.getElementById("family-allowlist-input");
+        const enableBtn = document.getElementById("btn-family-enable");
+        const disableBtn = document.getElementById("btn-family-disable");
+        const modePill = document.getElementById("safety-mode-pill");
+        const sumEl = document.getElementById("safety-labelers-summary");
+        if (safeEl) safeEl.checked = !!cfg.safe_mode_default;
+        if (wotEl) wotEl.checked = !!cfg.wot_ranking_enabled;
+        if (allowEl) allowEl.value = (cfg.family_allowlist || []).join(", ");
+        if (enableBtn) enableBtn.style.display = cfg.family_mode_enabled ? "none" : "inline-block";
+        if (disableBtn) disableBtn.style.display = cfg.family_mode_enabled ? "inline-block" : "none";
+        if (modePill) {
+          modePill.textContent = cfg.family_mode_enabled
+            ? "🔒 Family PIN Mode: Locked"
+            : (cfg.safe_mode_default ? "Safe Mode: On" : "Safe Mode: Off");
+          modePill.className = (cfg.family_mode_enabled || cfg.safe_mode_default) ? "pill online" : "pill";
+        }
+        if (sumEl) {
+          const labs = cfg.subscribed_labelers || [];
+          const labNames = labs.length ? ` (${labs.map((l) => l.list_name).join(", ")})` : "";
+          sumEl.textContent = `Subscribed labelers: ${labs.length}${labNames} · Muted channels: ${(cfg.muted_channels || []).length} · Refused hashes: ${(cfg.refused_blobs || []).length}`;
+        }
+        applyFamilyModeChrome(cfg);
+      } catch {}
+    }
+
+    document.getElementById("btn-save-safety-prefs")?.addEventListener("click", async () => {
+      const out = document.getElementById("safety-action-status");
+      try {
+        const res = await fetch("/api/safety/policy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            safe_mode_default: !!document.getElementById("safety-safe-mode")?.checked,
+            wot_ranking_enabled: !!document.getElementById("safety-wot-ranking")?.checked,
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = "Saved local safety preferences!";
+        }
+        await loadSafetyPolicy();
+        await refreshDiscover(false);
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Save failed: " + e.message; }
+      }
+    });
+
+    document.getElementById("btn-family-enable")?.addEventListener("click", async () => {
+      const out = document.getElementById("safety-action-status");
+      const pin = (document.getElementById("family-pin-input")?.value || "").trim();
+      const allowlist = (document.getElementById("family-allowlist-input")?.value || "")
+        .split(",").map((s) => s.trim()).filter(Boolean);
+      try {
+        const res = await fetch("/api/safety/family-mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enable: true, pin, allowlist, hide_comments: true, disable_global_search: true }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        document.getElementById("family-pin-input").value = "";
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = "Family PIN Mode locked! Only allowlisted channels are visible and comments/global search are hidden.";
+        }
+        await loadSafetyPolicy();
+        await refreshDiscover(false);
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Lock failed: " + e.message; }
+      }
+    });
+
+    async function unlockFamilyModeWithPin(pin) {
+      const res = await fetch("/api/safety/family-mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enable: false, pin }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      await loadSafetyPolicy();
+      await refreshDiscover(false);
+    }
+
+    document.getElementById("btn-family-disable")?.addEventListener("click", async () => {
+      const out = document.getElementById("safety-action-status");
+      const pin = (document.getElementById("family-pin-input")?.value || "").trim();
+      try {
+        await unlockFamilyModeWithPin(pin);
+        document.getElementById("family-pin-input").value = "";
+        if (out) { out.style.color = "var(--emerald)"; out.textContent = "Family PIN Mode unlocked."; }
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Unlock failed: " + e.message; }
+      }
+    });
+
+    document.getElementById("family-mode-pill")?.addEventListener("click", async () => {
+      const pin = prompt("Enter your Family Mode PIN to unlock:");
+      if (!pin) return;
+      try {
+        await unlockFamilyModeWithPin(pin);
+      } catch (e) {
+        alert("Could not unlock Family Mode: " + e.message);
+      }
+    });
+
+    document.getElementById("btn-import-labeler")?.addEventListener("click", async () => {
+      const out = document.getElementById("safety-action-status");
+      const raw = (document.getElementById("safety-labeler-json")?.value || "").trim();
+      if (!raw) return;
+      try {
+        const res = await fetch("/api/safety/labelers/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ envelope_json: raw }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        document.getElementById("safety-labeler-json").value = "";
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = "Ed25519 signature verified! Subscribed to community Safety Labeler locally.";
+        }
+        await loadSafetyPolicy();
+        await refreshDiscover(false);
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Import failed: " + e.message; }
+      }
+    });
+
+    document.getElementById("btn-refuse-blob-hash")?.addEventListener("click", async () => {
+      const out = document.getElementById("safety-action-status");
+      const hash = (document.getElementById("safety-refuse-hash-input")?.value || "").trim();
+      if (!hash) return;
+      try {
+        const res = await fetch("/api/safety/refuse-blob", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ blob_hash: hash, refused: true }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        document.getElementById("safety-refuse-hash-input").value = "";
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = "Hash added to local BLAKE3 refusal list (blocked from playback & co-seeding).";
+        }
+        await loadSafetyPolicy();
+        await refreshDiscover(false);
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Refuse failed: " + e.message; }
+      }
+    });
+
+    document.getElementById("btn-watch-mute")?.addEventListener("click", async (e) => {
+      if (!currentCreation) return;
+      if (!confirm(`Mute ${currentCreation.creator_handle} locally on your device? (You can unmute anytime; this never bans anyone globally.)`)) return;
+      const res = await fetch("/api/safety/mute-channel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel_id: currentCreation.creator, muted: true }),
+      });
+      if (res.ok) {
+        e.currentTarget.textContent = "Muted Locally";
+        await loadSafetyPolicy();
+        setMode(false);
+        switchTab("discover");
+        await refreshDiscover(false);
       }
     });
 

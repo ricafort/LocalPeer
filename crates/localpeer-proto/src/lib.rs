@@ -12,6 +12,7 @@ pub mod handle;
 pub mod identity;
 pub mod pow;
 pub mod recovery;
+pub mod safety;
 pub mod schema;
 
 use thiserror::Error;
@@ -78,10 +79,15 @@ pub use handle::{
 pub use identity::{SigningIdentity, verify_raw};
 pub use pow::{PowStamp, compute_pow, leading_zero_bits, pow_digest, verify_pow};
 pub use recovery::{decode_recovery_key, derive_identity_from_passphrase, encode_recovery_key};
+pub use safety::{
+    WotScoreInput, compute_wot_discover_score, hash_family_pin, is_channel_owner_comment,
+    verify_family_pin,
+};
 pub use schema::{
     AdvisoryLabel, CaptionTrack, ChannelProfile, ChannelRoutingMode, ChapterSegment, CommentEntry,
     CreationManifest, CreationRef, DisputeNotice, LicenseKind, LifeboatClaim,
     LifeboatVerificationTier, LiveSegmentAnnouncement, MediaKind, MediaRendition, MembershipPass,
-    PaymentMethod, ReactionEntry, ReleaseArtifact, ReleaseManifest, SignedBoost,
-    SponsorSlotManifest, SponsorTarget, SubscribeEntry, ThreadModerationList,
+    PaymentMethod, ReactionEntry, ReleaseArtifact, ReleaseManifest, SafetyLabelEntry,
+    SafetyLabelKind, SafetyLabelList, SafetyLabelTarget, SignedBoost, SponsorSlotManifest,
+    SponsorTarget, SubscribeEntry, ThreadModerationList,
 };

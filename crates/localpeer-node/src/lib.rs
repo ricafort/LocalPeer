@@ -14,6 +14,7 @@ pub mod membership;
 pub mod node;
 pub mod pkarr_dht;
 pub mod provenance;
+pub mod safety;
 pub mod store;
 pub mod sync;
 
@@ -49,6 +50,7 @@ pub use provenance::{
     LifeboatEvidence, ProvenanceRecord, ProvenanceRegistry, ProvenanceVerdict,
     evaluate_lifeboat_claim,
 };
+pub use safety::{LocalSafetyPolicy, SAFETY_POLICY_FILENAME, SafetyEvaluation, normalize_hex_list};
 pub use store::{ChannelAnalyticsSummary, PlaylistRecord, SqliteReplicaStore};
 pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
 

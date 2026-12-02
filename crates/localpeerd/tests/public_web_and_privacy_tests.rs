@@ -750,3 +750,150 @@ async fn in_place_video_replacement_preserves_slug_comments_likes_sponsors_and_s
 
     daemon.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn zero_server_safety_suite_enforces_family_pin_labelers_direct_sub_bypass_and_blob_refusal() {
+    use localpeer_node::SAFETY_POLICY_FILENAME;
+    use localpeer_proto::{
+        BlobHash, SafetyLabelEntry, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget,
+        SignedEnvelope,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "family_viewer".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start viewer daemon");
+
+    let node = daemon.node();
+    let allowed_ch = SigningIdentity::from_seed([0x71; 32]).channel_id();
+    let unknown_ch = SigningIdentity::from_seed([0x72; 32]).channel_id();
+    let steward = SigningIdentity::from_seed([0x73; 32]);
+    let refused_blob = BlobHash::of_bytes(b"CLIENT-REFUSED-ILLEGAL-OR-UNWANTED-BYTES");
+    let normal_blob = BlobHash::of_bytes(b"NORMAL-PUBLIC-VIDEO-BYTES");
+
+    // 1. Enable Family PIN Mode and verify plaintext PIN is NEVER persisted on disk.
+    let mut policy = node.load_safety_policy();
+    policy
+        .enable_family_mode("7391", vec![allowed_ch.to_hex()], true, true)
+        .expect("enable family mode");
+    node.save_safety_policy(&policy).expect("save policy");
+
+    let disk_raw = std::fs::read_to_string(dir.path().join(SAFETY_POLICY_FILENAME)).unwrap();
+    assert!(
+        !disk_raw.contains("7391"),
+        "safety_policy.json MUST store only salted iterated BLAKE3 digest, never plaintext PIN"
+    );
+
+    // Non-allowlisted channel is filtered out; allowlisted channel is permitted.
+    let reloaded = node.load_safety_policy();
+    let blocked_eval = reloaded.evaluate_creation(
+        &unknown_ch,
+        Some(&normal_blob),
+        None,
+        &[],
+        false,
+        false,
+    );
+    assert!(!blocked_eval.allowed);
+    let ok_eval = reloaded.evaluate_creation(
+        &allowed_ch,
+        Some(&normal_blob),
+        None,
+        &[],
+        false,
+        false,
+    );
+    assert!(ok_eval.allowed);
+
+    // Wrong PIN MUST fail unlock; right PIN unlocks cleanly.
+    let mut unlock_attempt = reloaded;
+    assert!(unlock_attempt.disable_family_mode("0000").is_err());
+    assert!(unlock_attempt.family_mode_enabled);
+    unlock_attempt
+        .disable_family_mode("7391")
+        .expect("unlock with correct PIN");
+    assert!(!unlock_attempt.family_mode_enabled);
+
+    // 2. Opt-in signed SafetyLabelList: verify Ed25519 signature, reject tampered list.
+    let label_list = SafetyLabelList {
+        list_name: "Community Safety Pack".to_string(),
+        description: "Opt-in NSFW, scam & refusal hashes".to_string(),
+        entries: vec![
+            SafetyLabelEntry {
+                target: SafetyLabelTarget::Channel(unknown_ch),
+                kind: SafetyLabelKind::ScamPhishing,
+                reason: "Confirmed phishing domain".to_string(),
+            },
+            SafetyLabelEntry {
+                target: SafetyLabelTarget::Blob(refused_blob),
+                kind: SafetyLabelKind::RefusedContent,
+                reason: "Refused content hash".to_string(),
+            },
+        ],
+        seq: 1,
+    };
+    let signed = SignedEnvelope::sign(&steward, 1_765_000_000, label_list).expect("sign");
+    let mut forged = signed.clone();
+    forged.payload.list_name = "Forged List".to_string();
+    assert!(unlock_attempt.import_signed_labeler(forged).is_err());
+    unlock_attempt
+        .import_signed_labeler(signed)
+        .expect("import verified labeler");
+    node.save_safety_policy(&unlock_attempt).expect("persist");
+
+    // 3. Safe Mode blurs unsubscribed labeled channel, whereas direct subscription ALWAYS bypasses blurs.
+    let unsub_eval = unlock_attempt.evaluate_creation(
+        &unknown_ch,
+        Some(&normal_blob),
+        None,
+        &[],
+        false,
+        false,
+    );
+    assert!(unsub_eval.allowed);
+    assert!(unsub_eval.blurred);
+    assert!(unsub_eval.labels.contains(&"scam_phishing".to_string()));
+
+    let direct_sub_eval = unlock_attempt.evaluate_creation(
+        &unknown_ch,
+        Some(&normal_blob),
+        None,
+        &[],
+        true, // direct subscription bypasses advisory blur!
+        false,
+    );
+    assert!(direct_sub_eval.allowed);
+    assert!(!direct_sub_eval.blurred);
+    assert!(direct_sub_eval.labels.is_empty());
+
+    // 4. Refused BLAKE3 hash is blocked both in evaluation AND in `prepare_progressive_stream`.
+    assert!(node.is_blob_locally_refused(&refused_blob));
+    let refused_eval = unlock_attempt.evaluate_creation(
+        &allowed_ch,
+        Some(&refused_blob),
+        None,
+        &[],
+        true,
+        false,
+    );
+    assert!(!refused_eval.allowed);
+    assert!(refused_eval.refused);
+    let stream_err = node
+        .prepare_progressive_stream(allowed_ch, refused_blob, 1024)
+        .await;
+    assert!(
+        stream_err.is_err(),
+        "locally refused BLAKE3 hash MUST be rejected before downloading or streaming"
+    );
+
+    daemon.shutdown().await.unwrap();
+}

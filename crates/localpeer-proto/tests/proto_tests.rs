@@ -431,3 +431,78 @@ fn subscribe_entry_signs_verifies_and_binds_micro_pow() {
     let tampered_binding = tampered.payload.pow_binding_bytes().expect("tampered binding");
     assert!(verify_pow(&tampered_binding, &tampered.payload.pow.expect("pow"), 12).is_err());
 }
+
+#[test]
+fn safety_label_list_family_pin_kdf_owner_badge_and_wot_ranking() {
+    use localpeer_proto::{
+        SafetyLabelEntry, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget, WotScoreInput,
+        compute_wot_discover_score, hash_family_pin, is_channel_owner_comment, verify_family_pin,
+    };
+
+    let steward = test_identity(0x61);
+    let creator = test_identity(0x62);
+    let impersonator = test_identity(0x63);
+
+    // 1. Ed25519-signed SafetyLabelList verifies cleanly and rejects tampering.
+    let list = SafetyLabelList {
+        list_name: "Open Family Safe Pack".to_string(),
+        description: "Opt-in community advisory labels".to_string(),
+        entries: vec![SafetyLabelEntry {
+            target: SafetyLabelTarget::Channel(impersonator.channel_id()),
+            kind: SafetyLabelKind::Impersonator,
+            reason: "Poses as verified channel".to_string(),
+        }],
+        seq: 1,
+    };
+    let env = SignedEnvelope::sign(&steward, 1_765_000_000, list).expect("sign label list");
+    env.verify().expect("verify label list");
+    let mut bad = env.clone();
+    bad.payload.list_name = "Tampered Pack".to_string();
+    assert!(bad.verify().is_err());
+
+    // 2. Family PIN salted 65,536-round BLAKE3 KDF verifies exact PIN and rejects wrong PIN/salt.
+    let salt = [0x9Au8; 16];
+    let digest = hash_family_pin(&salt, "4829");
+    assert!(verify_family_pin(&salt, &digest, "4829"));
+    assert!(!verify_family_pin(&salt, &digest, "4828"));
+    let other_salt = [0x9Bu8; 16];
+    assert!(!verify_family_pin(&other_salt, &digest, "4829"));
+
+    // 3. Cryptographic `✓ Channel Owner` badge matches ONLY the exact Ed25519 creator key.
+    assert!(is_channel_owner_comment(
+        &creator.channel_id(),
+        &creator.channel_id()
+    ));
+    assert!(!is_channel_owner_comment(
+        &impersonator.channel_id(),
+        &creator.channel_id()
+    ));
+
+    // 4. Web-of-Trust ranking prioritizes direct subscriptions (never penalized) > verified domain > unverified noise.
+    let sub_with_label = compute_wot_discover_score(WotScoreInput {
+        is_self: false,
+        is_subscribed: true,
+        has_verified_domain: false,
+        active_peer_count: 1,
+        has_advisory_label: true, // direct subscription MUST bypass advisory penalty
+        published_at: 1_765_000_000,
+    });
+    let verified_unsub = compute_wot_discover_score(WotScoreInput {
+        is_self: false,
+        is_subscribed: false,
+        has_verified_domain: true,
+        active_peer_count: 2,
+        has_advisory_label: false,
+        published_at: 1_765_000_000,
+    });
+    let flagged_unsub = compute_wot_discover_score(WotScoreInput {
+        is_self: false,
+        is_subscribed: false,
+        has_verified_domain: false,
+        active_peer_count: 0,
+        has_advisory_label: true,
+        published_at: 1_765_000_000,
+    });
+    assert!(sub_with_label > verified_unsub);
+    assert!(verified_unsub > flagged_unsub);
+}

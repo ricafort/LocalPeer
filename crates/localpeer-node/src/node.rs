@@ -1552,6 +1552,13 @@ impl LocalPeerNode {
         blob: BlobHash,
         total_size: u64,
     ) -> Result<bool, NodeError> {
+        // Client-side refusal guard: never download or serve a locally refused BLAKE3 hash.
+        if self.is_blob_locally_refused(&blob) {
+            return Err(NodeError::Storage(format!(
+                "blob {} is blocked by your local safety refusal list",
+                blob.to_hex()
+            )));
+        }
         let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
         let already_complete = self
             .blobs
@@ -2245,7 +2252,13 @@ impl LocalPeerNode {
                 .map_err(|e| NodeError::Transport(format!("dial blobs peer: {e}")))?;
 
             let now = unix_now();
+            let safety_policy = self.load_safety_policy();
             for (blob_hash, expected_len) in blobs_to_pin {
+                // Client-side refusal guard: never fetch or co-seed a BLAKE3 hash refused locally
+                // or via an opt-in Safety Labeler's `RefusedContent` list.
+                if safety_policy.is_blob_refused(&blob_hash) {
+                    continue;
+                }
                 let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
                 let already_have = self
                     .blobs
@@ -2608,6 +2621,35 @@ impl LocalPeerNode {
         }
         let (accepted, rejected) = self.push_records_to_peer(seedbox_addr, records).await?;
         Ok((seedbox_ch, accepted, rejected))
+    }
+
+    /// Load this node's persisted local safety policy (Safe Mode, Family PIN Mode,
+    /// muted channels, refused BLAKE3/`pHash` lists, and opt-in signed Safety Labelers).
+    pub fn load_safety_policy(&self) -> crate::LocalSafetyPolicy {
+        crate::LocalSafetyPolicy::load_from_dir(&self.config.data_dir)
+    }
+
+    /// Persist updated local safety preferences into `<data_dir>/safety_policy.json`.
+    pub fn save_safety_policy(
+        &self,
+        policy: &crate::LocalSafetyPolicy,
+    ) -> Result<(), NodeError> {
+        policy.save_to_dir(&self.config.data_dir)
+    }
+
+    /// Returns `true` if `blob` is blocked by the user's local BLAKE3 refusal list or an
+    /// opt-in subscribed Safety Labeler's `RefusedContent` entry.
+    pub fn is_blob_locally_refused(&self, blob: &BlobHash) -> bool {
+        self.load_safety_policy().is_blob_refused(blob)
+    }
+
+    /// Signs a community-curated `SafetyLabelList` using this node's Ed25519 identity so
+    /// viewers who choose to trust this key can subscribe to the pack cleanly offline/P2P.
+    pub fn sign_safety_label_list(
+        &self,
+        list: localpeer_proto::SafetyLabelList,
+    ) -> Result<SignedEnvelope<localpeer_proto::SafetyLabelList>, NodeError> {
+        Ok(SignedEnvelope::sign(&self.identity, unix_now(), list)?)
     }
 
     /// Attach or clear an optional mirrored YouTube video ID on an owned creation so the

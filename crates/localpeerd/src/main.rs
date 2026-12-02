@@ -161,8 +161,91 @@ enum Command {
         #[arg(long, default_value = "public")]
         visibility: String,
     },
+    /// Manage local Zero-Server Safety Suite (Family PIN Mode, Safe Mode, Mute/Refusal lists & Safety Labelers).
+    Safety {
+        #[command(subcommand)]
+        action: SafetyCommand,
+    },
     /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
+}
+
+#[derive(Debug, Subcommand)]
+enum SafetyCommand {
+    /// Print current local safety policy (Safe Mode, Family PIN Mode, muted channels, refused blobs, labelers).
+    Status,
+    /// Enable or disable default Safe Mode (blurs NSFW/scam items from unsubscribed channels).
+    SetSafeMode {
+        /// Whether Safe Mode is enabled (`true` or `false`).
+        #[arg(long)]
+        enabled: bool,
+    },
+    /// Enable Family / Kids PIN Mode (allowlist-only viewing, hides comments & disables global search).
+    EnableFamilyMode {
+        /// Parental PIN (4..16 characters; stored only as salted 65,536-round BLAKE3 hash).
+        #[arg(long)]
+        pin: String,
+        /// Allowed 64-hex ChannelIds (repeatable).
+        #[arg(long = "allow")]
+        allow: Vec<String>,
+        /// Keep comments hidden while Family Mode is active (default: true).
+        #[arg(long, default_value_t = true)]
+        hide_comments: bool,
+        /// Disable global internet DHT search while Family Mode is active (default: true).
+        #[arg(long, default_value_t = true)]
+        disable_global_search: bool,
+    },
+    /// Unlock and disable Family / Kids Mode by verifying the configured PIN.
+    DisableFamilyMode {
+        /// Parental PIN to verify.
+        #[arg(long)]
+        pin: String,
+    },
+    /// Locally mute a 64-hex ChannelId on this device only (never bans globally).
+    MuteChannel {
+        /// 64-hex ChannelId to mute locally.
+        channel_id: String,
+    },
+    /// Remove a 64-hex ChannelId from this device's local mute list.
+    UnmuteChannel {
+        /// 64-hex ChannelId to unmute locally.
+        channel_id: String,
+    },
+    /// Locally refuse a 64-hex BLAKE3 blob hash (blocks playback AND auto-pin co-seeding).
+    RefuseBlob {
+        /// 64-hex BLAKE3 blob hash to refuse on this device.
+        blob_hash: String,
+    },
+    /// Sign a composable Ed25519 `SafetyLabelList` JSON pack using this node's identity.
+    SignLabelList {
+        /// Human-readable pack name (e.g. `"Community Safe Pack"`).
+        #[arg(long)]
+        name: String,
+        /// Short policy description.
+        #[arg(long, default_value = "Community-signed advisory safety label pack")]
+        description: String,
+        /// Optional target 64-hex ChannelId.
+        #[arg(long)]
+        target_channel: Option<String>,
+        /// Optional target 64-hex BLAKE3 blob hash.
+        #[arg(long)]
+        target_blob: Option<String>,
+        /// Label kind: `nsfw`, `scam`, `impersonator`, `spam`, or `refused`.
+        #[arg(long, default_value = "nsfw")]
+        kind: String,
+        /// Human-readable reason note.
+        #[arg(long, default_value = "Labeled by community steward")]
+        reason: String,
+        /// Output file path for the signed JSON envelope.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Verify and subscribe to an Ed25519-signed `SafetyLabelList` JSON pack locally.
+    ImportLabelList {
+        /// Path to the signed `SafetyLabelList` JSON file.
+        #[arg(long)]
+        file: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -616,6 +699,140 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 receipt.status_url.as_deref().unwrap_or("-")
             );
             daemon.shutdown().await?;
+        }
+        Command::Safety { action } => {
+            let mut policy = localpeer_node::LocalSafetyPolicy::load_from_dir(&cli.vault);
+            match action {
+                SafetyCommand::Status => {
+                    println!("Safe Mode Default:     {}", policy.safe_mode_default);
+                    println!("Web-of-Trust Ranking:  {}", policy.wot_ranking_enabled);
+                    println!("Family PIN Mode:       {}", policy.family_mode_enabled);
+                    println!("Family Allowlist:      {} channel(s)", policy.family_allowlist.len());
+                    println!("Muted Channels:        {}", policy.muted_channels.len());
+                    println!("Refused BLAKE3 Blobs:  {}", policy.refused_blobs.len());
+                    println!("Subscribed Labelers:   {}", policy.subscribed_labelers.len());
+                    for env in &policy.subscribed_labelers {
+                        println!(
+                            "  - {} ({} entries, signed by {})",
+                            env.payload.list_name,
+                            env.payload.entries.len(),
+                            env.author.to_hex()
+                        );
+                    }
+                }
+                SafetyCommand::SetSafeMode { enabled } => {
+                    policy.safe_mode_default = enabled;
+                    policy.save_to_dir(&cli.vault)?;
+                    println!("Safe Mode default set to {enabled}");
+                }
+                SafetyCommand::EnableFamilyMode {
+                    pin,
+                    allow,
+                    hide_comments,
+                    disable_global_search,
+                } => {
+                    policy.enable_family_mode(&pin, allow, hide_comments, disable_global_search)?;
+                    policy.save_to_dir(&cli.vault)?;
+                    println!(
+                        "Family PIN Mode ENABLED ({} allowlisted channel(s), hide_comments={}, disable_global_search={})",
+                        policy.family_allowlist.len(),
+                        policy.family_hide_comments,
+                        policy.family_disable_global_search
+                    );
+                }
+                SafetyCommand::DisableFamilyMode { pin } => {
+                    policy.disable_family_mode(&pin)?;
+                    policy.save_to_dir(&cli.vault)?;
+                    println!("Family PIN Mode DISABLED.");
+                }
+                SafetyCommand::MuteChannel { channel_id } => {
+                    let parsed = localpeer_proto::ChannelId::from_hex(channel_id.trim())?;
+                    let hex = parsed.to_hex();
+                    if !policy.muted_channels.contains(&hex) {
+                        policy.muted_channels.push(hex.clone());
+                    }
+                    policy.save_to_dir(&cli.vault)?;
+                    println!("Muted channel {hex} locally.");
+                }
+                SafetyCommand::UnmuteChannel { channel_id } => {
+                    let needle = channel_id.trim().to_ascii_lowercase();
+                    policy.muted_channels.retain(|c| c != &needle);
+                    policy.save_to_dir(&cli.vault)?;
+                    println!("Unmuted channel {needle} locally.");
+                }
+                SafetyCommand::RefuseBlob { blob_hash } => {
+                    let parsed = localpeer_proto::BlobHash::from_hex(blob_hash.trim())?;
+                    let hex = parsed.to_hex();
+                    if !policy.refused_blobs.contains(&hex) {
+                        policy.refused_blobs.push(hex.clone());
+                    }
+                    policy.save_to_dir(&cli.vault)?;
+                    println!("Refused BLAKE3 blob {hex} locally (blocked from playback & co-seeding).");
+                }
+                SafetyCommand::SignLabelList {
+                    name,
+                    description,
+                    target_channel,
+                    target_blob,
+                    kind,
+                    reason,
+                    out,
+                } => {
+                    let label_kind = localpeer_proto::SafetyLabelKind::parse_loose(&kind)
+                        .ok_or_else(|| format!("unknown safety label kind: {kind}"))?;
+                    let mut entries = Vec::new();
+                    if let Some(ch_hex) = target_channel {
+                        let ch = localpeer_proto::ChannelId::from_hex(ch_hex.trim())?;
+                        entries.push(localpeer_proto::SafetyLabelEntry {
+                            target: localpeer_proto::SafetyLabelTarget::Channel(ch),
+                            kind: label_kind,
+                            reason: reason.clone(),
+                        });
+                    }
+                    if let Some(blob_hex) = target_blob {
+                        let bh = localpeer_proto::BlobHash::from_hex(blob_hex.trim())?;
+                        entries.push(localpeer_proto::SafetyLabelEntry {
+                            target: localpeer_proto::SafetyLabelTarget::Blob(bh),
+                            kind: label_kind,
+                            reason,
+                        });
+                    }
+                    if entries.is_empty() {
+                        return Err("specify --target-channel and/or --target-blob".into());
+                    }
+                    let id = load_or_create_identity(&cli.vault)?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let list = localpeer_proto::SafetyLabelList {
+                        list_name: name,
+                        description,
+                        entries,
+                        seq: now,
+                    };
+                    let env = localpeer_proto::SignedEnvelope::sign(&id, now, list)?;
+                    let raw = serde_json::to_string_pretty(&env)?;
+                    std::fs::write(&out, raw)?;
+                    println!(
+                        "Signed SafetyLabelList '{}' by {} -> {}",
+                        env.payload.list_name,
+                        id.channel_id().to_hex(),
+                        out.display()
+                    );
+                }
+                SafetyCommand::ImportLabelList { file } => {
+                    let raw = std::fs::read_to_string(&file)?;
+                    let env: localpeer_proto::SignedEnvelope<localpeer_proto::SafetyLabelList> =
+                        serde_json::from_str(&raw)?;
+                    let name = env.payload.list_name.clone();
+                    let count = env.payload.entries.len();
+                    let author = env.author.to_hex();
+                    policy.import_signed_labeler(env)?;
+                    policy.save_to_dir(&cli.vault)?;
+                    println!("Verified & subscribed to SafetyLabelList '{name}' ({count} entries, signed by {author}).");
+                }
+            }
         }
         Command::Mcp => {
             let cfg = NodeConfig {

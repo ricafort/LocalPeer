@@ -466,6 +466,13 @@ pub async fn build_studio_router_with_shutdown(
         )
         .route("/api/social-announce/post", post(api_post_social_announce))
         .route("/api/network/topics/join", post(api_join_topic_mesh))
+        .route("/api/safety/policy", get(api_get_safety_policy).post(api_save_safety_policy))
+        .route("/api/safety/family-mode", post(api_set_family_mode))
+        .route("/api/safety/mute-channel", post(api_mute_channel))
+        .route("/api/safety/refuse-blob", post(api_refuse_blob))
+        .route("/api/safety/labelers/import", post(api_import_safety_labeler))
+        .route("/api/safety/labelers/remove", post(api_remove_safety_labeler))
+        .route("/api/safety/labelers/sign", post(api_sign_safety_labeler))
         .merge(upload_routes)
         .layer(middleware::from_fn(security_middleware))
         .with_state(state)
@@ -553,6 +560,10 @@ struct CreationDto {
     provenance_original_creator: Option<String>,
     provenance_original_slug: Option<String>,
     remixed_from: Vec<RemixCreditDto>,
+    safety_blurred: bool,
+    safety_labels: Vec<String>,
+    safety_reasons: Vec<String>,
+    wot_score: i64,
 }
 
 #[derive(Serialize)]
@@ -917,6 +928,10 @@ fn manifest_to_dto(
         provenance_original_creator: None,
         provenance_original_slug: None,
         remixed_from,
+        safety_blurred: false,
+        safety_labels: Vec::new(),
+        safety_reasons: Vec::new(),
+        wot_score: 0,
     })
 }
 
@@ -1886,7 +1901,14 @@ async fn api_discover(
     State(state): State<Arc<UiState>>,
     Query(query): Query<DiscoverQuery>,
 ) -> impl IntoResponse {
-    let q_trimmed = query.q.trim();
+    let safety_policy = state.daemon.node().load_safety_policy();
+    let family_blocks_search =
+        safety_policy.family_mode_enabled && safety_policy.family_disable_global_search;
+    let q_trimmed = if family_blocks_search {
+        ""
+    } else {
+        query.q.trim()
+    };
     let topic_trimmed = query.topic.trim().trim_start_matches('#').to_ascii_lowercase();
     let topic_opt = if !topic_trimmed.is_empty() && topic_trimmed != "all" {
         Some(topic_trimmed.as_str())
@@ -1894,7 +1916,8 @@ async fn api_discover(
         None
     };
 
-    if q_trimmed.len() == 64
+    if !family_blocks_search
+        && q_trimmed.len() == 64
         && q_trimmed.chars().all(|c| c.is_ascii_hexdigit())
         && let Ok(summary) = state.daemon.node().connect_and_discover_peer(q_trimmed).await
     {
@@ -1906,7 +1929,7 @@ async fn api_discover(
                     .await;
             }
         }
-    } else if query.internet {
+    } else if !family_blocks_search && query.internet {
         let found = state
             .daemon
             .node()
@@ -1922,10 +1945,68 @@ async fn api_discover(
         }
     }
 
-    let mut all_items: Vec<CreationDto> = collect_all_known_creations(&state)
+    let raw_peers = state.daemon.node().discovered_peers();
+    let online_peer_count = raw_peers.iter().filter(|p| p.online).count();
+    let self_ch = state.daemon.node().channel_id();
+    let self_hex = self_ch.to_hex();
+    let subs: std::collections::HashSet<ChannelId> = state
+        .daemon
+        .node()
+        .store()
+        .list_subscriptions()
         .await
-        .into_values()
+        .unwrap_or_default()
+        .into_iter()
         .collect();
+
+    // Use cryptographically verified `@domain` proofs cached in `state.verified_domains`
+    // so unverified vanity claims can never spoof a Web-of-Trust boost.
+    let verified_domains = state.verified_domains.read().await.clone();
+
+    let mut all_items: Vec<CreationDto> = Vec::new();
+    for mut item in collect_all_known_creations(&state).await.into_values() {
+        let Ok(creator_ch) = ChannelId::from_hex(&item.creator) else {
+            continue;
+        };
+        let blob_opt = BlobHash::from_hex(&item.blob).ok();
+        let phash_opt = item
+            .provenance_phash
+            .as_deref()
+            .and_then(|h| localpeer_proto::PerceptualHash::from_hex(h).ok());
+        let is_self = item.creator == self_hex;
+        let is_subscribed = subs.contains(&creator_ch);
+
+        let eval = safety_policy.evaluate_creation(
+            &creator_ch,
+            blob_opt.as_ref(),
+            phash_opt.as_ref(),
+            &item.tags,
+            is_subscribed,
+            is_self,
+        );
+        if !eval.allowed {
+            continue;
+        }
+        item.safety_blurred = eval.blurred;
+        item.safety_labels = eval.labels;
+        item.safety_reasons = eval.reasons;
+        item.wot_score = localpeer_proto::compute_wot_discover_score(localpeer_proto::WotScoreInput {
+            is_self,
+            is_subscribed,
+            has_verified_domain: verified_domains.contains_key(&creator_ch),
+            active_peer_count: if item.origin == "local" {
+                1
+            } else {
+                raw_peers
+                    .iter()
+                    .filter(|p| p.online && p.channel_id == creator_ch)
+                    .count() as u32
+            },
+            has_advisory_label: !item.safety_labels.is_empty(),
+            published_at: item.published_at,
+        });
+        all_items.push(item);
+    }
 
     let scope = query.scope.trim().to_ascii_lowercase();
     if !scope.is_empty() && scope != "all" {
@@ -1965,6 +2046,9 @@ async fn api_discover(
             }
         }
         matched
+    } else if safety_policy.wot_ranking_enabled {
+        all_items.sort_by_key(|a| std::cmp::Reverse(a.wot_score));
+        all_items
     } else {
         all_items.sort_by_key(|a| std::cmp::Reverse(a.published_at));
         all_items
@@ -1978,14 +2062,17 @@ async fn api_discover(
         });
     }
 
-    let raw_peers = state.daemon.node().discovered_peers();
-    let online_peer_count = raw_peers.iter().filter(|p| p.online).count();
     let peers: Vec<PeerDto> = raw_peers.iter().map(peer_to_dto).collect();
 
     Json(serde_json::json!({
         "items": results,
         "peers": peers,
         "online_peer_count": online_peer_count,
+        "family_mode_enabled": safety_policy.family_mode_enabled,
+        "family_hide_comments": safety_policy.family_hide_comments,
+        "family_disable_global_search": safety_policy.family_disable_global_search,
+        "safe_mode_default": safety_policy.safe_mode_default,
+        "wot_ranking_enabled": safety_policy.wot_ranking_enabled,
     }))
 }
 
@@ -2178,6 +2265,10 @@ async fn api_resolve_watch(
             provenance_original_creator: None,
             provenance_original_slug: None,
             remixed_from: vec![],
+            safety_blurred: false,
+            safety_labels: Vec::new(),
+            safety_reasons: Vec::new(),
+            wot_score: 0,
         };
         return (StatusCode::OK, Json(synthetic)).into_response();
     }
@@ -3317,13 +3408,21 @@ async fn api_social(
         .collect();
     let labeler = HeuristicAdvisoryLabeler;
 
-    let raw_comments = state
-        .daemon
-        .node()
-        .store()
-        .list_comments(&channel, &slug)
-        .await
-        .unwrap_or_default();
+    let safety_policy = state.daemon.node().load_safety_policy();
+    let hide_comments_family =
+        safety_policy.family_mode_enabled && safety_policy.family_hide_comments;
+
+    let raw_comments = if hide_comments_family {
+        Vec::new()
+    } else {
+        state
+            .daemon
+            .node()
+            .store()
+            .list_comments(&channel, &slug)
+            .await
+            .unwrap_or_default()
+    };
     let mut comments = Vec::with_capacity(raw_comments.len());
     for c in raw_comments {
         let cid = c.payload.comment_id;
@@ -3332,9 +3431,10 @@ async fn api_social(
             Some(m) => (m.handle.clone(), m.avatar_url.clone()),
             None => (format!("{}…", &author_hex[..12]), None),
         };
+        let is_channel_owner = localpeer_proto::is_channel_owner_comment(&c.author, &channel);
         // Non-ban invariant: direct subscriptions & channel owner ALWAYS bypass heuristic spam filters.
         let advisory_labels: Vec<String> =
-            if c.author == channel || c.author == self_ch || subs.contains(&c.author) {
+            if is_channel_owner || c.author == self_ch || subs.contains(&c.author) {
                 vec![]
             } else {
                 labeler
@@ -3351,6 +3451,7 @@ async fn api_social(
             "author": author_hex,
             "author_handle": author_handle,
             "author_avatar_url": author_avatar_url,
+            "is_channel_owner": is_channel_owner,
             "body_md": c.payload.body_md,
             "created_at": c.created_at,
             "pinned": pinned_id == Some(cid),
@@ -3402,9 +3503,11 @@ async fn api_social(
         "likes": likes,
         "dislikes": dislikes,
         "comments": comments,
-        "active_sponsors": sponsors,
-        "payment_links": payment_links,
+        "active_sponsors": if hide_comments_family { Vec::new() } else { sponsors },
+        "payment_links": if hide_comments_family { Vec::new() } else { payment_links },
         "is_owner": channel == state.daemon.node().channel_id(),
+        "family_mode_enabled": safety_policy.family_mode_enabled,
+        "comments_disabled_by_family_mode": hide_comments_family,
     }))
     .into_response()
 }
@@ -7926,4 +8029,303 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+// === v0.5.2 Zero-Server Safety Suite (Family PIN Mode, Composable Safety Labelers, Mute & Refusal Lists) ===
+
+fn safety_policy_redacted_json(policy: &localpeer_node::LocalSafetyPolicy) -> serde_json::Value {
+    let labelers: Vec<serde_json::Value> = policy
+        .subscribed_labelers
+        .iter()
+        .map(|env| {
+            serde_json::json!({
+                "author": env.author.to_hex(),
+                "list_name": env.payload.list_name,
+                "description": env.payload.description,
+                "entry_count": env.payload.entries.len(),
+                "seq": env.payload.seq,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "safe_mode_default": policy.safe_mode_default,
+        "wot_ranking_enabled": policy.wot_ranking_enabled,
+        "family_mode_enabled": policy.family_mode_enabled,
+        "has_family_pin": policy.has_family_pin(),
+        "family_allowlist": policy.family_allowlist,
+        "family_hide_comments": policy.family_hide_comments,
+        "family_disable_global_search": policy.family_disable_global_search,
+        "muted_channels": policy.muted_channels,
+        "refused_blobs": policy.refused_blobs,
+        "refused_phashes": policy.refused_phashes,
+        "subscribed_labelers": labelers,
+    })
+}
+
+async fn api_get_safety_policy(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let policy = state.daemon.node().load_safety_policy();
+    Json(safety_policy_redacted_json(&policy))
+}
+
+#[derive(Deserialize)]
+struct SaveSafetyPolicyReq {
+    safe_mode_default: Option<bool>,
+    wot_ranking_enabled: Option<bool>,
+    muted_channels: Option<Vec<String>>,
+    refused_blobs: Option<Vec<String>>,
+    refused_phashes: Option<Vec<String>>,
+}
+
+async fn api_save_safety_policy(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<SaveSafetyPolicyReq>,
+) -> impl IntoResponse {
+    let mut policy = state.daemon.node().load_safety_policy();
+    if policy.family_mode_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            "Unlock Family Mode with your PIN before modifying global safety settings",
+        )
+            .into_response();
+    }
+    if let Some(v) = req.safe_mode_default {
+        policy.safe_mode_default = v;
+    }
+    if let Some(v) = req.wot_ranking_enabled {
+        policy.wot_ranking_enabled = v;
+    }
+    if let Some(list) = req.muted_channels {
+        policy.muted_channels = localpeer_node::normalize_hex_list(list);
+    }
+    if let Some(list) = req.refused_blobs {
+        policy.refused_blobs = localpeer_node::normalize_hex_list(list);
+    }
+    if let Some(list) = req.refused_phashes {
+        policy.refused_phashes = localpeer_node::normalize_hex_list(list);
+    }
+    if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    Json(safety_policy_redacted_json(&policy)).into_response()
+}
+
+#[derive(Deserialize)]
+struct FamilyModeReq {
+    enable: bool,
+    pin: String,
+    #[serde(default)]
+    allowlist: Vec<String>,
+    #[serde(default = "default_true")]
+    hide_comments: bool,
+    #[serde(default = "default_true")]
+    disable_global_search: bool,
+}
+
+async fn api_set_family_mode(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<FamilyModeReq>,
+) -> impl IntoResponse {
+    let mut policy = state.daemon.node().load_safety_policy();
+    if req.enable {
+        if let Err(e) = policy.enable_family_mode(
+            &req.pin,
+            req.allowlist,
+            req.hide_comments,
+            req.disable_global_search,
+        ) {
+            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+        }
+    } else if let Err(e) = policy.disable_family_mode(&req.pin) {
+        return (StatusCode::FORBIDDEN, e.to_string()).into_response();
+    }
+    if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    Json(safety_policy_redacted_json(&policy)).into_response()
+}
+
+#[derive(Deserialize)]
+struct MuteChannelReq {
+    channel_id: String,
+    #[serde(default = "default_true")]
+    muted: bool,
+}
+
+async fn api_mute_channel(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<MuteChannelReq>,
+) -> impl IntoResponse {
+    let Ok(ch) = ChannelId::from_hex(req.channel_id.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid 64-hex channel_id").into_response();
+    };
+    let hex = ch.to_hex();
+    let mut policy = state.daemon.node().load_safety_policy();
+    if req.muted {
+        if !policy.muted_channels.contains(&hex) {
+            policy.muted_channels.push(hex);
+        }
+    } else {
+        policy.muted_channels.retain(|c| c != &hex);
+    }
+    if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    Json(safety_policy_redacted_json(&policy)).into_response()
+}
+
+#[derive(Deserialize)]
+struct RefuseBlobReq {
+    blob_hash: String,
+    #[serde(default = "default_true")]
+    refused: bool,
+}
+
+async fn api_refuse_blob(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<RefuseBlobReq>,
+) -> impl IntoResponse {
+    let Ok(bh) = BlobHash::from_hex(req.blob_hash.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid 64-hex blob_hash").into_response();
+    };
+    let hex = bh.to_hex();
+    let mut policy = state.daemon.node().load_safety_policy();
+    if req.refused {
+        if !policy.refused_blobs.contains(&hex) {
+            policy.refused_blobs.push(hex);
+        }
+    } else {
+        policy.refused_blobs.retain(|b| b != &hex);
+    }
+    if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    Json(safety_policy_redacted_json(&policy)).into_response()
+}
+
+#[derive(Deserialize)]
+struct ImportLabelerReq {
+    envelope_json: String,
+}
+
+async fn api_import_safety_labeler(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<ImportLabelerReq>,
+) -> impl IntoResponse {
+    let env: SignedEnvelope<localpeer_proto::SafetyLabelList> =
+        match serde_json::from_str(req.envelope_json.trim()) {
+            Ok(e) => e,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid SafetyLabelList JSON: {e}"),
+                )
+                    .into_response();
+            }
+        };
+    let mut policy = state.daemon.node().load_safety_policy();
+    if policy.family_mode_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            "Unlock Family Mode with your PIN before modifying Safety Labelers",
+        )
+            .into_response();
+    }
+    if let Err(e) = policy.import_signed_labeler(env) {
+        return (
+            StatusCode::BAD_REQUEST,
+            format!("SafetyLabelList signature verification failed: {e}"),
+        )
+            .into_response();
+    }
+    if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    Json(safety_policy_redacted_json(&policy)).into_response()
+}
+
+#[derive(Deserialize)]
+struct RemoveLabelerReq {
+    author: String,
+}
+
+async fn api_remove_safety_labeler(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<RemoveLabelerReq>,
+) -> impl IntoResponse {
+    let mut policy = state.daemon.node().load_safety_policy();
+    if policy.family_mode_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            "Unlock Family Mode with your PIN before modifying Safety Labelers",
+        )
+            .into_response();
+    }
+    policy.remove_labeler_by_author(&req.author);
+    if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    Json(safety_policy_redacted_json(&policy)).into_response()
+}
+
+#[derive(Deserialize)]
+struct SignLabelerReq {
+    list_name: String,
+    #[serde(default)]
+    description: String,
+    target_channel: Option<String>,
+    target_blob: Option<String>,
+    kind: String,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn api_sign_safety_labeler(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<SignLabelerReq>,
+) -> impl IntoResponse {
+    let Some(label_kind) = localpeer_proto::SafetyLabelKind::parse_loose(&req.kind) else {
+        return (StatusCode::BAD_REQUEST, "invalid safety label kind").into_response();
+    };
+    let mut entries = Vec::new();
+    if let Some(ch_raw) = req.target_channel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let Ok(ch) = ChannelId::from_hex(ch_raw) else {
+            return (StatusCode::BAD_REQUEST, "invalid target_channel hex").into_response();
+        };
+        entries.push(localpeer_proto::SafetyLabelEntry {
+            target: localpeer_proto::SafetyLabelTarget::Channel(ch),
+            kind: label_kind,
+            reason: req.reason.trim().to_string(),
+        });
+    }
+    if let Some(b_raw) = req.target_blob.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let Ok(bh) = BlobHash::from_hex(b_raw) else {
+            return (StatusCode::BAD_REQUEST, "invalid target_blob hex").into_response();
+        };
+        entries.push(localpeer_proto::SafetyLabelEntry {
+            target: localpeer_proto::SafetyLabelTarget::Blob(bh),
+            kind: label_kind,
+            reason: req.reason.trim().to_string(),
+        });
+    }
+    if entries.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "provide target_channel and/or target_blob",
+        )
+            .into_response();
+    }
+    let list = localpeer_proto::SafetyLabelList {
+        list_name: if req.list_name.trim().is_empty() {
+            "Community Safety Pack".to_string()
+        } else {
+            req.list_name.trim().to_string()
+        },
+        description: req.description.trim().to_string(),
+        entries,
+        seq: unix_now(),
+    };
+    match state.daemon.node().sign_safety_label_list(list) {
+        Ok(env) => Json(env).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }

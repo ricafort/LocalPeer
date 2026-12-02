@@ -331,6 +331,92 @@ impl SignablePayload for AdvisoryLabel {
     const TYPE_TAG: &'static str = "advisory_label";
 }
 
+/// Category carried by an opt-in community `SafetyLabelList` entry.
+///
+/// Why strictly advisory/local:
+/// Community labelers NEVER ban accounts globally; viewers choose which labeler public keys
+/// to subscribe to, and each viewer's device decides whether to blur, hide, or refuse co-seeding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyLabelKind {
+    /// Adult / explicit content (blurred by default when Safe Mode is enabled).
+    Nsfw,
+    /// Phishing links, malware payloads, or financial scam channels.
+    ScamPhishing,
+    /// Channel posing as another creator or brand without domain verification.
+    Impersonator,
+    /// Automated spam or synthetic slop flood.
+    Spam,
+    /// Client-side refusal entry (e.g., illegal content hashes a viewer refuses to view or co-seed).
+    RefusedContent,
+}
+
+impl SafetyLabelKind {
+    /// Canonical lowercase wire/UI slug for this safety label category.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nsfw => "nsfw",
+            Self::ScamPhishing => "scam_phishing",
+            Self::Impersonator => "impersonator",
+            Self::Spam => "spam",
+            Self::RefusedContent => "refused_content",
+        }
+    }
+
+    /// Parses common human/CLI aliases into a `SafetyLabelKind`.
+    pub fn parse_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "nsfw" | "adult" | "explicit" => Some(Self::Nsfw),
+            "scam" | "phishing" | "scam_phishing" | "malware" => Some(Self::ScamPhishing),
+            "impersonator" | "impersonation" | "fake" => Some(Self::Impersonator),
+            "spam" | "slop" => Some(Self::Spam),
+            "refused" | "refused_content" | "illegal" | "refuse" => Some(Self::RefusedContent),
+            _ => None,
+        }
+    }
+}
+
+/// Target identified by a composable `SafetyLabelEntry`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum SafetyLabelTarget {
+    /// Advisory label attached to a specific `ChannelId`.
+    Channel(ChannelId),
+    /// Advisory label or refusal attached to an exact `BLAKE3` media blob hash.
+    Blob(BlobHash),
+    /// Advisory label or refusal attached to a perceptual media hash (`pHash`).
+    PerceptualHash(PerceptualHash),
+}
+
+/// Single signed entry inside a community-curated `SafetyLabelList`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SafetyLabelEntry {
+    /// Target channel, BLAKE3 blob hash, or perceptual hash.
+    pub target: SafetyLabelTarget,
+    /// Advisory category (NSFW, scam/phishing, impersonator, spam, or refused content).
+    pub kind: SafetyLabelKind,
+    /// Human-readable transparency note explaining why this labeler applied the tag.
+    pub reason: String,
+}
+
+/// Opt-in, Ed25519-signed composable safety label feed published by any community steward,
+/// parent group, or security researcher (`VISION_AND_PRD.md` Zero-Server Safety Suite).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SafetyLabelList {
+    /// Human-readable name of the labeler pack (e.g., `"Open Family Safe Pack"`).
+    pub list_name: String,
+    /// Short description of this labeler's policy and scope.
+    pub description: String,
+    /// Signed label entries evaluated strictly on the subscribing viewer's own device.
+    pub entries: Vec<SafetyLabelEntry>,
+    /// Monotonic sequence number for list updates.
+    pub seq: u64,
+}
+
+impl SignablePayload for SafetyLabelList {
+    const TYPE_TAG: &'static str = "safety_label_list";
+}
+
 /// Scope targeted by a dynamic, hot-swappable `SponsorSlotManifest`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SponsorTarget {
