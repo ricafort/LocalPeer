@@ -207,7 +207,33 @@ pub struct AdvisoryLabel {
     pub label: String,               // e.g. "spam-link", "nsfw", "ai-slop"
     pub confidence_bps: u16,         // 0..=10000
 }
+
+/// Privacy-preserving, unlinkable swarm playback receipt (`v0.6.1`, domain `"localpeer/v1/view_receipt"`).
+///
+/// Privacy & Anti-Sybil design:
+/// - Signed by a per-video derived ephemeral Ed25519 key:
+///   `ephemeral_seed = BLAKE3_derive_key("localpeer/v1/unlinkable-view-key", viewer_root_seed || creator_id || creation_slug)`.
+/// - Rewatching the same video derives the exact same `author` (deduplicating cleanly to 1 unique view),
+///   while watching two different videos yields completely unrelated keys (zero cross-video surveillance)
+///   and the creator cannot link the key back to the viewer's real `ChannelId`.
+/// - Emitted ONLY after `>= 30s` of active playback (`>= 50%` for clips < 60s), NEVER by background auto-pinning,
+///   and fully disabled when the viewer enables "Watch Privately".
+/// - Bound to a `16-bit` BLAKE3 micro-PoW stamp (`pow_binding_bytes`) to deter zero-cost Sybil view farms.
+pub struct ViewReceipt {
+    pub creation_author: ChannelId,
+    pub creation_slug: String,
+    /// Optional month bucket (`YYYYMM`, e.g. `202612`) or `0` for lifetime-unique deduplication.
+    pub epoch_bucket: u32,
+    /// Verified playback seconds reached before emitting (`>= 30`, or `>= 50%` of short clip duration).
+    pub watch_secs: u32,
+    pub pow: Option<PowStamp>,
+}
 ```
+
+#### Direct Origin Telemetry (`iroh-blobs` `EventSender` + `--public-web`)
+- `LocalPeerNode` wires `iroh-blobs 0.105`'s non-blocking `EventSender` (`ConnectMode::Notify`, `RequestMode::NotifyLog`) to accumulate outbound bytes served per `(creation_slug, remote_endpoint_id, utc_day)` strictly in local SQLite (`video_direct_streams` / `video_view_stats`).
+- Counts `+1` **Direct P2P Stream** once per `(creation_slug, remote_endpoint_id, utc_day)` only when cumulative payload transferred meets `>= min(2 MiB, total_byte_len / 5)` (eliminating HTTP `206` range-window & scrubbing inflation).
+- `--public-web` increments **Web Portal Plays** per `(creation_slug, daily_salted_hash)` using an in-memory daily rotating random salt (never persisting raw IP addresses).
 
 ### 2.6 Sovereign Monetization & Proportional Copyright Disputes
 

@@ -58,6 +58,20 @@ LocalPeer uses **Two-Sided Zero-Surveillance Attribution**:
 1. **The Brand / Ad Company owns click & conversion truth (100% fraud-proof):** LocalPeer automatically appends clean UTM tags (`?utm_source=localpeer&utm_medium=creator&utm_campaign=...`) and shows your **Unique Promo Code**. The brand's own analytics & checkout server verifies every real click and sale — with **zero viewer spyware** and **zero fake clicks**.
 2. **Your Local LLM owns pricing, pitching & ROI reports (100% private on your GPU):** Click **Copy Brand Media Kit (Markdown)** or **Copy Local-LLM Pitch & Pricing Prompt** in **Studio → 5. Earn** (or connect Ollama/Claude via LocalPeer's 9 MCP tools) to price sponsor packages, match back-catalog `#topics` to brands, and analyze brand sales CSVs offline.
 
+### Q: How are video views counted on LocalPeer without a central server? Are they private and bot-proof?
+Unlike YouTube (which tracks every viewer through a central surveillance database and shows one mysterious black-box number full of autoplay noise), **LocalPeer uses Honest 3-Tier Privacy-Preserving View Analytics** inside **Studio → 3. Analytics** — designed for **everyday viewers, creators, AND brand sponsors**:
+
+| View Bucket Shown in Studio | What It Counts (Plain English) | How It Protects Viewer Privacy & Stops Fake Bots |
+| :--- | :--- | :--- |
+| **1. Direct P2P Streams** *(Served by You)* | Counts how many unique peer devices streamed real video data directly from your PC or 24/7 seedbox — plus total **Outbound Seeded (MB/GB)**. | Only counts a view after real video bytes transfer (`>= 2 MiB` or `>= 20%` of the file) and deduplicates **once per peer per 24 hours** — so scrubbing or multi-chunk streaming never inflates views. Stays 100% private on your own disk. |
+| **2. Swarm Views** *(30-Second Unlinkable Receipts)* | Counts real human plays across the **entire swarm** — including fans watching from **co-seeders** or your **Cloudflare R2 mirror** while your PC is asleep! | Fires **only** after a human watches `>= 30 seconds` (or `>= 50%` for short clips); background Auto-Pinning **never** counts as a view! Each receipt is signed by a **one-time unlinkable per-video key** derived locally + a tiny `16-bit` BLAKE3 anti-bot micro-PoW (~20 ms). Viewers can also toggle **Watch Privately** to send zero receipts. |
+| **3. Web Portal Plays** *(`--public-web`)* | Counts mobile/browser plays served through your optional `--public-web` portal. | Deduplicated using a rotating daily salted hash — **zero raw viewer IP addresses or cookies are ever stored**. |
+
+**Why Every Group Wins:**
+- **For Viewers:** Because every Swarm View Receipt uses a **unique unlinkable key per video**, nobody — not even the creator — can link a view back to your `@handle` or connect which two videos you watched! And **Watch Privately** turns view receipts completely off in 1 click.
+- **For Creators:** You finally see real **per-video views**, **total GB seeded outbound**, and how much reach your fan co-seeders & web portal bring in — automatically included in your **1-Click Brand Media Kit**.
+- **For Brand Sponsors:** Instead of guessing how many YouTube views were silent autoplay bots, sponsors see transparent, verifiable proof (**actual GB streamed + 30-second PoW-verified views + Ed25519 Likes/Comments/Subscribers + real UTM & Promo Code sales on their own server**).
+
 ### Q: Can I use Google AdSense, EthicalAds, or Carbon Ads with LocalPeer? How do I earn passive income?
 It depends on **which surface** your viewers are watching on — and LocalPeer keeps the boundary crystal-clear:
 

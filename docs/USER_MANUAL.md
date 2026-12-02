@@ -147,6 +147,12 @@ Click **+ Create** in the top bar (or open **Studio → 2. Content**):
 4. **Community & Human-to-Human Copyright Dispute Inbox (`Studio → 4. Community`):**
    - Heart, Pin, or thread-hide comments inside your own videos (thread-scoped living-room moderation; never bans any user globally).
    - Review and resolve signed peer-to-peer copyright notices directly creator-to-creator in the **Dispute Inbox**.
+5. **Honest 3-Tier View Analytics (`Studio → 3. Analytics`):**
+   - Because LocalPeer has **zero central tracking servers** and fans co-seed your videos for each other, LocalPeer gives you a **transparent breakdown** instead of a single black-box counter:
+     - **Direct P2P Streams & Outbound Seeded (MB/GB):** Real unique viewers who streamed video data directly from your PC or 24/7 seedbox (deduplicated once per peer per 24 hours after `>= 2 MiB` or `>= 20%` transferred — scrubbing never double-counts!).
+     - **Swarm Views (30-Second Unlinkable Receipts):** Real human plays across fan co-seeders and Cloudflare R2 mirrors (even when your PC was asleep!). Background Auto-Pinning never fakes a view, viewers can opt out anytime via **Watch Privately**, and unlinkable per-video keys mean nobody can ever track a viewer's watch history across videos.
+     - **Web Portal Plays (`--public-web`):** Privacy-preserving browser play counts deduplicated by a daily rotating salted hash (zero raw IPs or cookies stored).
+   - Your **Views**, **Outbound Seeded**, **Likes/Dislikes**, **Comments**, and **Verified Subscribers** flow straight into your **1-Click Brand Media Kit** (`Studio → 5. Earn`) so sponsors get verifiable, fraud-resistant proof alongside real UTM + Promo Code conversions!
 
 ---
 
