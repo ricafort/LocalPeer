@@ -2309,10 +2309,20 @@ struct ResolveYouTubeQuery {
     handle: String,
     #[serde(default)]
     t: u64,
+    /// Optional explicit `localpeer:@slug#tag` handle discovered in a YouTube channel or video description.
+    #[serde(default)]
+    lp_handle: String,
+    /// Optional explicit 64-hex LocalPeer `ChannelId` discovered via `localpeer://channel/<hex>`.
+    #[serde(default)]
+    lp_channel: String,
+    /// Optional explicit `<64-hex>/<64-hex>` target discovered via `localpeer://watch/...` or `#watch/...`.
+    #[serde(default)]
+    lp_watch: String,
 }
 
 /// Read-only loopback bridge for the MV3 LocalPeer Companion extension: matches a YouTube video ID,
-/// `UC...` channel ID, or `@handle` strictly against this node's local + discovered P2P catalog
+/// `UC...` channel ID, `@handle`, or explicit `localpeer:@slug#tag` / `localpeer://` bio link
+/// strictly against this node's local + discovered P2P catalog
 /// (100% offline — zero requests to YouTube or any central server).
 async fn api_resolve_youtube(
     State(state): State<Arc<UiState>>,
@@ -2326,6 +2336,31 @@ async fn api_resolve_youtube(
         .unwrap_or("127.0.0.1:4780");
     let app_base = format!("http://{host}");
 
+    let t_suffix = if q.t > 0 {
+        format!("&t={}", q.t)
+    } else {
+        String::new()
+    };
+
+    // 0. Explicit `localpeer://watch/<64-hex>/<64-hex>` or `#watch/...` link found in description.
+    let lp_watch = q.lp_watch.trim();
+    if let Some((creator_hex, blob_hex)) = lp_watch.split_once('/')
+        && is_hex64(creator_hex)
+        && is_hex64(blob_hex)
+    {
+        let c_low = creator_hex.to_ascii_lowercase();
+        let b_low = blob_hex.to_ascii_lowercase();
+        return Json(serde_json::json!({
+            "matched": true,
+            "match_kind": "video",
+            "creator_handle": format!("{}…", &c_low[..10]),
+            "watch_url": format!("{app_base}/?watch={c_low}/{b_low}{t_suffix}"),
+            "channel_url": format!("{app_base}/?channel={c_low}"),
+            "app_url": format!("{app_base}/"),
+        }))
+        .into_response();
+    }
+
     let known = collect_all_known_creations(&state).await;
     let video_id = normalize_youtube_video_id(&q.v);
 
@@ -2337,7 +2372,6 @@ async fn api_resolve_youtube(
                 .is_some_and(|m| m.eq_ignore_ascii_case(vid))
         })
     {
-        let t_suffix = if q.t > 0 { format!("&t={}", q.t) } else { String::new() };
         return Json(serde_json::json!({
             "matched": true,
             "match_kind": "video",
@@ -2345,6 +2379,66 @@ async fn api_resolve_youtube(
             "creator_handle": dto.creator_handle,
             "watch_url": format!("{app_base}/?watch={}/{}{t_suffix}", dto.creator, dto.blob),
             "channel_url": format!("{app_base}/?channel={}", dto.creator),
+            "app_url": format!("{app_base}/"),
+        }))
+        .into_response();
+    }
+
+    // 1b. Explicit `localpeer://channel/<64-hex>` declared in the creator's bio/description.
+    let lp_channel = q.lp_channel.trim();
+    if is_hex64(lp_channel) {
+        let ch_low = lp_channel.to_ascii_lowercase();
+        let meta = build_visual_meta_map(&state).await;
+        let handle_label = ChannelId::from_hex(&ch_low)
+            .ok()
+            .and_then(|cid| meta.get(&cid).map(|m| m.handle.clone()))
+            .unwrap_or_else(|| format!("{}…", &ch_low[..10]));
+        return Json(serde_json::json!({
+            "matched": true,
+            "match_kind": "channel",
+            "creator_handle": handle_label,
+            "channel_url": format!("{app_base}/?channel={ch_low}"),
+            "app_url": format!("{app_base}/"),
+        }))
+        .into_response();
+    }
+
+    // 1c. Explicit `localpeer:@slug#tag` handle declared in the creator's YouTube bio/description.
+    // Validate strictly to safe ASCII handle characters so hostile page text cannot inject query params.
+    let lp_handle_clean = q
+        .lp_handle
+        .trim()
+        .strip_prefix("localpeer:")
+        .unwrap_or(q.lp_handle.trim())
+        .trim();
+    if lp_handle_clean.starts_with('@')
+        && lp_handle_clean.contains('#')
+        && lp_handle_clean.len() <= 80
+        && lp_handle_clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '#' | '-' | '_' | '.'))
+    {
+        let meta = build_visual_meta_map(&state).await;
+        if let Some((ch, info)) = meta
+            .iter()
+            .find(|(_, m)| m.handle.eq_ignore_ascii_case(lp_handle_clean))
+        {
+            return Json(serde_json::json!({
+                "matched": true,
+                "match_kind": "channel",
+                "creator_handle": info.handle,
+                "channel_url": format!("{app_base}/?channel={}", ch.to_hex()),
+                "app_url": format!("{app_base}/"),
+            }))
+            .into_response();
+        }
+        // Not yet in local SQLite cache: deep-link directly into LocalPeer's DHT/mesh search for this handle.
+        let encoded = lp_handle_clean.replace('#', "%23");
+        return Json(serde_json::json!({
+            "matched": true,
+            "match_kind": "bio_handle",
+            "creator_handle": lp_handle_clean,
+            "channel_url": format!("{app_base}/?search={encoded}"),
             "app_url": format!("{app_base}/"),
         }))
         .into_response();

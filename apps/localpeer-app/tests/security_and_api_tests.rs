@@ -13,7 +13,7 @@ use localpeer_app::{
     serve_local_shell,
 };
 use localpeer_node::{NodeConfig, RelaySetting};
-use localpeerd::LocalDaemon;
+use localpeerd::{DaemonRpc, LocalDaemon};
 use tempfile::TempDir;
 
 #[test]
@@ -1121,6 +1121,130 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         .expect("live segs json");
     assert_eq!(live_segs["boosts"].as_array().map(|a| a.len()), Some(2));
     assert!(live_segs["online_viewers"].as_u64().unwrap_or(0) >= 1);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn browser_companion_resolves_bio_handles_channel_ids_and_enforces_origin_allowlist() {
+    let dir = TempDir::new().expect("tempdir");
+    let daemon = LocalDaemon::start(
+        "companioncreator".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+
+    let my_ch = daemon.node().channel_id().to_hex();
+    let my_handle = daemon.status().await.expect("status").handle;
+    let (addr, handle) = serve_local_shell(daemon, 0)
+        .await
+        .expect("serve studio shell");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Both Chrome (`chrome-extension://`) and Firefox (`moz-extension://`) companion origins
+    //    are allowlisted on read-only `/api/resolve-youtube`, while hostile web origins get 403.
+    let hostile = client
+        .get(format!("{base}/api/resolve-youtube?lp_channel={my_ch}"))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .expect("hostile resolve");
+    assert_eq!(hostile.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let ff_resp = client
+        .get(format!("{base}/api/resolve-youtube?lp_channel={my_ch}"))
+        .header("Origin", "moz-extension://12345678-1234-1234-1234-123456789abc")
+        .send()
+        .await
+        .expect("firefox resolve");
+    assert_eq!(ff_resp.status(), reqwest::StatusCode::OK);
+    let ff_json: serde_json::Value = ff_resp.json().await.expect("ff json");
+    assert_eq!(ff_json["matched"], true);
+    assert_eq!(ff_json["match_kind"], "channel");
+    assert!(
+        ff_json["channel_url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/?channel={my_ch}"))
+    );
+
+    // 2. Explicit `localpeer:@handle#tag` in YouTube bio resolves known local channel directly,
+    //    and unknown valid `@handle#tag` deep-links cleanly to `/?search=...`.
+    let known_handle_resp: serde_json::Value = client
+        .get(format!(
+            "{base}/api/resolve-youtube?lp_handle={}",
+            my_handle.replace('#', "%23")
+        ))
+        .header("Origin", "chrome-extension://abcdefghijklmnop")
+        .send()
+        .await
+        .expect("known handle")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(known_handle_resp["matched"], true);
+    assert_eq!(known_handle_resp["match_kind"], "channel");
+
+    let remote_handle_resp: serde_json::Value = client
+        .get(format!(
+            "{base}/api/resolve-youtube?lp_handle=localpeer:@indiecreator%23tzcz"
+        ))
+        .header("Origin", "chrome-extension://abcdefghijklmnop")
+        .send()
+        .await
+        .expect("remote handle")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(remote_handle_resp["matched"], true);
+    assert_eq!(remote_handle_resp["match_kind"], "bio_handle");
+    assert!(
+        remote_handle_resp["channel_url"]
+            .as_str()
+            .unwrap()
+            .contains("/?search=@indiecreator%23tzcz")
+    );
+
+    // 3. Explicit `lp_watch` preserves timestamp `&t=42`, while hostile XSS `lp_handle` is ignored.
+    let blob_hex = "b".repeat(64);
+    let watch_resp: serde_json::Value = client
+        .get(format!(
+            "{base}/api/resolve-youtube?lp_watch={my_ch}/{blob_hex}&t=42"
+        ))
+        .send()
+        .await
+        .expect("lp_watch")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(watch_resp["matched"], true);
+    assert_eq!(watch_resp["match_kind"], "video");
+    assert!(
+        watch_resp["watch_url"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("/?watch={my_ch}/{blob_hex}&t=42"))
+    );
+
+    let xss_resp: serde_json::Value = client
+        .get(format!(
+            "{base}/api/resolve-youtube?lp_handle=@evil%231234%26injected=1"
+        ))
+        .send()
+        .await
+        .expect("xss handle")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(xss_resp["matched"], false);
 
     handle.abort();
 }

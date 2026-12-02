@@ -5481,6 +5481,7 @@
         : "";
       const watchTarget = (qs.get("watch") || hashWatch || "").trim();
       const channelTarget = (qs.get("channel") || "").trim();
+      const searchTarget = (qs.get("search") || "").trim();
       const tSec = Math.max(0, parseInt(qs.get("t") || "0", 10) || 0);
 
       if (watchTarget) {
@@ -5495,6 +5496,14 @@
       }
       if (channelTarget) {
         await openChannelPage(channelTarget);
+        return;
+      }
+      if (searchTarget) {
+        const inp = document.getElementById("global-search");
+        if (inp) {
+          inp.value = searchTarget;
+          await runGlobalSearch();
+        }
         return;
       }
       if (window.location.hash === "#studio") {
