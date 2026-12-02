@@ -15,6 +15,7 @@ pub mod pow;
 pub mod recovery;
 pub mod safety;
 pub mod schema;
+pub mod wot_search;
 
 use thiserror::Error;
 
@@ -89,9 +90,14 @@ pub use safety::{
 };
 pub use schema::{
     AdvisoryLabel, CaptionTrack, ChannelProfile, ChannelRoutingMode, ChapterSegment, CommentEntry,
-    CreationManifest, CreationRef, DeviceSubKeyGrant, DeviceSubKeyRole, DisputeNotice, LicenseKind,
-    LifeboatClaim, LifeboatVerificationTier, LiveSegmentAnnouncement, MediaKind, MediaRendition,
-    MembershipPass, PaymentMethod, ReactionEntry, ReleaseArtifact, ReleaseManifest,
-    SafetyLabelEntry, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget, SignedBoost,
-    SponsorSlotManifest, SponsorTarget, SubscribeEntry, ThreadModerationList,
+    CreationManifest, CreationRef, CuratedLinkEntry, DeviceSubKeyGrant, DeviceSubKeyRole,
+    DisputeNotice, LicenseKind, LifeboatClaim, LifeboatVerificationTier, LiveSegmentAnnouncement,
+    MediaKind, MediaRendition, MembershipPass, PaymentMethod, ReactionEntry, ReleaseArtifact,
+    ReleaseManifest, SafetyLabelEntry, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget,
+    SearchPackManifest, SignedBoost, SponsorSlotManifest, SponsorTarget, SubscribeEntry,
+    ThreadModerationList,
+};
+pub use wot_search::{
+    MAX_CURATED_SNIPPET_CHARS, MAX_CURATED_TITLE_CHARS, MAX_CURATED_URL_CHARS, WotTrustTier,
+    canonicalize_curated_url, curated_link_id, score_curated_link, wot_trust_weight,
 };

@@ -92,3 +92,126 @@ AV1 Encoding Speed vs Bitrate
     assert_eq!(scam.len(), 1);
     assert_eq!(scam[0].label, "spam-link");
 }
+
+#[test]
+fn offline_tantivy_knowledge_pack_builds_mounts_and_queries_fast() {
+    use localpeer_ai::{
+        KnowledgeDoc, MountedKnowledgePack, build_knowledge_pack_from_path,
+        build_knowledge_pack_zip, search_curated_links_wot,
+    };
+    use localpeer_proto::{
+        CuratedLinkEntry, SignedEnvelope, SigningIdentity, WotTrustTier, curated_link_id,
+    };
+
+    let tmp = std::env::temp_dir().join(format!(
+        "lp-ai-pack-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let docs_dir = tmp.join("docs");
+    std::fs::create_dir_all(&docs_dir).unwrap();
+    std::fs::write(
+        docs_dir.join("iroh-quic.md"),
+        "# Iroh 1.5 QUIC Hole Punching\n\nIroh establishes encrypted peer-to-peer QUIC connections directly between public keys without central servers.",
+    )
+    .unwrap();
+    std::fs::write(
+        docs_dir.join("blake3-streaming.md"),
+        "# BLAKE3 Verified Chunk Streaming\n\nEvery 16 KiB slice is verified against its Merkle root so untrusted mirrors can never tamper with video bytes.",
+    )
+    .unwrap();
+
+    // 1. Compile local Markdown folder into a compressed read-only tantivy `.zip` Knowledge Pack.
+    let zip_path = tmp.join("rust-p2p-pack.zip");
+    let (doc_count, byte_len) = build_knowledge_pack_from_path(
+        &docs_dir,
+        Some("https://docs.example.org"),
+        &zip_path,
+    )
+    .expect("build pack from dir");
+    assert_eq!(doc_count, 2);
+    assert!(byte_len > 0);
+
+    // 2. Extract and mount read-only, then verify instant offline BM25 search!
+    let mount_dir = tmp.join("mounted");
+    let mounted = MountedKnowledgePack::extract_and_mount(
+        &zip_path,
+        &mount_dir,
+        "rust-p2p-pack",
+        "Rust P2P Offline Docs",
+    )
+    .expect("mount pack");
+    let hits = mounted.search("QUIC hole punching", 5).expect("search pack");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Iroh 1.5 QUIC Hole Punching");
+    assert_eq!(hits[0].url, "https://docs.example.org/iroh-quic.md");
+
+    // 3. Also test direct KnowledgeDoc slice compilation.
+    let zip2 = tmp.join("direct.zip");
+    let (c2, _) = build_knowledge_pack_zip(
+        &[KnowledgeDoc {
+            url: "https://example.org/tantivy".to_string(),
+            title: "Tantivy 0.27 Rust Search".to_string(),
+            body: "Sub-10ms local BM25 search engine written in pure Rust.".to_string(),
+            tags: vec!["rust".to_string(), "search".to_string()],
+        }],
+        &zip2,
+    )
+    .expect("build direct pack");
+    assert_eq!(c2, 1);
+
+    // 4. Web-of-Trust Curated Link Search filters out Unknown SEO spammer by default.
+    let trusted = SigningIdentity::from_seed([0xA1; 32]);
+    let spammer = SigningIdentity::from_seed([0xA2; 32]);
+    let good_url = "https://docs.rs/iroh/latest/iroh";
+    let spam_url = "https://seo-slop.example/iroh-free-download";
+    let env_good = SignedEnvelope::sign(
+        &trusted,
+        1_765_000_000,
+        CuratedLinkEntry {
+            link_id: curated_link_id(good_url),
+            url: good_url.to_string(),
+            title: "Iroh Official Documentation".to_string(),
+            snippet: "Clean Rust P2P reference".to_string(),
+            tags: vec!["rust".to_string(), "iroh".to_string()],
+            endorsed: true,
+            seq: 1,
+        },
+    )
+    .unwrap();
+    let env_spam = SignedEnvelope::sign(
+        &spammer,
+        1_765_000_000,
+        CuratedLinkEntry {
+            link_id: curated_link_id(spam_url),
+            url: spam_url.to_string(),
+            title: "Iroh Official Documentation Free Download SEO".to_string(),
+            snippet: "Click here iroh rust iroh rust".to_string(),
+            tags: vec!["iroh".to_string()],
+            endorsed: true,
+            seq: 1,
+        },
+    )
+    .unwrap();
+
+    let wot_hits = search_curated_links_wot(
+        &[env_good, env_spam],
+        "iroh documentation",
+        10,
+        false,
+        |author| {
+            if *author == trusted.channel_id() {
+                WotTrustTier::DirectSubscription
+            } else {
+                WotTrustTier::Unknown
+            }
+        },
+    )
+    .expect("wot search");
+    assert_eq!(wot_hits.len(), 1);
+    assert_eq!(wot_hits[0].url, good_url);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

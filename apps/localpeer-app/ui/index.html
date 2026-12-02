@@ -750,6 +750,8 @@
         <div id="search-banner" class="muted" style="margin-bottom:12px;display:none"></div>
         <div id="live-now-strip" class="live-strip"></div>
         <div id="online-peers-strip" class="peer-strip"></div>
+        <!-- v0.6.0 Web-of-Trust Curated Links & Offline tantivy Knowledge Pack Hits -->
+        <div id="wot-knowledge-results" class="card" style="display:none;margin-bottom:14px;border-color:rgba(34,211,238,0.35)"></div>
         <div id="discover-grid" class="video-grid"></div>
 
         <details class="advanced">
@@ -1928,6 +1930,50 @@
           <div class="muted" id="device-sync-status" style="margin-top:8px"></div>
         </div>
 
+        <div class="card" style="border-color:rgba(16,185,129,0.4)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>Web-of-Trust Curated Links &amp; Offline <code>tantivy</code> Knowledge Packs (<code>v0.6.0</code>)</h3>
+            <span class="pill" id="wot-packs-pill">0 Packs · 0 Links</span>
+          </div>
+          <p class="muted" style="margin-top:4px">
+            P2P search without scraping the web or burning your home IP: sign human-curated web links ranked strictly by your Ed25519 follow graph, and compile or install read-only BLAKE3 <code>tantivy</code> Knowledge Packs for <strong>&lt;10 ms</strong> offline docs search right inside the main Search bar.
+          </p>
+          <div style="margin-top:10px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+            <strong style="font-size:13.5px">1. Endorse a High-Signal Link (Signed Human Web-of-Trust)</strong>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input id="wot-link-url" placeholder="https://docs.rs/iroh/latest/iroh/" style="flex:2;min-width:220px" />
+              <input id="wot-link-title" placeholder="Title (e.g. Iroh 1.5 Official Rust Docs)" style="flex:2;min-width:200px" />
+            </div>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input id="wot-link-snippet" placeholder="Human note: why is this worth reading?" style="flex:2;min-width:220px" />
+              <input id="wot-link-tags" placeholder="Tags (e.g. rust, p2p, docs)" style="flex:1;min-width:140px" />
+              <button class="btn sm" id="btn-wot-endorse">Endorse Link</button>
+            </div>
+          </div>
+          <div style="margin-top:10px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+            <strong style="font-size:13.5px">2. Build &amp; Seed an Offline <code>tantivy</code> Knowledge Pack (100% Local)</strong>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input id="pack-source-path" placeholder="Local folder of .md / .txt / .jsonl docs (e.g. D:\Docs\rust-guide)" style="flex:2;min-width:240px" />
+              <input id="pack-slug-in" placeholder="Pack slug (e.g. rust-guide-2026)" style="flex:1;min-width:150px" />
+            </div>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input id="pack-title-in" placeholder="Pack title (e.g. Rust Offline Engineering Docs)" style="flex:2;min-width:200px" />
+              <input id="pack-base-url" placeholder="Optional reference base URL (https://...)" style="flex:1;min-width:170px" />
+              <button class="btn sm" id="btn-pack-build">Build &amp; Seed Pack</button>
+            </div>
+          </div>
+          <div style="margin-top:10px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+            <strong style="font-size:13.5px">3. Install a Signed Knowledge Pack Over P2P (<code>iroh-blobs</code>)</strong>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <textarea id="pack-install-json" rows="2" class="mono" placeholder="Paste Ed25519-signed SearchPackManifest JSON..." style="flex:2;min-width:240px"></textarea>
+              <input id="pack-install-peer" class="mono" placeholder="Optional peer ticket / ChannelId" style="flex:1;min-width:180px" />
+              <button class="btn secondary sm" id="btn-pack-install">Verify &amp; Install Pack</button>
+            </div>
+          </div>
+          <div class="muted" id="wot-action-status" style="margin-top:8px"></div>
+          <pre id="wot-signed-output" class="mono" style="display:none;margin-top:8px;padding:10px;border-radius:8px;background:var(--surface);border:1px solid var(--border);font-size:11px;max-height:160px;overflow:auto"></pre>
+        </div>
+
         <div class="card" style="border-color:rgba(34,211,238,0.35)">
           <h3>Storage Vault Manager &amp; Co-Seeding Disk Budget</h3>
           <div class="muted" id="vault-summary-line" style="margin-top:4px">Loading storage breakdown...</div>
@@ -3043,6 +3089,7 @@
       }
 
       renderPeersStrip(data.peers || [], data.online_peer_count || 0);
+      await renderWotKnowledgeSearch(q);
 
       const grid = document.getElementById("discover-grid");
       grid.innerHTML = "";
@@ -6118,6 +6165,7 @@
       await loadSocialAnnounceConfig();
       await loadSafetyPolicy();
       await loadDeviceSyncSubkeys();
+      await loadWotSummary();
     }
 
     function updateMirrorModeVisibility() {
@@ -6770,6 +6818,155 @@
         await loadDeviceSyncSubkeys();
       } catch (e) {
         if (out) { out.style.color = "#f59e0b"; out.textContent = "Authorize failed: " + e.message; }
+      }
+    });
+
+    // === v0.6.0 Web-of-Trust Curated Links & Offline tantivy Knowledge Packs ===
+    async function loadWotSummary() {
+      try {
+        const res = await fetch("/api/wot/search?q=&limit=1");
+        if (!res.ok) return;
+        const data = await res.json();
+        const pill = document.getElementById("wot-packs-pill");
+        if (pill) {
+          pill.textContent = `${data.pack_count || 0} Pack(s) · ${data.link_count || 0} Link(s)`;
+          pill.className = (data.pack_count > 0 || data.link_count > 0) ? "pill online" : "pill";
+        }
+      } catch {}
+    }
+
+    async function renderWotKnowledgeSearch(q) {
+      const box = document.getElementById("wot-knowledge-results");
+      if (!box) return;
+      const trimmed = (q || "").trim();
+      if (!trimmed) {
+        box.style.display = "none";
+        box.innerHTML = "";
+        return;
+      }
+      try {
+        const res = await fetch(`/api/wot/search?q=${encodeURIComponent(trimmed)}&limit=6`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const links = data.links || [];
+        const hits = data.knowledge_hits || [];
+        if (!links.length && !hits.length) {
+          box.style.display = "none";
+          box.innerHTML = "";
+          return;
+        }
+        let html = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:13.5px">Web-of-Trust Curated Links &amp; Offline Knowledge Packs</strong>
+          <span class="pill online" style="font-size:11px">${data.query_ms} ms local · 0 web scraping</span>
+        </div>`;
+        if (links.length) {
+          html += `<div style="margin-bottom:8px"><div class="muted" style="font-size:11.5px;margin-bottom:4px">CURATED LINKS (WEB-OF-TRUST)</div>`;
+          for (const l of links) {
+            html += `<div style="padding:7px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:6px">
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <a href="${safeHref(l.url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;color:var(--cyan);text-decoration:none">${escapeHtml(l.title)} ↗</a>
+                <span class="pill" style="font-size:11px">${escapeHtml(l.trust_tier)}${l.endorser_count > 1 ? ` · ${l.endorser_count} curators` : ""}</span>
+              </div>
+              ${l.snippet ? `<div class="muted" style="font-size:12px;margin-top:3px">${escapeHtml(l.snippet)}</div>` : ""}
+              <div class="muted mono" style="font-size:11px;margin-top:2px">${escapeHtml(l.url)}</div>
+            </div>`;
+          }
+          html += `</div>`;
+        }
+        if (hits.length) {
+          html += `<div><div class="muted" style="font-size:11.5px;margin-bottom:4px">OFFLINE KNOWLEDGE PACKS (TANTIVY SHARDS)</div>`;
+          for (const h of hits) {
+            const href = /^https?:\/\//i.test(h.url) ? `<a href="${safeHref(h.url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;color:var(--emerald);text-decoration:none">${escapeHtml(h.title)} ↗</a>` : `<strong style="color:var(--emerald)">${escapeHtml(h.title)}</strong>`;
+            html += `<div style="padding:7px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:6px">
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">${href}<span class="pill" style="font-size:11px">${escapeHtml(h.pack_title)}</span></div>
+              ${h.snippet ? `<div class="muted" style="font-size:12px;margin-top:3px">${escapeHtml(h.snippet)}</div>` : ""}
+              <div class="muted mono" style="font-size:11px;margin-top:2px">${escapeHtml(h.url)}</div>
+            </div>`;
+          }
+          html += `</div>`;
+        }
+        box.innerHTML = html;
+        box.style.display = "block";
+      } catch {}
+    }
+
+    document.getElementById("btn-wot-endorse")?.addEventListener("click", async () => {
+      const out = document.getElementById("wot-action-status");
+      const pre = document.getElementById("wot-signed-output");
+      const url = (document.getElementById("wot-link-url")?.value || "").trim();
+      const title = (document.getElementById("wot-link-title")?.value || "").trim();
+      const snippet = (document.getElementById("wot-link-snippet")?.value || "").trim();
+      const tags = (document.getElementById("wot-link-tags")?.value || "").split(",").map((s) => s.trim()).filter(Boolean);
+      try {
+        const res = await fetch("/api/wot/links/endorse", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, title, snippet, tags }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const env = await res.json();
+        document.getElementById("wot-link-url").value = "";
+        document.getElementById("wot-link-title").value = "";
+        document.getElementById("wot-link-snippet").value = "";
+        if (out) { out.style.color = "var(--emerald)"; out.textContent = `Endorsed "${env.payload.title}"! Now searchable in the top Search bar.`; }
+        if (pre) { pre.style.display = "block"; pre.textContent = JSON.stringify(env, null, 2); }
+        await loadWotSummary();
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Endorse failed: " + e.message; }
+      }
+    });
+
+    document.getElementById("btn-pack-build")?.addEventListener("click", async () => {
+      const out = document.getElementById("wot-action-status");
+      const pre = document.getElementById("wot-signed-output");
+      if (out) { out.style.color = "var(--cyan)"; out.textContent = "Compiling offline tantivy Knowledge Pack & seeding via iroh-blobs..."; }
+      try {
+        const res = await fetch("/api/wot/packs/build", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_path: (document.getElementById("pack-source-path")?.value || "").trim(),
+            pack_slug: (document.getElementById("pack-slug-in")?.value || "").trim(),
+            title: (document.getElementById("pack-title-in")?.value || "").trim(),
+            base_url: (document.getElementById("pack-base-url")?.value || "").trim() || null,
+            source_license: "MIT OR Apache-2.0",
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const env = await res.json();
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = `Published & mounted Knowledge Pack "${env.payload.title}" (${env.payload.doc_count} docs, BLAKE3 ${env.payload.archive_blob.slice(0, 16)}…)! Copy the signed manifest JSON below to share.`;
+        }
+        if (pre) { pre.style.display = "block"; pre.textContent = JSON.stringify(env, null, 2); }
+        await loadWotSummary();
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Pack build failed: " + e.message; }
+      }
+    });
+
+    document.getElementById("btn-pack-install")?.addEventListener("click", async () => {
+      const out = document.getElementById("wot-action-status");
+      const manifest_json = (document.getElementById("pack-install-json")?.value || "").trim();
+      const peer_ticket = (document.getElementById("pack-install-peer")?.value || "").trim();
+      if (!manifest_json) return;
+      if (out) { out.style.color = "var(--cyan)"; out.textContent = "Verifying signature, fetching BLAKE3 shard & mounting read-only tantivy index..."; }
+      try {
+        const res = await fetch("/api/wot/packs/install", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ manifest_json, peer_ticket: peer_ticket || null }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const rep = await res.json();
+        document.getElementById("pack-install-json").value = "";
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = `Installed & mounted "${rep.title}" (${rep.doc_count} docs)! Search it offline anytime from the top Search bar.`;
+        }
+        await loadWotSummary();
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Pack install failed: " + e.message; }
       }
     });
 

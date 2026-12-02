@@ -480,6 +480,14 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/device-sync/devices", get(api_device_sync_list_devices))
         .route("/api/device-sync/devices/authorize", post(api_device_sync_authorize_device))
         .route("/api/device-sync/devices/revoke", post(api_device_sync_revoke_device))
+        .route("/api/wot/search", get(api_wot_search))
+        .route("/api/wot/links", get(api_wot_list_links))
+        .route("/api/wot/links/endorse", post(api_wot_endorse_link))
+        .route("/api/wot/links/retract", post(api_wot_retract_link))
+        .route("/api/wot/links/import", post(api_wot_import_links))
+        .route("/api/wot/packs", get(api_wot_list_packs))
+        .route("/api/wot/packs/build", post(api_wot_build_pack))
+        .route("/api/wot/packs/install", post(api_wot_install_pack))
         .merge(upload_routes)
         .layer(middleware::from_fn(security_middleware))
         .with_state(state)
@@ -8523,5 +8531,299 @@ async fn api_device_sync_revoke_device(
         }))
         .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+// === v0.6.0 Web-of-Trust Curated Links & Swarm-Seeded Offline Knowledge Packs APIs ===
+
+#[derive(Deserialize)]
+struct WotSearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    include_unverified: bool,
+    #[serde(default = "default_wot_limit")]
+    limit: usize,
+}
+
+fn default_wot_limit() -> usize {
+    12
+}
+
+async fn api_wot_search(
+    State(state): State<Arc<UiState>>,
+    Query(query): Query<WotSearchQuery>,
+) -> impl IntoResponse {
+    let safety = state.daemon.node().load_safety_policy();
+    if safety.family_mode_enabled && safety.family_disable_global_search {
+        return Json(serde_json::json!({
+            "links": [],
+            "knowledge_hits": [],
+            "query_ms": 0.0,
+            "pack_count": 0,
+            "link_count": 0,
+            "family_mode_blocked": true,
+        }))
+        .into_response();
+    }
+
+    let t0 = std::time::Instant::now();
+    let node = state.daemon.node();
+    let self_ch = node.channel_id();
+    let links = node.list_curated_links();
+    let packs = node.list_search_packs();
+    let limit = query.limit.clamp(1, 50);
+
+    let (direct_subs, two_hop) = node.wot_follow_graph().await;
+    let curated_hits = localpeer_ai::search_curated_links_wot(
+        &links,
+        &query.q,
+        limit,
+        query.include_unverified,
+        |author| localpeer_node::resolve_wot_tier(&self_ch, &direct_subs, &two_hop, author),
+    )
+    .unwrap_or_default();
+
+    let mut knowledge_hits = Vec::new();
+    let q_trimmed = query.q.trim();
+    if !q_trimmed.is_empty() {
+        let data_dir = node.data_dir();
+        for env in &packs {
+            let zip_path = localpeer_node::search_pack_zip_path(data_dir, &env.payload);
+            if !zip_path.exists() {
+                continue;
+            }
+            let mount_dir = localpeer_node::search_pack_mount_dir(data_dir, &env.payload);
+            if let Ok(pack) = localpeer_ai::MountedKnowledgePack::extract_and_mount(
+                &zip_path,
+                &mount_dir,
+                &env.payload.pack_slug,
+                &env.payload.title,
+            ) && let Ok(mut hits) = pack.search(q_trimmed, limit)
+            {
+                knowledge_hits.append(&mut hits);
+            }
+        }
+        knowledge_hits.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        knowledge_hits.truncate(limit);
+    }
+
+    let query_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    Json(serde_json::json!({
+        "links": curated_hits,
+        "knowledge_hits": knowledge_hits,
+        "query_ms": (query_ms * 100.0).round() / 100.0,
+        "pack_count": packs.len(),
+        "link_count": links.iter().filter(|l| l.payload.endorsed).count(),
+    }))
+    .into_response()
+}
+
+async fn api_wot_list_links(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let links = state.daemon.node().list_curated_links();
+    Json(serde_json::json!({ "links": links }))
+}
+
+#[derive(Deserialize)]
+struct EndorseLinkReq {
+    url: String,
+    title: String,
+    #[serde(default)]
+    snippet: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+async fn api_wot_endorse_link(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<EndorseLinkReq>,
+) -> impl IntoResponse {
+    match state
+        .daemon
+        .node()
+        .endorse_curated_link(&req.url, req.title, req.snippet, req.tags)
+    {
+        Ok(env) => Json(env).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RetractLinkReq {
+    link_id: String,
+}
+
+async fn api_wot_retract_link(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<RetractLinkReq>,
+) -> impl IntoResponse {
+    let Ok(bh) = BlobHash::from_hex(req.link_id.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid 64-hex link_id").into_response();
+    };
+    match state.daemon.node().retract_curated_link(bh) {
+        Ok(env) => Json(env).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImportLinksReq {
+    envelopes_json: String,
+}
+
+async fn api_wot_import_links(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<ImportLinksReq>,
+) -> impl IntoResponse {
+    let trimmed = req.envelopes_json.trim();
+    let parsed: Vec<SignedEnvelope<localpeer_proto::CuratedLinkEntry>> =
+        if trimmed.starts_with('[') {
+            match serde_json::from_str(trimmed) {
+                Ok(v) => v,
+                Err(e) => {
+                    return (StatusCode::BAD_REQUEST, format!("invalid curated links JSON array: {e}"))
+                        .into_response();
+                }
+            }
+        } else {
+            match serde_json::from_str::<SignedEnvelope<localpeer_proto::CuratedLinkEntry>>(trimmed) {
+                Ok(one) => vec![one],
+                Err(e) => {
+                    return (StatusCode::BAD_REQUEST, format!("invalid curated link JSON: {e}"))
+                        .into_response();
+                }
+            }
+        };
+    match state.daemon.node().import_curated_links(parsed) {
+        Ok(merged) => Json(serde_json::json!({ "merged": merged })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+async fn api_wot_list_packs(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let packs = state.daemon.node().list_search_packs();
+    Json(serde_json::json!({ "packs": packs }))
+}
+
+#[derive(Deserialize)]
+struct BuildPackReq {
+    source_path: String,
+    pack_slug: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    topics: Vec<String>,
+    #[serde(default)]
+    source_license: String,
+}
+
+async fn api_wot_build_pack(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<BuildPackReq>,
+) -> impl IntoResponse {
+    let src = PathBuf::from(req.source_path.trim());
+    if !src.exists() {
+        return (StatusCode::BAD_REQUEST, "source_path does not exist").into_response();
+    }
+    let node = state.daemon.node();
+    let tmp_zip = node
+        .data_dir()
+        .join(localpeer_node::SEARCH_PACKS_DIR)
+        .join(format!("build-{}.zip", unix_now()));
+    let (doc_count, _bytes) = match localpeer_ai::build_knowledge_pack_from_path(
+        &src,
+        req.base_url.as_deref(),
+        &tmp_zip,
+    ) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+    let pub_res = node
+        .publish_search_pack(
+            req.pack_slug,
+            req.title,
+            req.description,
+            req.topics,
+            req.source_license,
+            doc_count,
+            &tmp_zip,
+        )
+        .await;
+    let _ = tokio::fs::remove_file(&tmp_zip).await;
+    match pub_res {
+        Ok(env) => {
+            // Pre-mount read-only immediately so search is instant on first query.
+            let zip_path = localpeer_node::search_pack_zip_path(node.data_dir(), &env.payload);
+            let mount_dir = localpeer_node::search_pack_mount_dir(node.data_dir(), &env.payload);
+            let _ = localpeer_ai::MountedKnowledgePack::extract_and_mount(
+                &zip_path,
+                &mount_dir,
+                &env.payload.pack_slug,
+                &env.payload.title,
+            );
+            Json(env).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstallPackReq {
+    manifest_json: String,
+    #[serde(default)]
+    peer_ticket: Option<String>,
+}
+
+async fn api_wot_install_pack(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<InstallPackReq>,
+) -> impl IntoResponse {
+    let env: SignedEnvelope<localpeer_proto::SearchPackManifest> =
+        match serde_json::from_str(req.manifest_json.trim()) {
+            Ok(e) => e,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid SearchPackManifest JSON: {e}"),
+                )
+                    .into_response();
+            }
+        };
+    let node = state.daemon.node();
+    match node
+        .install_search_pack(env.clone(), req.peer_ticket.as_deref())
+        .await
+    {
+        Ok(zip_path) => {
+            let mount_dir = localpeer_node::search_pack_mount_dir(node.data_dir(), &env.payload);
+            if let Err(e) = localpeer_ai::MountedKnowledgePack::extract_and_mount(
+                &zip_path,
+                &mount_dir,
+                &env.payload.pack_slug,
+                &env.payload.title,
+            ) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("pack extracted/mounted with error: {e}"),
+                )
+                    .into_response();
+            }
+            Json(serde_json::json!({
+                "installed": true,
+                "pack_slug": env.payload.pack_slug,
+                "title": env.payload.title,
+                "doc_count": env.payload.doc_count,
+                "archive_blob": env.payload.archive_blob.to_hex(),
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }

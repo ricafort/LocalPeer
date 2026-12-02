@@ -565,3 +565,57 @@ fn device_subkey_grant_signs_revokes_and_pairing_sas_is_deterministic() {
     assert_eq!(sas_a.len(), 4);
     assert!(sas_a.chars().all(|c| c.is_ascii_digit()));
 }
+
+#[test]
+fn curated_link_canonicalization_and_wot_search_scoring() {
+    use localpeer_proto::{
+        CuratedLinkEntry, SearchPackManifest, WotTrustTier, canonicalize_curated_url,
+        curated_link_id, score_curated_link, wot_trust_weight,
+    };
+
+    // 1. Canonical URL validation rejects dangerous schemes and strips fragments / trailing slash.
+    assert!(canonicalize_curated_url("javascript:alert(1)").is_err());
+    assert!(canonicalize_curated_url("file:///etc/passwd").is_err());
+    let u1 = canonicalize_curated_url("https://docs.rs/iroh/latest/iroh/#overview").unwrap();
+    let u2 = canonicalize_curated_url("https://docs.rs/iroh/latest/iroh/").unwrap();
+    assert_eq!(u1, u2);
+    assert_eq!(curated_link_id(&u1), curated_link_id(&u2));
+
+    // 2. Web-of-Trust scoring blocks Unknown SEO spam by default (weight 0.0 -> None).
+    assert_eq!(wot_trust_weight(WotTrustTier::Unknown), 0.0);
+    assert!(score_curated_link(99.0, WotTrustTier::Unknown, false).is_none());
+    assert!(score_curated_link(99.0, WotTrustTier::Unknown, true).is_some());
+    assert!(
+        score_curated_link(1.0, WotTrustTier::DirectSubscription, false).unwrap()
+            > score_curated_link(1.0, WotTrustTier::TwoHopEndorsed { endorser_count: 2 }, false)
+                .unwrap()
+    );
+
+    // 3. CuratedLinkEntry and SearchPackManifest sign & verify cleanly.
+    let curator = test_identity(0x88);
+    let link = CuratedLinkEntry {
+        link_id: curated_link_id(&u1),
+        url: u1,
+        title: "Iroh 1.5 Official Rust Docs".to_string(),
+        snippet: "Direct QUIC P2P networking in Rust".to_string(),
+        tags: vec!["rust".to_string(), "p2p".to_string()],
+        endorsed: true,
+        seq: 1,
+    };
+    let link_env = SignedEnvelope::sign(&curator, 1_765_000_000, link).unwrap();
+    link_env.verify().unwrap();
+
+    let pack = SearchPackManifest {
+        pack_slug: "rust-docs-2026".to_string(),
+        title: "Rust Offline Docs".to_string(),
+        description: "Compiled tantivy shard".to_string(),
+        topics: vec!["rust".to_string()],
+        doc_count: 100,
+        archive_blob: BlobHash::of_bytes(b"synthetic-zip"),
+        byte_len: 13,
+        published_at: 1_765_000_000,
+        source_license: "MIT OR Apache-2.0".to_string(),
+    };
+    let pack_env = SignedEnvelope::sign(&curator, 1_765_000_000, pack).unwrap();
+    pack_env.verify().unwrap();
+}

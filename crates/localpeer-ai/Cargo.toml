@@ -11,6 +11,8 @@ description = "Local-first tantivy search, Whisper .vtt captioning, chapter sugg
 [dependencies]
 localpeer-proto.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tantivy.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+zip.workspace = true

@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "Headless 24/7 LocalPeer seedbox daemon exposing CLI commands, irpc 1.0 remote control, and an MCP server."
 
 [dependencies]
+localpeer-ai.workspace = true
 localpeer-proto.workspace = true
 localpeer-node.workspace = true
 localpeer-bridge.workspace = true

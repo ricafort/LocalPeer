@@ -1095,3 +1095,159 @@ async fn zero_server_multi_device_sync_lpsync_p2p_pairing_and_subkey_revocation(
     laptop.shutdown().await.unwrap();
     backup_node.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn v060_wot_curated_links_and_swarm_seeded_knowledge_pack_p2p_sync() {
+    use localpeer_ai::{
+        KnowledgeDoc, MountedKnowledgePack, build_knowledge_pack_zip, search_curated_links_wot,
+    };
+    use localpeer_node::{ReplicaStore, resolve_wot_tier, search_pack_mount_dir};
+
+    let curator_dir = TempDir::new().unwrap();
+    let viewer_dir = TempDir::new().unwrap();
+    let spammer_dir = TempDir::new().unwrap();
+
+    let curator = LocalDaemon::start(
+        "rust_curator".to_string(),
+        NodeConfig {
+            data_dir: curator_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start curator");
+
+    let viewer = LocalDaemon::start(
+        "offline_viewer".to_string(),
+        NodeConfig {
+            data_dir: viewer_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start viewer");
+
+    let spammer = LocalDaemon::start(
+        "seo_spammer".to_string(),
+        NodeConfig {
+            data_dir: spammer_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start spammer");
+
+    // 1. Curator endorses a high-signal link; spammer endorses SEO slop; viewer subscribes ONLY to curator.
+    let good_link = curator
+        .node()
+        .endorse_curated_link(
+            "https://docs.rs/iroh-blobs/latest/iroh_blobs/",
+            "iroh-blobs BLAKE3 Streaming Guide".to_string(),
+            "Zero-server verified 16 KiB chunk streaming".to_string(),
+            vec!["rust".to_string(), "p2p".to_string()],
+        )
+        .expect("curator endorse");
+    let bad_link = spammer
+        .node()
+        .endorse_curated_link(
+            "https://phishing-slop.example/iroh-blobs",
+            "iroh-blobs BLAKE3 Streaming Guide Free Crypto".to_string(),
+            "SEO spam link".to_string(),
+            vec!["rust".to_string()],
+        )
+        .expect("spammer endorse");
+
+    viewer
+        .node()
+        .store()
+        .subscribe(curator.node().channel_id(), true)
+        .await
+        .expect("viewer subscribe curator");
+    let merged = viewer
+        .node()
+        .import_curated_links(vec![good_link.clone(), bad_link])
+        .expect("import links");
+    assert_eq!(merged, 2);
+
+    let viewer_ch = viewer.node().channel_id();
+    let (direct_subs, two_hop) = viewer.node().wot_follow_graph().await;
+    let links = viewer.node().list_curated_links();
+    let wot_hits = search_curated_links_wot(&links, "BLAKE3 streaming", 10, false, |author| {
+        resolve_wot_tier(&viewer_ch, &direct_subs, &two_hop, author)
+    })
+    .expect("wot search");
+    assert_eq!(wot_hits.len(), 1);
+    assert_eq!(wot_hits[0].url, good_link.payload.url);
+    assert_eq!(wot_hits[0].trust_tier, "Subscribed (1-Hop)");
+
+    // 2. Curator builds an offline tantivy Knowledge Pack and publishes its BLAKE3 shard over iroh-blobs.
+    let build_zip = curator_dir.path().join("rust-docs.zip");
+    let (doc_count, _) = build_knowledge_pack_zip(
+        &[
+            KnowledgeDoc {
+                url: "https://docs.rs/tantivy/latest/tantivy/".to_string(),
+                title: "Tantivy Full-Text Search in Rust".to_string(),
+                body: "BM25 ranking, MmapDirectory read-only shards, and sub-10ms local query execution.".to_string(),
+                tags: vec!["rust".to_string(), "search".to_string()],
+            },
+            KnowledgeDoc {
+                url: "https://docs.rs/ed25519-dalek/latest/".to_string(),
+                title: "Ed25519 Cryptographic Signatures".to_string(),
+                body: "Fast deterministic public-key signatures for sovereign channel identities.".to_string(),
+                tags: vec!["crypto".to_string(), "rust".to_string()],
+            },
+        ],
+        &build_zip,
+    )
+    .expect("build pack zip");
+
+    let pack_manifest = curator
+        .node()
+        .publish_search_pack(
+            "rust-engineering-2026".to_string(),
+            "Rust Engineering Offline Pack".to_string(),
+            "Curated offline Rust & P2P docs".to_string(),
+            vec!["rust".to_string(), "p2p".to_string()],
+            "MIT OR Apache-2.0".to_string(),
+            doc_count,
+            &build_zip,
+        )
+        .await
+        .expect("publish search pack");
+
+    // 3. Viewer installs the signed SearchPackManifest directly from Curator over iroh 1.5 P2P QUIC!
+    let curator_ticket = serde_json::to_string(&curator.node().endpoint_addr()).unwrap();
+    let installed_zip = viewer
+        .node()
+        .install_search_pack(pack_manifest.clone(), Some(&curator_ticket))
+        .await
+        .expect("install search pack over P2P");
+    assert!(installed_zip.exists());
+
+    // 4. Shut down Curator completely — Viewer queries the mounted pack 100% OFFLINE!
+    curator.shutdown().await.unwrap();
+    spammer.shutdown().await.unwrap();
+
+    let mount_dir = search_pack_mount_dir(viewer.node().data_dir(), &pack_manifest.payload);
+    let mounted = MountedKnowledgePack::extract_and_mount(
+        &installed_zip,
+        &mount_dir,
+        &pack_manifest.payload.pack_slug,
+        &pack_manifest.payload.title,
+    )
+    .expect("mount installed pack");
+    let hits = mounted.search("MmapDirectory BM25", 5).expect("query offline");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Tantivy Full-Text Search in Rust");
+
+    viewer.shutdown().await.unwrap();
+}

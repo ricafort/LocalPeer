@@ -3072,6 +3072,299 @@ impl LocalPeerNode {
         Ok(env)
     }
 
+    // === v0.6.0 Web-of-Trust Curated Links & Swarm-Seeded Offline Knowledge Packs ===
+
+    /// Signs and stores a human-curated link endorsement (`CuratedLinkEntry`) locally.
+    pub fn endorse_curated_link(
+        &self,
+        raw_url: &str,
+        title: String,
+        snippet: String,
+        tags: Vec<String>,
+    ) -> Result<SignedEnvelope<localpeer_proto::CuratedLinkEntry>, NodeError> {
+        let canonical = localpeer_proto::canonicalize_curated_url(raw_url)?;
+        let title_clean: String = title
+            .trim()
+            .chars()
+            .take(localpeer_proto::MAX_CURATED_TITLE_CHARS)
+            .collect();
+        if title_clean.is_empty() {
+            return Err(NodeError::Storage(
+                "curated link title cannot be empty".into(),
+            ));
+        }
+        let snippet_clean: String = snippet
+            .trim()
+            .chars()
+            .take(localpeer_proto::MAX_CURATED_SNIPPET_CHARS)
+            .collect();
+        let link_id = localpeer_proto::curated_link_id(&canonical);
+        let now = unix_now();
+        let mut links = self.list_curated_links();
+        let next_seq = links
+            .iter()
+            .find(|e| e.author == self.identity.channel_id() && e.payload.link_id == link_id)
+            .map(|e| e.payload.seq.saturating_add(1))
+            .unwrap_or(1);
+
+        let entry = localpeer_proto::CuratedLinkEntry {
+            link_id,
+            url: canonical,
+            title: title_clean,
+            snippet: snippet_clean,
+            tags: tags
+                .into_iter()
+                .map(|t| t.trim().trim_start_matches('#').to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect(),
+            endorsed: true,
+            seq: next_seq,
+        };
+        let env = SignedEnvelope::sign(&self.identity, now, entry)?;
+        crate::upsert_curated_link(&mut links, env.clone())?;
+        crate::save_curated_links(&self.config.data_dir, &links)?;
+        Ok(env)
+    }
+
+    /// Soft-retracts an existing curated link endorsement signed by this channel (`endorsed = false`).
+    pub fn retract_curated_link(
+        &self,
+        link_id: BlobHash,
+    ) -> Result<SignedEnvelope<localpeer_proto::CuratedLinkEntry>, NodeError> {
+        let mut links = self.list_curated_links();
+        let existing = links
+            .iter()
+            .find(|e| e.author == self.identity.channel_id() && e.payload.link_id == link_id)
+            .cloned()
+            .ok_or_else(|| NodeError::NotFound(format!("curated link {} not found", link_id.to_hex())))?;
+        let now = unix_now();
+        let mut payload = existing.payload;
+        payload.endorsed = false;
+        payload.seq = payload.seq.saturating_add(1);
+        let env = SignedEnvelope::sign(&self.identity, now, payload)?;
+        crate::upsert_curated_link(&mut links, env.clone())?;
+        crate::save_curated_links(&self.config.data_dir, &links)?;
+        Ok(env)
+    }
+
+    /// Verifies and merges incoming signed `CuratedLinkEntry` endorsements from peers/curators.
+    pub fn import_curated_links(
+        &self,
+        incoming: Vec<SignedEnvelope<localpeer_proto::CuratedLinkEntry>>,
+    ) -> Result<usize, NodeError> {
+        let mut links = self.list_curated_links();
+        let mut merged = 0usize;
+        for env in incoming {
+            if crate::upsert_curated_link(&mut links, env)? {
+                merged += 1;
+            }
+        }
+        crate::save_curated_links(&self.config.data_dir, &links)?;
+        Ok(merged)
+    }
+
+    /// Lists all signature-verified `CuratedLinkEntry` endorsements stored locally.
+    pub fn list_curated_links(&self) -> Vec<SignedEnvelope<localpeer_proto::CuratedLinkEntry>> {
+        crate::load_curated_links(&self.config.data_dir)
+    }
+
+    /// Computes a 2-hop Web-of-Trust snapshot `(direct_subs, two_hop_endorser_counts)` from
+    /// this node's local subscription table and synced `SubscribeEntry` receipts.
+    pub async fn wot_follow_graph(
+        &self,
+    ) -> (
+        std::collections::HashSet<ChannelId>,
+        std::collections::HashMap<ChannelId, u32>,
+    ) {
+        let direct_subs: std::collections::HashSet<ChannelId> = self
+            .store
+            .list_subscriptions()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let mut two_hop_counts: std::collections::HashMap<ChannelId, u32> =
+            std::collections::HashMap::new();
+        for link in self.list_curated_links() {
+            let candidate = link.author;
+            if candidate == self.identity.channel_id()
+                || direct_subs.contains(&candidate)
+                || two_hop_counts.contains_key(&candidate)
+            {
+                continue;
+            }
+            if let Ok(sub_rows) = self.store.list_subscribers(&candidate, 500) {
+                let count = sub_rows
+                    .iter()
+                    .filter(|(sub_id, _)| direct_subs.contains(sub_id))
+                    .count() as u32;
+                if count > 0 {
+                    two_hop_counts.insert(candidate, count);
+                }
+            }
+        }
+        (direct_subs, two_hop_counts)
+    }
+
+    /// Imports a compiled `.zip` `tantivy` Knowledge Pack into `iroh-blobs` (BLAKE3-addressed),
+    /// caches a local copy for instant mounting, signs `SearchPackManifest`, and persists it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_search_pack(
+        &self,
+        pack_slug: String,
+        title: String,
+        description: String,
+        topics: Vec<String>,
+        source_license: String,
+        doc_count: u64,
+        zip_path: &Path,
+    ) -> Result<SignedEnvelope<localpeer_proto::SearchPackManifest>, NodeError> {
+        let abs_zip = std::path::absolute(zip_path)
+            .map_err(|e| NodeError::Storage(format!("resolve pack zip path: {e}")))?;
+        let meta = tokio::fs::metadata(&abs_zip)
+            .await
+            .map_err(|e| NodeError::Storage(format!("stat pack zip: {e}")))?;
+        let add_out = self
+            .blobs
+            .blobs()
+            .add_path(&abs_zip)
+            .with_tag()
+            .await
+            .map_err(|e| NodeError::Storage(format!("import search pack into iroh-blobs: {e:#}")))?;
+        let archive_blob = BlobHash::from_bytes(*add_out.hash.as_bytes());
+        let now = unix_now();
+
+        let clean_slug = pack_slug
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        let manifest = localpeer_proto::SearchPackManifest {
+            pack_slug: if clean_slug.is_empty() {
+                format!("pack-{}", &archive_blob.to_hex()[..8])
+            } else {
+                clean_slug
+            },
+            title: title.trim().to_string(),
+            description: description.trim().to_string(),
+            topics: topics
+                .into_iter()
+                .map(|t| t.trim().trim_start_matches('#').to_ascii_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect(),
+            doc_count,
+            archive_blob,
+            byte_len: meta.len(),
+            published_at: now,
+            source_license: if source_license.trim().is_empty() {
+                "MIT OR Apache-2.0".to_string()
+            } else {
+                source_license.trim().to_string()
+            },
+        };
+
+        let cache_zip = crate::search_pack_zip_path(&self.config.data_dir, &manifest);
+        if let Some(parent) = cache_zip.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        if abs_zip != cache_zip {
+            let _ = tokio::fs::copy(&abs_zip, &cache_zip).await;
+        }
+
+        let env = SignedEnvelope::sign(&self.identity, now, manifest)?;
+        let mut packs = self.list_search_packs();
+        crate::upsert_search_pack(&mut packs, env.clone())?;
+        crate::save_search_packs(&self.config.data_dir, &packs)?;
+        Ok(env)
+    }
+
+    /// Verifies a signed `SearchPackManifest`, checks the local BLAKE3 refusal list, fetches the
+    /// verified `.zip` shard over `iroh-blobs` from `peer_ticket` if not already local, caches it
+    /// to `<data_dir>/search_packs/<blake3>.zip`, and registers the pack locally.
+    pub async fn install_search_pack(
+        &self,
+        manifest_env: SignedEnvelope<localpeer_proto::SearchPackManifest>,
+        peer_ticket: Option<&str>,
+    ) -> Result<std::path::PathBuf, NodeError> {
+        manifest_env.verify()?;
+        let pack = &manifest_env.payload;
+        if self.is_blob_locally_refused(&pack.archive_blob) {
+            return Err(NodeError::Storage(format!(
+                "SearchPack archive {} is blocked by your local BLAKE3 refusal list",
+                pack.archive_blob.to_hex()
+            )));
+        }
+
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*pack.archive_blob.as_bytes());
+        let already_have = self
+            .blobs
+            .blobs()
+            .has(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("check pack blob: {e}")))?;
+
+        if !already_have {
+            let target = peer_ticket
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    NodeError::NotFound(
+                        "SearchPack blob not in local vault; provide a peer_ticket or ChannelId to fetch over P2P"
+                            .into(),
+                    )
+                })?;
+            let (_peer_ch, peer_addr) = parse_peer_target(target)?;
+            self.memory_lookup.add_endpoint_info(peer_addr.clone());
+            let blob_conn = self
+                .endpoint
+                .connect(peer_addr, iroh_blobs::ALPN)
+                .await
+                .map_err(|e| NodeError::Transport(format!("dial search pack peer: {e}")))?;
+            self.blobs
+                .remote()
+                .execute_get(blob_conn, GetRequest::blob(iroh_hash))
+                .complete()
+                .await
+                .map_err(|e| NodeError::Transport(format!("fetch search pack blob: {e}")))?;
+        }
+
+        let zip_dest = crate::search_pack_zip_path(&self.config.data_dir, pack);
+        if let Some(parent) = zip_dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| NodeError::Storage(format!("create search_packs dir: {e}")))?;
+        }
+        if !zip_dest.exists() {
+            let bytes = self
+                .blobs
+                .blobs()
+                .get_bytes(iroh_hash)
+                .await
+                .map_err(|e| NodeError::Storage(format!("read pack blob bytes: {e}")))?;
+            if BlobHash::of_bytes(&bytes) != pack.archive_blob {
+                return Err(NodeError::Storage(
+                    "fetched SearchPack blob failed BLAKE3 integrity verification".into(),
+                ));
+            }
+            tokio::fs::write(&zip_dest, &bytes)
+                .await
+                .map_err(|e| NodeError::Storage(format!("write pack zip cache: {e}")))?;
+        }
+
+        let mut packs = self.list_search_packs();
+        crate::upsert_search_pack(&mut packs, manifest_env)?;
+        crate::save_search_packs(&self.config.data_dir, &packs)?;
+        Ok(zip_dest)
+    }
+
+    /// Lists all signature-verified `SearchPackManifest` packs installed or published on this node.
+    pub fn list_search_packs(&self) -> Vec<SignedEnvelope<localpeer_proto::SearchPackManifest>> {
+        crate::load_search_packs(&self.config.data_dir)
+    }
+
     /// Attach or clear an optional mirrored YouTube video ID on an owned creation so the
     /// LocalPeer Companion extension can auto-match active or terminated YouTube URLs offline.
     pub async fn set_creation_youtube_mirror_id(

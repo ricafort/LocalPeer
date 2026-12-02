@@ -171,8 +171,85 @@ enum Command {
         #[command(subcommand)]
         action: DeviceSyncCommand,
     },
+    /// Web-of-Trust Curated Links ("Signed Human Endorsements" — zero web crawling).
+    Wot {
+        #[command(subcommand)]
+        action: WotCommand,
+    },
+    /// Compile a local folder of `.md`/`.txt`/`.jsonl` docs into a BLAKE3-verified offline `tantivy` Knowledge Pack and seed it via `iroh-blobs`.
+    PackIndex {
+        /// Source folder or `.jsonl`/`.md` file to compile offline (zero web scraping).
+        #[arg(long)]
+        source: PathBuf,
+        /// Stable pack slug (e.g. `rust-docs-2026`).
+        #[arg(long)]
+        slug: String,
+        /// Human-readable pack title.
+        #[arg(long)]
+        title: String,
+        /// Short pack description.
+        #[arg(long, default_value = "Offline community tantivy Knowledge Pack")]
+        description: String,
+        /// Optional base URL prefixed onto relative file paths (e.g. `https://docs.example.org`).
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Topic tags (repeatable).
+        #[arg(long = "topic")]
+        topics: Vec<String>,
+        /// Open corpus license (e.g. `CC-BY-SA-4.0` or `MIT OR Apache-2.0`).
+        #[arg(long, default_value = "MIT OR Apache-2.0")]
+        license: String,
+        /// Optional output path to write the signed `SearchPackManifest` JSON for sharing.
+        #[arg(long)]
+        manifest_out: Option<PathBuf>,
+    },
+    /// Verify and install a signed `SearchPackManifest` JSON (fetching its BLAKE3 shard over `iroh-blobs` if needed).
+    PackInstall {
+        /// Path to the signed `SearchPackManifest` JSON file.
+        #[arg(long)]
+        manifest: PathBuf,
+        /// Optional peer ticket or 64-hex ChannelId seeding the BLAKE3 shard.
+        #[arg(long)]
+        peer: Option<String>,
+    },
+    /// Search all locally installed offline `tantivy` Knowledge Packs in < 10 ms.
+    PackSearch {
+        /// Full-text search query.
+        query: String,
+        /// Maximum hits per pack.
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
     /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
+}
+
+#[derive(Debug, Subcommand)]
+enum WotCommand {
+    /// Sign and publish a curated link endorsement (`https://` or `http://`).
+    Endorse {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        snippet: String,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+    },
+    /// Soft-retract an endorsed link by its 64-hex `link_id`.
+    Retract {
+        #[arg(long)]
+        link_id: String,
+    },
+    /// Search Web-of-Trust curated links using local `tantivy` BM25 * trust weight.
+    Search {
+        query: String,
+        #[arg(long)]
+        include_unverified: bool,
+    },
+    /// List all locally stored curated link endorsements.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1047,6 +1124,203 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     daemon.shutdown().await?;
                 }
+            }
+        }
+        Command::Wot { action } => {
+            let offline_cfg = NodeConfig {
+                data_dir: cli.vault.clone(),
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, offline_cfg).await?;
+            match action {
+                WotCommand::Endorse {
+                    url,
+                    title,
+                    snippet,
+                    tags,
+                } => {
+                    let env = daemon
+                        .node()
+                        .endorse_curated_link(&url, title, snippet, tags)?;
+                    println!(
+                        "Endorsed '{}' ({}) link_id={} seq={}",
+                        env.payload.title,
+                        env.payload.url,
+                        env.payload.link_id.to_hex(),
+                        env.payload.seq
+                    );
+                }
+                WotCommand::Retract { link_id } => {
+                    let bh = localpeer_proto::BlobHash::from_hex(link_id.trim())?;
+                    let env = daemon.node().retract_curated_link(bh)?;
+                    println!(
+                        "Retracted link_id={} (seq={})",
+                        env.payload.link_id.to_hex(),
+                        env.payload.seq
+                    );
+                }
+                WotCommand::List => {
+                    let links = daemon.node().list_curated_links();
+                    println!("Curated Links: {}", links.len());
+                    for l in links {
+                        println!(
+                            "  - [{}] {} ({}) by {}",
+                            if l.payload.endorsed { "endorsed" } else { "retracted" },
+                            l.payload.title,
+                            l.payload.url,
+                            l.author.to_hex()
+                        );
+                    }
+                }
+                WotCommand::Search {
+                    query,
+                    include_unverified,
+                } => {
+                    let links = daemon.node().list_curated_links();
+                    let self_ch = daemon.node().channel_id();
+                    let (direct_subs, two_hop) = daemon.node().wot_follow_graph().await;
+                    let hits = localpeer_ai::search_curated_links_wot(
+                        &links,
+                        &query,
+                        20,
+                        include_unverified,
+                        |author| {
+                            localpeer_node::resolve_wot_tier(
+                                &self_ch,
+                                &direct_subs,
+                                &two_hop,
+                                author,
+                            )
+                        },
+                    )?;
+                    println!("Web-of-Trust Curated Hits ({}):", hits.len());
+                    for h in hits {
+                        println!(
+                            "  - [{:.2} · {}] {} -> {}",
+                            h.score, h.trust_tier, h.title, h.url
+                        );
+                    }
+                }
+            }
+            daemon.shutdown().await?;
+        }
+        Command::PackIndex {
+            source,
+            slug: pack_slug,
+            title,
+            description,
+            base_url,
+            topics,
+            license,
+            manifest_out,
+        } => {
+            let tmp_zip = cli
+                .vault
+                .join(localpeer_node::SEARCH_PACKS_DIR)
+                .join(format!("{pack_slug}.build.zip"));
+            let (doc_count, byte_len) = localpeer_ai::build_knowledge_pack_from_path(
+                &source,
+                base_url.as_deref(),
+                &tmp_zip,
+            )?;
+            let offline_cfg = NodeConfig {
+                data_dir: cli.vault.clone(),
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, offline_cfg).await?;
+            let env = daemon
+                .node()
+                .publish_search_pack(
+                    pack_slug,
+                    title,
+                    description,
+                    topics,
+                    license,
+                    doc_count,
+                    &tmp_zip,
+                )
+                .await?;
+            let _ = std::fs::remove_file(&tmp_zip);
+            if let Some(out_path) = manifest_out {
+                std::fs::write(&out_path, serde_json::to_string_pretty(&env)?)?;
+            }
+            println!(
+                "Published Knowledge Pack '{}' ({} docs, {} bytes, BLAKE3={})",
+                env.payload.pack_slug,
+                doc_count,
+                byte_len,
+                env.payload.archive_blob.to_hex()
+            );
+            daemon.shutdown().await?;
+        }
+        Command::PackInstall { manifest, peer } => {
+            let raw = std::fs::read_to_string(&manifest)?;
+            let env: localpeer_proto::SignedEnvelope<localpeer_proto::SearchPackManifest> =
+                serde_json::from_str(&raw)?;
+            let cfg = NodeConfig {
+                data_dir: cli.vault.clone(),
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let zip_path = daemon
+                .node()
+                .install_search_pack(env.clone(), peer.as_deref())
+                .await?;
+            let mount_dir = localpeer_node::search_pack_mount_dir(&cli.vault, &env.payload);
+            let _mounted = localpeer_ai::MountedKnowledgePack::extract_and_mount(
+                &zip_path,
+                &mount_dir,
+                &env.payload.pack_slug,
+                &env.payload.title,
+            )?;
+            println!(
+                "Installed & mounted offline Knowledge Pack '{}' ({} docs) at {}",
+                env.payload.title,
+                env.payload.doc_count,
+                mount_dir.display()
+            );
+            daemon.shutdown().await?;
+        }
+        Command::PackSearch { query, limit } => {
+            let packs = localpeer_node::load_search_packs(&cli.vault);
+            let t0 = std::time::Instant::now();
+            let mut all_hits = Vec::new();
+            for env in &packs {
+                let zip_path = localpeer_node::search_pack_zip_path(&cli.vault, &env.payload);
+                if !zip_path.exists() {
+                    continue;
+                }
+                let mount_dir = localpeer_node::search_pack_mount_dir(&cli.vault, &env.payload);
+                if let Ok(pack) = localpeer_ai::MountedKnowledgePack::extract_and_mount(
+                    &zip_path,
+                    &mount_dir,
+                    &env.payload.pack_slug,
+                    &env.payload.title,
+                ) && let Ok(mut hits) = pack.search(&query, limit)
+                {
+                    all_hits.append(&mut hits);
+                }
+            }
+            all_hits.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            all_hits.truncate(limit);
+            println!(
+                "Offline Knowledge Pack Search ({} hit(s) across {} pack(s) in {:.2} ms):",
+                all_hits.len(),
+                packs.len(),
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+            for h in all_hits {
+                println!("  - [{} · {:.2}] {} -> {}", h.pack_slug, h.score, h.title, h.url);
             }
         }
         Command::Mcp => {

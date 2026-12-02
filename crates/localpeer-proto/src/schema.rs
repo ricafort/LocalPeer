@@ -475,6 +475,64 @@ impl SignablePayload for DeviceSubKeyGrant {
     const TYPE_TAG: &'static str = "device_subkey_grant";
 }
 
+/// Human-curated web or protocol link endorsement signed by an Ed25519 channel (`v0.6.0`).
+///
+/// Why human-signed links replace residential web crawlers:
+/// Viewers rank results strictly by their own 1-hop / 2-hop Ed25519 Web-of-Trust follow graph,
+/// eliminating residential IP WAF bans and permissionless DHT SEO spam.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CuratedLinkEntry {
+    /// Deterministic `BLAKE3(canonical_url)` identifier.
+    pub link_id: BlobHash,
+    /// Canonical `https://` or `http://` destination URL.
+    pub url: String,
+    /// Human-readable page/resource title (max 200 chars).
+    pub title: String,
+    /// Short human commentary or excerpt explaining why this link is worth reading (max 500 chars).
+    pub snippet: String,
+    /// Topic tags for filtering & full-text matching (e.g. `["rust", "local-ai", "docs"]`).
+    pub tags: Vec<String>,
+    /// `true` = active endorsement; `false` = soft retraction by the signing author.
+    pub endorsed: bool,
+    /// Monotonic sequence number for updates or retractions.
+    pub seq: u64,
+}
+
+impl SignablePayload for CuratedLinkEntry {
+    const TYPE_TAG: &'static str = "curated_link";
+}
+
+/// Signed manifest for a swarm-seeded, offline read-only `tantivy` Knowledge Pack (`v0.6.0`).
+///
+/// Communities package high-signal public corpora (`docs.rs`, Wikipedia subsets, Arch Wiki,
+/// indie engineering guides) as BLAKE3-addressed `.zip` `tantivy` index shards distributed over
+/// `iroh-blobs` so viewers query them in `< 10 ms` completely offline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchPackManifest {
+    /// Stable pack slug (e.g. `"rust-docs-2026-12"`).
+    pub pack_slug: String,
+    /// Human-readable pack title (e.g. `"Rust & Iroh Offline Engineering Docs"`).
+    pub title: String,
+    /// Short overview of what corpus this pack indexes.
+    pub description: String,
+    /// Discovery topic tags (e.g. `["rust", "p2p", "docs"]`).
+    pub topics: Vec<String>,
+    /// Total indexed documents inside the read-only `tantivy` shard.
+    pub doc_count: u64,
+    /// Exact `BLAKE3` hash of the compressed `.zip` `tantivy` segment archive in `iroh-blobs`.
+    pub archive_blob: BlobHash,
+    /// Exact byte size of `archive_blob`.
+    pub byte_len: u64,
+    /// Unix publish timestamp (seconds).
+    pub published_at: u64,
+    /// Open source / open content license of the indexed corpus (e.g. `"CC-BY-SA-4.0"`).
+    pub source_license: String,
+}
+
+impl SignablePayload for SearchPackManifest {
+    const TYPE_TAG: &'static str = "search_pack";
+}
+
 /// Scope targeted by a dynamic, hot-swappable `SponsorSlotManifest`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SponsorTarget {

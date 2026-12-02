@@ -13,6 +13,12 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+pub mod knowledge_pack;
+pub use knowledge_pack::{
+    CuratedLinkHit, KnowledgeDoc, KnowledgePackHit, MountedKnowledgePack,
+    build_knowledge_pack_from_path, build_knowledge_pack_zip, search_curated_links_wot,
+};
+
 use localpeer_proto::{AdvisoryLabel, BlobHash, ChannelId, ChapterSegment, CreationManifest};
 use serde::{Deserialize, Serialize};
 use tantivy::collector::TopDocs;

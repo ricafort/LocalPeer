@@ -18,6 +18,7 @@ pub mod provenance;
 pub mod safety;
 pub mod store;
 pub mod sync;
+pub mod wot_search;
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -62,6 +63,11 @@ pub use provenance::{
 pub use safety::{LocalSafetyPolicy, SAFETY_POLICY_FILENAME, SafetyEvaluation, normalize_hex_list};
 pub use store::{ChannelAnalyticsSummary, PlaylistRecord, SqliteReplicaStore};
 pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
+pub use wot_search::{
+    CURATED_LINKS_FILENAME, SEARCH_PACKS_DIR, SEARCH_PACKS_FILENAME, load_curated_links,
+    load_search_packs, resolve_wot_tier, save_curated_links, save_search_packs,
+    search_pack_mount_dir, search_pack_zip_path, upsert_curated_link, upsert_search_pack,
+};
 
 /// Generate 32 OS-CSPRNG random seed bytes using `iroh::SecretKey::generate`.
 ///

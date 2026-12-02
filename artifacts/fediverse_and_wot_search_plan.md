@@ -73,5 +73,5 @@ Package high-signal public corpora (`docs.rs`, Wikipedia subsets, Arch Wiki, Sta
 
 ## 3. Execution Tracker
 - [x] **Read-Only Fediverse / PeerTube Discovery Bridge:** RFC 7033 `/.well-known/webfinger`, W3C ActivityPub `/ap/actor.json` & `/ap/outbox.json` on both `localpeerd --public-web` and Static Channel Site Export + offline tests
-- [ ] **Phase 1 (`v0.6.0`):** `CuratedLinkEntry` in `localpeer-proto` + 1-hop/2-hop Web-of-Trust ranking in `localpeer-ai` + Studio/Browser Companion 1-click "Endorse Link"
-- [ ] **Phase 2 (`v0.6.0`):** `SearchPackManifest` + `localpeerd pack-index` CLI builder + read-only mounted BLAKE3 `tantivy` shards in LocalPeer Search
+- [x] **Phase 1 (`v0.6.0`):** `CuratedLinkEntry` in `localpeer-proto` + 1-hop/2-hop Web-of-Trust BM25 ranking in `localpeer-ai` + `localpeerd wot` CLI + Studio 1-click "Endorse Link" & top Search bar integration
+- [x] **Phase 2 (`v0.6.0`):** `SearchPackManifest` + `localpeerd pack-index` / `pack-install` / `pack-search` CLI + read-only mounted BLAKE3 `tantivy` shards seeded over `iroh-blobs` & integrated into LocalPeer Search
