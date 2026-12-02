@@ -40,6 +40,10 @@ pub struct LocalSafetyPolicy {
     /// ahead of unverified zero-seeder noise (`true` out of the box).
     #[serde(default = "default_true")]
     pub wot_ranking_enabled: bool,
+    /// When `true`, this device NEVER emits unlinkable 30-second `ViewReceipt`s when watching
+    /// videos (100% invisible viewing; also honored automatically when Family Mode is active).
+    #[serde(default)]
+    pub watch_privately: bool,
     /// When `true`, restricts Discover & Watch strictly to `family_allowlist` (+ own channel).
     #[serde(default)]
     pub family_mode_enabled: bool,
@@ -81,6 +85,7 @@ impl Default for LocalSafetyPolicy {
         Self {
             safe_mode_default: true,
             wot_ranking_enabled: true,
+            watch_privately: false,
             family_mode_enabled: false,
             family_allowlist: Vec::new(),
             family_hide_comments: true,

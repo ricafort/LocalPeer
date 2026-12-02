@@ -15,6 +15,7 @@ pub mod pow;
 pub mod recovery;
 pub mod safety;
 pub mod schema;
+pub mod views;
 pub mod wot_search;
 
 use thiserror::Error;
@@ -95,7 +96,12 @@ pub use schema::{
     MediaKind, MediaRendition, MembershipPass, PaymentMethod, ReactionEntry, ReleaseArtifact,
     ReleaseManifest, SafetyLabelEntry, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget,
     SearchPackManifest, SignedBoost, SponsorSlotManifest, SponsorTarget, SubscribeEntry,
-    ThreadModerationList,
+    ThreadModerationList, ViewReceipt,
+};
+pub use views::{
+    DEFAULT_VIEW_POW_BITS, DIRECT_STREAM_MAX_THRESHOLD_BYTES, MIN_VIEW_WATCH_SECS,
+    derive_unlinkable_view_identity, direct_stream_view_threshold_bytes,
+    qualifies_for_view_receipt,
 };
 pub use wot_search::{
     MAX_CURATED_SNIPPET_CHARS, MAX_CURATED_TITLE_CHARS, MAX_CURATED_URL_CHARS, WotTrustTier,

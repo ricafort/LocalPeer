@@ -61,7 +61,7 @@ pub use provenance::{
     evaluate_lifeboat_claim,
 };
 pub use safety::{LocalSafetyPolicy, SAFETY_POLICY_FILENAME, SafetyEvaluation, normalize_hex_list};
-pub use store::{ChannelAnalyticsSummary, PlaylistRecord, SqliteReplicaStore};
+pub use store::{ChannelAnalyticsSummary, PlaylistRecord, SqliteReplicaStore, VideoViewStats};
 pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
 pub use wot_search::{
     CURATED_LINKS_FILENAME, SEARCH_PACKS_DIR, SEARCH_PACKS_FILENAME, load_curated_links,

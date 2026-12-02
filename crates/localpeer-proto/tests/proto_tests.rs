@@ -619,3 +619,52 @@ fn curated_link_canonicalization_and_wot_search_scoring() {
     let pack_env = SignedEnvelope::sign(&curator, 1_765_000_000, pack).unwrap();
     pack_env.verify().unwrap();
 }
+
+#[test]
+fn unlinkable_view_receipt_deduplicates_same_video_and_hides_identity_across_videos() {
+    use localpeer_proto::{
+        ViewReceipt, compute_pow, derive_unlinkable_view_identity,
+        direct_stream_view_threshold_bytes, qualifies_for_view_receipt, verify_pow,
+    };
+
+    let creator = test_identity(0x91);
+    let viewer = test_identity(0x92);
+    let viewer_seed = viewer.to_seed_bytes();
+
+    // 1. Same (viewer, creator, slug) derives identical key for clean deduplication,
+    //    NEVER matches viewer's real ChannelId, and is completely unlinkable across videos!
+    let k_v1_a = derive_unlinkable_view_identity(&viewer_seed, &creator.channel_id(), "ep-1", 0);
+    let k_v1_b = derive_unlinkable_view_identity(&viewer_seed, &creator.channel_id(), "ep-1", 0);
+    let k_v2 = derive_unlinkable_view_identity(&viewer_seed, &creator.channel_id(), "ep-2", 0);
+    assert_eq!(k_v1_a.channel_id(), k_v1_b.channel_id());
+    assert_ne!(k_v1_a.channel_id(), viewer.channel_id());
+    assert_ne!(k_v1_a.channel_id(), k_v2.channel_id());
+
+    // 2. Thresholds: 30s for standard video, >= 50% (min 3s) for short clip, min(2 MiB, 20%) for P2P.
+    assert!(!qualifies_for_view_receipt(29, Some(300_000)));
+    assert!(qualifies_for_view_receipt(30, Some(300_000)));
+    assert!(!qualifies_for_view_receipt(4, Some(20_000)));
+    assert!(qualifies_for_view_receipt(10, Some(20_000)));
+    assert_eq!(direct_stream_view_threshold_bytes(100 * 1024 * 1024), 2 * 1024 * 1024);
+    assert_eq!(direct_stream_view_threshold_bytes(100_000), 20_000);
+
+    // 3. ViewReceipt signs, verifies, and binds BLAKE3 micro-PoW cleanly.
+    let mut receipt = ViewReceipt {
+        creation_author: creator.channel_id(),
+        creation_slug: "ep-1".to_string(),
+        epoch_bucket: 0,
+        watch_secs: 35,
+        pow: None,
+    };
+    let binding = receipt.pow_binding_bytes(&k_v1_a.channel_id()).unwrap();
+    let stamp = compute_pow(&binding, 10).unwrap();
+    receipt.pow = Some(stamp);
+    let env = SignedEnvelope::sign(&k_v1_a, 1_765_000_000, receipt).unwrap();
+    env.verify().unwrap();
+    verify_pow(
+        &env.payload.pow_binding_bytes(&env.author).unwrap(),
+        env.payload.pow.as_ref().unwrap(),
+        10,
+    )
+    .unwrap();
+}

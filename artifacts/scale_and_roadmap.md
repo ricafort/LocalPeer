@@ -115,10 +115,10 @@
 
 ### Phase 3 — Web-of-Trust Discovery, Ecosystem Distribution & Viral Live Scale (`v0.6.0` – `v1.0`)
 - [x] **Web-of-Trust Curated Links & Swarm-Seeded BLAKE3 `tantivy` Search Packs (`v0.6.0` — Shipped):** Signed human link endorsements (`CuratedLinkEntry`) ranked strictly by 1-hop/2-hop Ed25519 follow graph (`Unknown` SEO spam = `0.0` weight by default) + downloadable offline BLAKE3 `tantivy` Knowledge Packs (`SearchPackManifest`, `localpeerd pack-index|pack-install|pack-search` + integrated top Search bar UI) — zero residential web crawling.
-- [ ] **Honest 3-Tier Privacy-Preserving View Analytics (`v0.6.1` — Next):**
-  - [ ] **Direct P2P Streams & Outbound Seeded (`iroh-blobs 0.105` `EventSender`):** Log unique remote peers streaming `>= min(2 MiB, 20%)` per 24h + total outbound bytes seeded per video strictly in local SQLite.
-  - [ ] **Unlinkable 30-Second Swarm View Receipts (`ViewReceipt`):** Per-video derived unlinkable Ed25519 keys + `16-bit` BLAKE3 micro-PoW after 30s playback (with 1-click **Watch Privately** opt-out) capturing fan co-seeder & R2 mirror views with zero cross-video tracking.
-  - [ ] **Web Portal Plays (`--public-web`) + Studio Analytics & Brand Media Kit:** Daily salted-hash browser play counts (zero raw IPs), **Views** & **Seeded Out** columns in **Studio → 3. Analytics** + Watch Page + 1-Click Brand Media Kit.
+- [x] **Honest 3-Tier Privacy-Preserving View Analytics (`v0.6.1` — Shipped):**
+  - [x] **Direct P2P Streams & Outbound Seeded (`iroh-blobs 0.105` `EventSender`):** Logs unique remote peers streaming `>= min(2 MiB, 20%)` per 24h + exact outbound bytes seeded per video strictly in local SQLite.
+  - [x] **Unlinkable 30-Second Swarm View Receipts (`ViewReceipt`):** Per-video derived unlinkable Ed25519 keys + `16-bit` BLAKE3 micro-PoW after 30s playback (with 1-click **Watch Privately** opt-out) capturing fan co-seeder & R2 mirror views with zero cross-video tracking.
+  - [x] **Web Portal Plays (`--public-web`) + Studio Analytics, Watch Page, CLI & Brand Media Kit:** Daily salted-hash browser play counts (zero raw IPs), **Honest 3-Tier Views** & **Seeded Out** cards/columns in **Studio → 3. Analytics**, Watch Page view counts, `localpeerd analytics` CLI, and 1-Click Brand Media Kit integration.
 - [ ] **Submit Official 1-Click App Store PRs** to **Umbrel (`getumbrel/umbrel-apps`)** and **CasaOS / ZimaOS (`IceWhaleTech/CasaOS-AppStore`)** using the manifests already staged in `deploy/`.
 - [ ] **Upgrade Live Streaming to `MoqIrohLive` (`iroh-live` MoQ)** behind `LiveTransport` for sub-second latency & 10,000+ viewer tree fan-out.
 - [ ] **Browser Companion Extension (Chrome/Firefox/Brave):** Auto-detect `localpeer:@handle#tag` in YouTube channel descriptions & redirect terminated/404 YouTube videos directly to LocalPeer.

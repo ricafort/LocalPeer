@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use localpeer_proto::{
     BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, DisputeNotice,
     MembershipPass, ReactionEntry, SignedBoost, SignedEnvelope, SponsorSlotManifest,
-    SubscribeEntry, ThreadModerationList, canonical_cbor_bytes, verify_pow,
+    SubscribeEntry, ThreadModerationList, ViewReceipt, canonical_cbor_bytes, verify_pow,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -30,6 +30,25 @@ const RATE_LIMIT_MAX_RECORDS: usize = 60;
 
 /// Sliding window for per-author inbound anti-flood rate limiting.
 const RATE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Honest 3-tier per-video view and outbound-seeding breakdown (`v0.6.1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VideoViewStats {
+    /// Unique remote peer streams served directly by this node (`>= min(2 MiB, 20%)` per 24h).
+    pub direct_p2p_streams: u64,
+    /// Exact payload bytes seeded outbound to remote peers for this video.
+    pub outbound_bytes_seeded: u64,
+    /// Unlinkable 30-second PoW-verified swarm view receipts (captures co-seeder & R2 views).
+    pub swarm_views: u64,
+    /// Anonymized browser plays served via `--public-web` (daily rotating salted hash, zero raw IPs).
+    pub web_portal_views: u64,
+    /// Combined view reach across direct P2P streams, swarm receipts, and web portal plays.
+    ///
+    /// Note: Because a peer who streamed directly from your PC may also emit a 30s unlinkable
+    /// Swarm View receipt, `total_views` takes `max(direct_p2p_streams, swarm_views) + web_portal_views`
+    /// so creators see a conservative, non-double-counted headline while inspecting all 3 exact buckets!
+    pub total_views: u64,
+}
 
 /// Aggregate verified vault and engagement statistics for a creator channel.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -50,6 +69,21 @@ pub struct ChannelAnalyticsSummary {
     pub auto_pinned_bytes: u64,
     /// Number of blobs currently auto-pinned.
     pub auto_pinned_blobs: u64,
+    /// Total direct P2P streams served by this node across all creations (`v0.6.1`).
+    #[serde(default)]
+    pub total_direct_p2p_streams: u64,
+    /// Total outbound payload bytes seeded to remote peers across all creations (`v0.6.1`).
+    #[serde(default)]
+    pub total_outbound_bytes_seeded: u64,
+    /// Total PoW-verified unlinkable 30-second swarm view receipts (`v0.6.1`).
+    #[serde(default)]
+    pub total_swarm_views: u64,
+    /// Total anonymized `--public-web` browser plays (`v0.6.1`).
+    #[serde(default)]
+    pub total_web_portal_views: u64,
+    /// Combined conservative channel views (`v0.6.1`).
+    #[serde(default)]
+    pub total_views: u64,
 }
 
 /// Persistent human-to-human copyright/provenance dispute notice stored in a creator's inbox.
@@ -255,6 +289,40 @@ impl SqliteReplicaStore {
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY (creator_id, tier_id)
             );
+
+            CREATE TABLE IF NOT EXISTS direct_p2p_streams (
+                creation_author BLOB NOT NULL,
+                creation_slug TEXT NOT NULL,
+                peer_hex TEXT NOT NULL,
+                utc_day INTEGER NOT NULL,
+                bytes_sent INTEGER NOT NULL DEFAULT 0,
+                qualified INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (creation_author, creation_slug, peer_hex, utc_day)
+            );
+            CREATE INDEX IF NOT EXISTS idx_direct_p2p_creation
+                ON direct_p2p_streams (creation_author, creation_slug);
+
+            CREATE TABLE IF NOT EXISTS web_portal_views (
+                creation_author BLOB NOT NULL,
+                creation_slug TEXT NOT NULL,
+                daily_visitor_hash TEXT NOT NULL,
+                utc_day INTEGER NOT NULL,
+                PRIMARY KEY (creation_author, creation_slug, daily_visitor_hash, utc_day)
+            );
+            CREATE INDEX IF NOT EXISTS idx_web_portal_creation
+                ON web_portal_views (creation_author, creation_slug);
+
+            CREATE TABLE IF NOT EXISTS swarm_view_receipts (
+                creation_author BLOB NOT NULL,
+                creation_slug TEXT NOT NULL,
+                view_key BLOB NOT NULL,
+                epoch_bucket INTEGER NOT NULL,
+                watch_secs INTEGER NOT NULL,
+                envelope_cbor BLOB NOT NULL,
+                PRIMARY KEY (creation_author, creation_slug, view_key, epoch_bucket)
+            );
+            CREATE INDEX IF NOT EXISTS idx_swarm_views_creation
+                ON swarm_view_receipts (creation_author, creation_slug);
 
             CREATE TABLE IF NOT EXISTS membership_passes (
                 creator_id BLOB NOT NULL,
@@ -511,6 +579,33 @@ impl SqliteReplicaStore {
             )
             .unwrap_or((0, 0));
 
+        let (total_direct_p2p_streams, total_outbound_bytes_seeded): (i64, i64) = conn
+            .query_row(
+                "SELECT COALESCE(SUM(qualified), 0), COALESCE(SUM(bytes_sent), 0)
+                 FROM direct_p2p_streams WHERE creation_author = ?1",
+                params![ch_bytes],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+        let total_swarm_views: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM swarm_view_receipts WHERE creation_author = ?1",
+                params![ch_bytes],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let total_web_portal_views: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM web_portal_views WHERE creation_author = ?1",
+                params![ch_bytes],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let direct_u = total_direct_p2p_streams.max(0) as u64;
+        let swarm_u = total_swarm_views.max(0) as u64;
+        let web_u = total_web_portal_views.max(0) as u64;
+        let total_views = direct_u.max(swarm_u).saturating_add(web_u);
+
         Ok(ChannelAnalyticsSummary {
             total_creations,
             vault_bytes,
@@ -520,6 +615,208 @@ impl SqliteReplicaStore {
             total_subscribers: total_subscribers as u64,
             auto_pinned_bytes: auto_pinned_bytes as u64,
             auto_pinned_blobs: auto_pinned_blobs as u64,
+            total_direct_p2p_streams: direct_u,
+            total_outbound_bytes_seeded: total_outbound_bytes_seeded.max(0) as u64,
+            total_swarm_views: swarm_u,
+            total_web_portal_views: web_u,
+            total_views,
+        })
+    }
+
+    /// Maps an `iroh-blobs` `BlobHash` (from any rendition) back to `(creation_author, slug, byte_len)`.
+    pub fn find_creation_by_blob(
+        &self,
+        target_blob: &BlobHash,
+    ) -> Result<Option<(ChannelId, String, u64)>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT envelope_cbor FROM creations")
+            .map_err(|e| NodeError::Storage(format!("prepare find_creation_by_blob: {e}")))?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, Vec<u8>>(0))
+            .map_err(|e| NodeError::Storage(format!("query find_creation_by_blob: {e}")))?;
+        for raw in rows.flatten() {
+            if let Ok(env) =
+                ciborium::from_reader::<SignedEnvelope<CreationManifest>, _>(raw.as_slice())
+            {
+                for r in &env.payload.renditions {
+                    if &r.blob == target_blob {
+                        return Ok(Some((env.author, env.payload.slug, r.byte_len)));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Records outbound `iroh-blobs` payload bytes served to `peer_hex` on `utc_day`, marking the
+    /// stream as a qualified Direct P2P Stream once cumulative daily bytes reach `threshold_bytes`.
+    pub fn record_direct_p2p_transfer(
+        &self,
+        creation_author: &ChannelId,
+        creation_slug: &str,
+        peer_hex: &str,
+        utc_day: u64,
+        delta_bytes: u64,
+        threshold_bytes: u64,
+    ) -> Result<bool, NodeError> {
+        if delta_bytes == 0 {
+            return Ok(false);
+        }
+        let conn = self.lock_conn()?;
+        let prev: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT bytes_sent, qualified FROM direct_p2p_streams
+                 WHERE creation_author = ?1 AND creation_slug = ?2 AND peer_hex = ?3 AND utc_day = ?4",
+                params![
+                    creation_author.as_bytes().as_slice(),
+                    creation_slug,
+                    peer_hex,
+                    utc_day as i64
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("query direct_p2p_streams: {e}")))?;
+        let (prev_bytes, prev_qual) = prev.unwrap_or((0, 0));
+        let new_bytes = (prev_bytes.max(0) as u64).saturating_add(delta_bytes);
+        let new_qual = if prev_qual != 0 || new_bytes >= threshold_bytes.max(1) {
+            1i64
+        } else {
+            0i64
+        };
+        conn.execute(
+            "INSERT INTO direct_p2p_streams (creation_author, creation_slug, peer_hex, utc_day, bytes_sent, qualified)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(creation_author, creation_slug, peer_hex, utc_day) DO UPDATE SET
+                bytes_sent = excluded.bytes_sent,
+                qualified = excluded.qualified",
+            params![
+                creation_author.as_bytes().as_slice(),
+                creation_slug,
+                peer_hex,
+                utc_day as i64,
+                new_bytes as i64,
+                new_qual,
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("upsert direct_p2p_streams: {e}")))?;
+        Ok(prev_qual == 0 && new_qual == 1)
+    }
+
+    /// Records an anonymized `--public-web` browser play deduplicated by a daily rotating salted hash
+    /// (zero raw visitor IP addresses are ever stored on disk).
+    pub fn record_web_portal_play(
+        &self,
+        creation_author: &ChannelId,
+        creation_slug: &str,
+        daily_visitor_hash: &str,
+        utc_day: u64,
+    ) -> Result<bool, NodeError> {
+        let conn = self.lock_conn()?;
+        let inserted = conn
+            .execute(
+                "INSERT OR IGNORE INTO web_portal_views (creation_author, creation_slug, daily_visitor_hash, utc_day)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    creation_author.as_bytes().as_slice(),
+                    creation_slug,
+                    daily_visitor_hash,
+                    utc_day as i64
+                ],
+            )
+            .map_err(|e| NodeError::Storage(format!("insert web_portal_views: {e}")))?;
+        Ok(inserted > 0)
+    }
+
+    /// Verifies and stores an unlinkable 30-second `ViewReceipt` (enforcing Ed25519 signature +
+    /// pre-storage BLAKE3 micro-PoW verification before touching SQLite).
+    pub fn put_view_receipt(
+        &self,
+        envelope: SignedEnvelope<ViewReceipt>,
+        min_pow_bits: u8,
+    ) -> Result<bool, NodeError> {
+        envelope.verify()?;
+        if envelope.payload.watch_secs < 3 {
+            return Err(NodeError::Storage(
+                "view receipt watch_secs below minimum threshold".into(),
+            ));
+        }
+        if min_pow_bits > 0 {
+            let binding = envelope.payload.pow_binding_bytes(&envelope.author)?;
+            let stamp = envelope.payload.pow.as_ref().ok_or_else(|| {
+                NodeError::Storage(format!(
+                    "view receipt missing required {min_pow_bits}-bit BLAKE3 micro-PoW"
+                ))
+            })?;
+            verify_pow(&binding, stamp, min_pow_bits)?;
+        }
+        let cbor = canonical_cbor_bytes(&envelope)?;
+        let conn = self.lock_conn()?;
+        let inserted = conn
+            .execute(
+                "INSERT OR IGNORE INTO swarm_view_receipts
+                    (creation_author, creation_slug, view_key, epoch_bucket, watch_secs, envelope_cbor)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    envelope.payload.creation_author.as_bytes().as_slice(),
+                    &envelope.payload.creation_slug,
+                    envelope.author.as_bytes().as_slice(),
+                    envelope.payload.epoch_bucket as i64,
+                    envelope.payload.watch_secs as i64,
+                    cbor,
+                ],
+            )
+            .map_err(|e| NodeError::Storage(format!("insert swarm_view_receipts: {e}")))?;
+        if inserted > 0 {
+            let ch = envelope.payload.creation_author;
+            let created_at = envelope.created_at;
+            let _ = Self::append_sync_log(&conn, &ch, created_at, &SyncRecord::ViewReceipt(envelope));
+        }
+        Ok(inserted > 0)
+    }
+
+    /// Returns the Honest 3-Tier view & outbound seeding breakdown for a single creation.
+    pub fn video_view_stats(
+        &self,
+        creation_author: &ChannelId,
+        creation_slug: &str,
+    ) -> Result<VideoViewStats, NodeError> {
+        let conn = self.lock_conn()?;
+        let ch = creation_author.as_bytes().as_slice();
+        let (direct, bytes): (i64, i64) = conn
+            .query_row(
+                "SELECT COALESCE(SUM(qualified), 0), COALESCE(SUM(bytes_sent), 0)
+                 FROM direct_p2p_streams WHERE creation_author = ?1 AND creation_slug = ?2",
+                params![ch, creation_slug],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+        let swarm: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM swarm_view_receipts
+                 WHERE creation_author = ?1 AND creation_slug = ?2",
+                params![ch, creation_slug],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let web: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM web_portal_views
+                 WHERE creation_author = ?1 AND creation_slug = ?2",
+                params![ch, creation_slug],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let direct_u = direct.max(0) as u64;
+        let swarm_u = swarm.max(0) as u64;
+        let web_u = web.max(0) as u64;
+        Ok(VideoViewStats {
+            direct_p2p_streams: direct_u,
+            outbound_bytes_seeded: bytes.max(0) as u64,
+            swarm_views: swarm_u,
+            web_portal_views: web_u,
+            total_views: direct_u.max(swarm_u).saturating_add(web_u),
         })
     }
 
@@ -1382,6 +1679,10 @@ impl SqliteReplicaStore {
                     unknown_key_pow_bits
                 };
                 self.put_subscriber_receipt(env, req_bits).await
+            }
+            SyncRecord::ViewReceipt(env) => {
+                let req_bits = unknown_key_pow_bits.min(localpeer_proto::DEFAULT_VIEW_POW_BITS);
+                self.put_view_receipt(env, req_bits).map(|_| ())
             }
         }
     }

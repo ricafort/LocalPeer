@@ -448,6 +448,7 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/social/{creator}/{slug}", get(api_social))
         .route("/api/comment", post(api_comment))
         .route("/api/react", post(api_react))
+        .route("/api/view-receipt", post(api_emit_view_receipt))
         .route("/api/inbox", get(api_inbox))
         .route("/api/moderate", post(api_moderate))
         .route("/api/analytics", get(api_analytics))
@@ -3517,9 +3518,17 @@ async fn api_social(
         .map(|p| p.payload.payment_links.iter().map(payment_to_dto).collect())
         .unwrap_or_default();
 
+    let view_stats = state
+        .daemon
+        .node()
+        .store()
+        .video_view_stats(&channel, &slug)
+        .unwrap_or_default();
+
     Json(serde_json::json!({
         "likes": likes,
         "dislikes": dislikes,
+        "views": view_stats,
         "comments": comments,
         "active_sponsors": if hide_comments_family { Vec::new() } else { sponsors },
         "payment_links": if hide_comments_family { Vec::new() } else { payment_links },
@@ -3724,6 +3733,12 @@ async fn api_analytics(State(state): State<Arc<UiState>>) -> impl IntoResponse {
             .map(|v| v.len())
             .unwrap_or(0);
         let byte_len: u64 = env.payload.renditions.iter().map(|r| r.byte_len).sum();
+        let view_stats = state
+            .daemon
+            .node()
+            .store()
+            .video_view_stats(&self_ch, slug)
+            .unwrap_or_default();
         let thumb_url = env
             .payload
             .thumbnail_blob
@@ -3733,6 +3748,11 @@ async fn api_analytics(State(state): State<Arc<UiState>>) -> impl IntoResponse {
             "title": env.payload.title,
             "thumbnail_url": thumb_url,
             "byte_len": byte_len,
+            "views": view_stats.total_views,
+            "direct_p2p_streams": view_stats.direct_p2p_streams,
+            "swarm_views": view_stats.swarm_views,
+            "web_portal_views": view_stats.web_portal_views,
+            "outbound_bytes_seeded": view_stats.outbound_bytes_seeded,
             "likes": likes,
             "dislikes": dislikes,
             "comments": comments,
@@ -4095,11 +4115,13 @@ async fn api_earn_media_kit(State(state): State<Arc<UiState>>) -> impl IntoRespo
         .unwrap_or_default();
     let total_minutes = total_duration_ms / 60_000;
 
+    let seeded_out_mb = summary.total_outbound_bytes_seeded as f64 / (1024.0 * 1024.0);
     let markdown = format!(
         "# Sponsor Media Kit — {display_name} ({handle})\n\n\
          {domain_line}\
          - **Channel ID:** `{channel_id}`\n\
          - **Direct Catalog Inventory:** {video_count} videos ({total_minutes} total minutes)\n\
+         - **Honest 3-Tier Views:** {total_views} total views (Direct P2P: {direct_p2p} · 30s PoW Swarm: {swarm_views} · Web Portal: {web_views}) · {seeded_out_mb:.1} MB seeded outbound\n\
          - **Verified Public Subscribers:** {total_subscribers} (Ed25519 + BLAKE3 Micro-PoW verified)\n\
          - **Community Engagement:** {total_likes} likes · {total_comments} comments · {online_peers} active swarm peers\n\
          - **Active Sponsor Slots:** {active_sponsor_count} (0% platform cut · hot-swappable across back catalog)\n\
@@ -4113,6 +4135,10 @@ async fn api_earn_media_kit(State(state): State<Arc<UiState>>) -> impl IntoRespo
         handle = status.handle,
         channel_id = self_ch.to_hex(),
         video_count = creations.len(),
+        total_views = summary.total_views,
+        direct_p2p = summary.total_direct_p2p_streams,
+        swarm_views = summary.total_swarm_views,
+        web_views = summary.total_web_portal_views,
         total_subscribers = summary.total_subscribers,
     );
 
@@ -8109,6 +8135,7 @@ fn safety_policy_redacted_json(policy: &localpeer_node::LocalSafetyPolicy) -> se
     serde_json::json!({
         "safe_mode_default": policy.safe_mode_default,
         "wot_ranking_enabled": policy.wot_ranking_enabled,
+        "watch_privately": policy.watch_privately,
         "family_mode_enabled": policy.family_mode_enabled,
         "has_family_pin": policy.has_family_pin(),
         "family_allowlist": policy.family_allowlist,
@@ -8130,6 +8157,7 @@ async fn api_get_safety_policy(State(state): State<Arc<UiState>>) -> impl IntoRe
 struct SaveSafetyPolicyReq {
     safe_mode_default: Option<bool>,
     wot_ranking_enabled: Option<bool>,
+    watch_privately: Option<bool>,
     muted_channels: Option<Vec<String>>,
     refused_blobs: Option<Vec<String>>,
     refused_phashes: Option<Vec<String>>,
@@ -8152,6 +8180,9 @@ async fn api_save_safety_policy(
     }
     if let Some(v) = req.wot_ranking_enabled {
         policy.wot_ranking_enabled = v;
+    }
+    if let Some(v) = req.watch_privately {
+        policy.watch_privately = v;
     }
     if let Some(list) = req.muted_channels {
         policy.muted_channels = localpeer_node::normalize_hex_list(list);
@@ -8868,6 +8899,49 @@ async fn api_wot_install_pack(
             }))
             .into_response()
         }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ViewReceiptReq {
+    creator: String,
+    slug: String,
+    watch_secs: u32,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+}
+
+/// Emits a privacy-preserving, unlinkable per-video `ViewReceipt` after `>= 30s` (or `>= 50%`
+/// of a short clip) of active playback — automatically skipped when `watch_privately` is enabled.
+async fn api_emit_view_receipt(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<ViewReceiptReq>,
+) -> impl IntoResponse {
+    let Ok(creator) = ChannelId::from_hex(req.creator.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+    let slug = req.slug.trim().to_string();
+    if slug.is_empty() {
+        return (StatusCode::BAD_REQUEST, "slug required").into_response();
+    }
+    match state
+        .daemon
+        .node()
+        .emit_view_receipt_and_sync(creator, slug, req.watch_secs, req.duration_ms)
+        .await
+    {
+        Ok(Some((env, delivered))) => Json(serde_json::json!({
+            "recorded": true,
+            "delivered_to_creator": delivered,
+            "unlinkable_key": env.author.to_hex(),
+        }))
+        .into_response(),
+        Ok(None) => Json(serde_json::json!({
+            "recorded": false,
+            "reason": "watch_privately_or_below_threshold",
+        }))
+        .into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }

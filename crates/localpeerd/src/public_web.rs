@@ -44,6 +44,9 @@ struct PublicWebState {
     gateway_base_url: String,
     http_client: reqwest::Client,
     public_base_url: Option<String>,
+    /// Random in-memory salt combined with UTC day + visitor headers so `--public-web` counts
+    /// unique browser plays without ever storing raw IP addresses or tracking cookies.
+    daily_salt: [u8; 32],
 }
 
 /// Start the optional read-only public web watch server bound to `bind`.
@@ -65,6 +68,7 @@ pub async fn serve_public_web(
         gateway_base_url: node.http_gateway_base_url(),
         http_client: reqwest::Client::new(),
         public_base_url: clean_base,
+        daily_salt: localpeer_node::iroh_secret_key_random(),
     };
 
     let app = Router::new()
@@ -448,6 +452,42 @@ async fn route_public_media(
     let allowed = allowed_public_blob_hashes(&state).await;
     if !allowed.contains(&canonical_hex) {
         return (StatusCode::NOT_FOUND, "blob not publicly listed").into_response();
+    }
+
+    // Privacy-preserving Web Portal play counter (`v0.6.1`):
+    // Record +1 anonymized browser play per `(video, daily_salted_hash, utc_day)` when a browser
+    // starts streaming a public video/audio blob (initial byte-0 range or full GET). Raw IP
+    // addresses and User-Agents are hashed with an ephemeral in-memory salt and NEVER persisted.
+    let is_initial_play = req_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|r| r.starts_with("bytes=0-"));
+    if is_initial_play
+        && let Ok(Some((creator, slug, _))) = state.store.find_creation_by_blob(&blob)
+    {
+        let utc_day = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() / 86_400)
+            .unwrap_or(0);
+        let fwd = req_headers
+            .get("x-forwarded-for")
+            .or_else(|| req_headers.get("cf-connecting-ip"))
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("direct");
+        let ua = req_headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("browser");
+        let mut h_in = Vec::with_capacity(64 + fwd.len() + ua.len());
+        h_in.extend_from_slice(&state.daily_salt);
+        h_in.extend_from_slice(&utc_day.to_le_bytes());
+        h_in.extend_from_slice(fwd.as_bytes());
+        h_in.push(b'|');
+        h_in.extend_from_slice(ua.as_bytes());
+        let daily_hash = BlobHash::of_bytes(&h_in).to_hex();
+        let _ = state
+            .store
+            .record_web_portal_play(&creator, &slug, &daily_hash, utc_day);
     }
 
     // Stream directly through the local loopback HTTP 206 gateway so multi-GB range seeking,

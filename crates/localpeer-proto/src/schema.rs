@@ -533,6 +533,50 @@ impl SignablePayload for SearchPackManifest {
     const TYPE_TAG: &'static str = "search_pack";
 }
 
+/// Privacy-preserving, unlinkable swarm playback receipt (`SPEC.md` §2.5, `v0.6.1`).
+///
+/// Signed by a per-video derived ephemeral Ed25519 key (`derive_unlinkable_view_identity`) so
+/// repeat plays deduplicate to 1 unique view without ever revealing the viewer's real `ChannelId`
+/// or allowing cross-video viewing history correlation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewReceipt {
+    /// Channel that published the watched creation.
+    pub creation_author: ChannelId,
+    /// Stable creation slug that was watched.
+    pub creation_slug: String,
+    /// Optional month bucket (`YYYYMM`) or `0` for lifetime-unique deduplication.
+    pub epoch_bucket: u32,
+    /// Active playback seconds reached before emitting (`>= 30s`, or `>= 50%` for short clips).
+    pub watch_secs: u32,
+    /// Anti-Sybil BLAKE3 micro-PoW stamp (`16-bit` default).
+    pub pow: Option<PowStamp>,
+}
+
+impl SignablePayload for ViewReceipt {
+    const TYPE_TAG: &'static str = "view_receipt";
+}
+
+impl ViewReceipt {
+    /// Canonical CBOR bytes (with `pow = None`) bound to this receipt's BLAKE3 micro-PoW stamp.
+    pub fn pow_binding_bytes(&self, signer_pubkey: &ChannelId) -> Result<Vec<u8>, ProtoError> {
+        #[derive(Serialize)]
+        struct ViewPowBinding<'a> {
+            signer: &'a ChannelId,
+            creation_author: &'a ChannelId,
+            creation_slug: &'a str,
+            epoch_bucket: u32,
+            watch_secs: u32,
+        }
+        canonical_cbor_bytes(&ViewPowBinding {
+            signer: signer_pubkey,
+            creation_author: &self.creation_author,
+            creation_slug: &self.creation_slug,
+            epoch_bucket: self.epoch_bucket,
+            watch_secs: self.watch_secs,
+        })
+    }
+}
+
 /// Scope targeted by a dynamic, hot-swappable `SponsorSlotManifest`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SponsorTarget {

@@ -1240,6 +1240,15 @@
       <!-- Studio Tab 3: Live Swarm Analytics -->
       <section id="tab-analytics" class="panel">
         <div class="stat-grid">
+          <div class="card" title="Honest 3-Tier Views: Direct P2P Streams + 30s Unlinkable Swarm Receipts + Web Portal Plays">
+            <div class="muted">Honest 3-Tier Views</div>
+            <div class="stat-num" id="an-total-views">0</div>
+            <div class="muted" id="an-views-breakdown" style="font-size:11.5px;margin-top:4px">0 P2P · 0 Swarm · 0 Web</div>
+          </div>
+          <div class="card" title="Exact video bytes your node served outbound to remote viewers over QUIC">
+            <div class="muted">Outbound Seeded</div>
+            <div class="stat-num" id="an-seeded-out">0 B</div>
+          </div>
           <div class="card"><div class="muted">Vault Media Seeded</div><div class="stat-num" id="an-vault-bytes">0 MB</div></div>
           <div class="card"><div class="muted">Verified Likes / Dislikes</div><div class="stat-num" id="an-reactions">0 / 0</div></div>
           <div class="card"><div class="muted">Verified Comments</div><div class="stat-num" id="an-comments">0</div></div>
@@ -1260,7 +1269,7 @@
             <button class="btn secondary sm" id="btn-refresh-analytics">Refresh</button>
           </div>
           <table>
-            <thead><tr><th>Title</th><th>Size</th><th>Likes</th><th>Dislikes</th><th>Comments</th><th>Published</th></tr></thead>
+            <thead><tr><th>Title</th><th>Views (P2P / Swarm / Web)</th><th>Seeded Out</th><th>Size</th><th>Likes</th><th>Dislikes</th><th>Comments</th><th>Published</th></tr></thead>
             <tbody id="analytics-rows"></tbody>
           </table>
         </div>
@@ -1858,6 +1867,10 @@
             <label class="pill" style="cursor:pointer">
               <input type="checkbox" id="safety-wot-ranking" checked style="width:auto" />
               Web-of-Trust Discover Ranking (Subscriptions &amp; Verified Domains First)
+            </label>
+            <label class="pill" style="cursor:pointer" title="When checked, your player never sends unlinkable 30-second ViewReceipts (100% invisible viewing).">
+              <input type="checkbox" id="safety-watch-privately" style="width:auto" />
+              Watch Privately (No View Receipts)
             </label>
             <button class="btn sm" id="btn-save-safety-prefs">Save Safety Prefs</button>
           </div>
@@ -3599,6 +3612,12 @@
       if (!res.ok) return;
       const data = await res.json();
       const s = data.summary || {};
+      const tvEl = document.getElementById("an-total-views");
+      const vbEl = document.getElementById("an-views-breakdown");
+      const soEl = document.getElementById("an-seeded-out");
+      if (tvEl) tvEl.textContent = String(s.total_views || 0);
+      if (vbEl) vbEl.textContent = `${s.total_direct_p2p_streams || 0} P2P · ${s.total_swarm_views || 0} Swarm · ${s.total_web_portal_views || 0} Web`;
+      if (soEl) soEl.textContent = fmtBytes(s.total_outbound_bytes_seeded || 0);
       document.getElementById("an-vault-bytes").textContent = fmtBytes(s.vault_bytes || 0);
       document.getElementById("an-reactions").textContent = `${s.total_likes || 0} / ${s.total_dislikes || 0}`;
       document.getElementById("an-comments").textContent = s.total_comments || 0;
@@ -3618,12 +3637,13 @@
       const tbody = document.getElementById("analytics-rows");
       tbody.innerHTML = "";
       if (!data.per_video?.length) {
-        tbody.innerHTML = `<tr><td colspan="6" class="muted">Publish a video to see verified engagement metrics.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="muted">Publish a video to see verified engagement metrics.</td></tr>`;
         return;
       }
       for (const v of data.per_video) {
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td><strong>${escapeHtml(v.title)}</strong></td><td>${fmtBytes(v.byte_len)}</td><td>${v.likes}</td><td>${v.dislikes}</td><td>${v.comments}</td><td class="muted">${fmtAgo(v.published_at)}</td>`;
+        const vSub = `${v.direct_p2p_streams || 0} P2P · ${v.swarm_views || 0} Swarm · ${v.web_portal_views || 0} Web`;
+        tr.innerHTML = `<td><strong>${escapeHtml(v.title)}</strong></td><td><strong>${v.views || 0}</strong><div class="muted" style="font-size:11px">${vSub}</div></td><td>${fmtBytes(v.outbound_bytes_seeded || 0)}</td><td>${fmtBytes(v.byte_len)}</td><td>${v.likes}</td><td>${v.dislikes}</td><td>${v.comments}</td><td class="muted">${fmtAgo(v.published_at)}</td>`;
         tbody.appendChild(tr);
       }
     }
@@ -4198,13 +4218,35 @@
           body: JSON.stringify({ creator: c.creator, slug: c.slug, position_sec: resumeSec || 0 }),
         });
         if (historyTimer) clearInterval(historyTimer);
+        let activeWatchSecs = 0;
+        let viewReceiptSent = false;
+        const viewTargetSlug = c.slug;
+        const viewTargetCreator = c.creator;
+        const viewDurationMs = c.duration_ms || null;
+        const viewThresholdSecs = (viewDurationMs && viewDurationMs > 0 && viewDurationMs < 60000)
+          ? Math.max(3, Math.floor((viewDurationMs / 1000) / 2))
+          : 30;
         historyTimer = setInterval(() => {
-          if (currentCreation && !video.paused && video.currentTime > 2) {
+          if (currentCreation && currentCreation.slug === viewTargetSlug && !video.paused && !video.ended && video.currentTime > 2) {
+            activeWatchSecs += 10;
             fetch("/api/history", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ creator: currentCreation.creator, slug: currentCreation.slug, position_sec: Math.floor(video.currentTime) }),
             });
+            if (!viewReceiptSent && activeWatchSecs >= viewThresholdSecs) {
+              viewReceiptSent = true;
+              fetch("/api/view-receipt", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  creator: viewTargetCreator,
+                  slug: viewTargetSlug,
+                  watch_secs: activeWatchSecs,
+                  duration_ms: viewDurationMs,
+                }),
+              }).catch(() => {});
+            }
           }
         }, 10000);
       } else {
@@ -4455,6 +4497,15 @@
       currentSocial = await res.json();
       document.getElementById("like-count").textContent = currentSocial.likes;
       document.getElementById("dislike-count").textContent = currentSocial.dislikes;
+      if (currentSocial.views && currentCreation) {
+        const v = currentSocial.views;
+        const metaEl = document.getElementById("watch-meta-line");
+        if (metaEl) {
+          const viewLabel = v.total_views === 1 ? "1 view" : `${v.total_views || 0} views`;
+          const breakdown = `(${v.direct_p2p_streams || 0} P2P · ${v.swarm_views || 0} Swarm · ${v.web_portal_views || 0} Web)`;
+          metaEl.textContent = `${viewLabel} ${breakdown} · Published ${fmtAgo(currentCreation.published_at)} · ${fmtBytes(currentCreation.byte_len)}`;
+        }
+      }
       renderSponsor(currentSocial.active_sponsors);
 
       const tipBtn = document.getElementById("btn-watch-tip");
@@ -6486,6 +6537,7 @@
         const cfg = await res.json();
         const safeEl = document.getElementById("safety-safe-mode");
         const wotEl = document.getElementById("safety-wot-ranking");
+        const privEl = document.getElementById("safety-watch-privately");
         const allowEl = document.getElementById("family-allowlist-input");
         const enableBtn = document.getElementById("btn-family-enable");
         const disableBtn = document.getElementById("btn-family-disable");
@@ -6493,6 +6545,7 @@
         const sumEl = document.getElementById("safety-labelers-summary");
         if (safeEl) safeEl.checked = !!cfg.safe_mode_default;
         if (wotEl) wotEl.checked = !!cfg.wot_ranking_enabled;
+        if (privEl) privEl.checked = !!cfg.watch_privately;
         if (allowEl) allowEl.value = (cfg.family_allowlist || []).join(", ");
         if (enableBtn) enableBtn.style.display = cfg.family_mode_enabled ? "none" : "inline-block";
         if (disableBtn) disableBtn.style.display = cfg.family_mode_enabled ? "inline-block" : "none";
@@ -6520,6 +6573,7 @@
           body: JSON.stringify({
             safe_mode_default: !!document.getElementById("safety-safe-mode")?.checked,
             wot_ranking_enabled: !!document.getElementById("safety-wot-ranking")?.checked,
+            watch_privately: !!document.getElementById("safety-watch-privately")?.checked,
           }),
         });
         if (!res.ok) throw new Error(await res.text());

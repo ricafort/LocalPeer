@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use localpeer_node::{NodeConfig, RelaySetting};
+use localpeer_node::{NodeConfig, RelaySetting, ReplicaStore};
 use localpeer_proto::{
     ChannelId, MediaKind, SponsorSlotManifest, SponsorTarget, format_handle, normalize_slug,
 };
@@ -227,6 +227,8 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
+    /// Print Honest 3-Tier View Analytics (Direct P2P Streams, Outbound Seeded, Swarm Views, Web Plays & Engagement).
+    Analytics,
     /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
 }
@@ -1341,6 +1343,54 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             for h in all_hits {
                 println!("  - [{} · {:.2}] {} -> {}", h.pack_slug, h.score, h.title, h.url);
             }
+        }
+        Command::Analytics => {
+            let offline_cfg = NodeConfig {
+                data_dir: cli.vault.clone(),
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, offline_cfg).await?;
+            let ch = daemon.node().channel_id();
+            let summary = daemon.node().store().channel_analytics_summary(&ch)?;
+            println!("LocalPeer Honest 3-Tier Analytics ({ch}):");
+            println!(
+                "  Total Views:       {} (Direct P2P: {} · Swarm 30s PoW: {} · Web Portal: {})",
+                summary.total_views,
+                summary.total_direct_p2p_streams,
+                summary.total_swarm_views,
+                summary.total_web_portal_views
+            );
+            println!(
+                "  Outbound Seeded:   {} bytes across {} video(s)",
+                summary.total_outbound_bytes_seeded, summary.total_creations
+            );
+            println!(
+                "  Engagement:        {} subscribers · {} likes · {} dislikes · {} comments",
+                summary.total_subscribers,
+                summary.total_likes,
+                summary.total_dislikes,
+                summary.total_comments
+            );
+            let creations = daemon.node().store().list_creations(&ch).await?;
+            for env in creations {
+                let v = daemon
+                    .node()
+                    .store()
+                    .video_view_stats(&ch, &env.payload.slug)?;
+                println!(
+                    "  - {} [views={} (p2p={}, swarm={}, web={}), seeded_out={} B]",
+                    env.payload.title,
+                    v.total_views,
+                    v.direct_p2p_streams,
+                    v.swarm_views,
+                    v.web_portal_views,
+                    v.outbound_bytes_seeded
+                );
+            }
+            daemon.shutdown().await?;
         }
         Command::Mcp => {
             let cfg = NodeConfig {

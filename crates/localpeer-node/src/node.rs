@@ -180,7 +180,15 @@ impl LocalPeerNode {
             config.unknown_key_pow_bits,
             boost_tx.clone(),
         );
-        let blobs_protocol = BlobsProtocol::new(&blobs, None);
+        let (blob_events, mut blob_events_rx) = iroh_blobs::provider::events::EventSender::channel(
+            512,
+            iroh_blobs::provider::events::EventMask {
+                connected: iroh_blobs::provider::events::ConnectMode::Notify,
+                get: iroh_blobs::provider::events::RequestMode::NotifyLog,
+                ..iroh_blobs::provider::events::EventMask::DEFAULT
+            },
+        );
+        let blobs_protocol = BlobsProtocol::new(&blobs, Some(blob_events));
 
         let router = Router::builder(endpoint.clone())
             .accept(iroh_blobs::ALPN, blobs_protocol)
@@ -205,6 +213,80 @@ impl LocalPeerNode {
         .await?;
 
         let mut bg_tasks = Vec::new();
+
+        // Direct P2P Stream & Outbound Seeded Telemetry (`v0.6.1`, `SPEC.md` §2.5):
+        // Observes non-blocking `iroh-blobs` provider events strictly on this node to record exact
+        // outbound payload bytes served per `(creation_slug, remote_peer, utc_day)` and qualify
+        // `+1` Direct P2P Stream once cumulative daily bytes cross `min(2 MiB, 20% of file)`.
+        {
+            let telemetry_store = store.clone();
+            let telemetry_task = tokio::spawn(async move {
+                use iroh_blobs::provider::events::{ProviderMessage, RequestUpdate};
+                let mut conn_peers: std::collections::HashMap<u64, String> =
+                    std::collections::HashMap::new();
+                while let Some(ev) = blob_events_rx.recv().await {
+                    match ev {
+                        ProviderMessage::ClientConnectedNotify(msg) => {
+                            let peer_hex = msg
+                                .inner
+                                .endpoint_id
+                                .map(|id| id.to_string())
+                                .unwrap_or_else(|| format!("conn-{}", msg.inner.connection_id));
+                            conn_peers.insert(msg.inner.connection_id, peer_hex);
+                        }
+                        ProviderMessage::ConnectionClosed(msg) => {
+                            conn_peers.remove(&msg.inner.connection_id);
+                        }
+                        ProviderMessage::GetRequestReceivedNotify(mut msg) => {
+                            let conn_id = msg.inner.connection_id;
+                            let blob_hash =
+                                BlobHash::from_bytes(*msg.inner.request.hash.as_bytes());
+                            let peer_hex = conn_peers
+                                .get(&conn_id)
+                                .cloned()
+                                .unwrap_or_else(|| format!("conn-{conn_id}"));
+                            let store_clone = telemetry_store.clone();
+                            tokio::spawn(async move {
+                                let mut payload_bytes = 0u64;
+                                while let Ok(Some(upd)) = msg.rx.recv().await {
+                                    match upd {
+                                        RequestUpdate::Completed(done) => {
+                                            payload_bytes =
+                                                payload_bytes.saturating_add(done.stats.payload_bytes_sent);
+                                        }
+                                        RequestUpdate::Aborted(aborted) => {
+                                            payload_bytes = payload_bytes
+                                                .saturating_add(aborted.stats.payload_bytes_sent);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if payload_bytes > 0
+                                    && let Ok(Some((creator, slug, byte_len))) =
+                                        store_clone.find_creation_by_blob(&blob_hash)
+                                {
+                                    let utc_day = unix_now() / 86_400;
+                                    let threshold =
+                                        localpeer_proto::direct_stream_view_threshold_bytes(
+                                            byte_len,
+                                        );
+                                    let _ = store_clone.record_direct_p2p_transfer(
+                                        &creator,
+                                        &slug,
+                                        &peer_hex,
+                                        utc_day,
+                                        payload_bytes,
+                                        threshold,
+                                    );
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            bg_tasks.push(telemetry_task);
+        }
 
         // Join the global LocalPeer discovery `iroh-gossip` mesh so online peers exchange
         // lightweight signed profiles and creation manifests in real time.
@@ -3363,6 +3445,80 @@ impl LocalPeerNode {
     /// Lists all signature-verified `SearchPackManifest` packs installed or published on this node.
     pub fn list_search_packs(&self) -> Vec<SignedEnvelope<localpeer_proto::SearchPackManifest>> {
         crate::load_search_packs(&self.config.data_dir)
+    }
+
+    // === v0.6.1 Honest 3-Tier Privacy-Preserving View Analytics ===
+
+    /// Emits a privacy-preserving, unlinkable `ViewReceipt` after a viewer actively watches a video
+    /// for `>= 30s` (or `>= 50%` of a short clip), mining `16-bit` BLAKE3 micro-PoW off the async
+    /// runtime and delivering the receipt to the creator's node/seedbox over `LOCALPEER_SYNC_ALPN`.
+    ///
+    /// Privacy guarantees:
+    /// - Returns `Ok(None)` immediately when `watch_privately` is enabled locally (or Family Mode is active).
+    /// - Uses a per-video derived ephemeral Ed25519 key (`derive_unlinkable_view_identity`) so
+    ///   repeat plays deduplicate cleanly to 1 unique view without ever linking back to the viewer's
+    ///   real `ChannelId` or allowing cross-video tracking.
+    pub async fn emit_view_receipt_and_sync(
+        &self,
+        creation_author: ChannelId,
+        creation_slug: String,
+        watch_secs: u32,
+        duration_ms: Option<u64>,
+    ) -> Result<Option<(SignedEnvelope<localpeer_proto::ViewReceipt>, bool)>, NodeError> {
+        let policy = self.load_safety_policy();
+        if policy.watch_privately || policy.family_mode_enabled {
+            return Ok(None);
+        }
+        if !localpeer_proto::qualifies_for_view_receipt(watch_secs, duration_ms) {
+            return Ok(None);
+        }
+
+        // Derive an unlinkable per-video Ed25519 identity scoped strictly to (viewer, creator, slug).
+        let viewer_seed = self.identity.to_seed_bytes();
+        let epoch_bucket = 0u32; // lifetime-unique deduplication per video
+        let view_identity = localpeer_proto::derive_unlinkable_view_identity(
+            &viewer_seed,
+            &creation_author,
+            &creation_slug,
+            epoch_bucket,
+        );
+        let view_pubkey = view_identity.channel_id();
+
+        let mut receipt = localpeer_proto::ViewReceipt {
+            creation_author,
+            creation_slug,
+            epoch_bucket,
+            watch_secs,
+            pow: None,
+        };
+        let pow_bits = self
+            .config
+            .unknown_key_pow_bits
+            .min(localpeer_proto::DEFAULT_VIEW_POW_BITS);
+        if pow_bits > 0 {
+            let binding = receipt.pow_binding_bytes(&view_pubkey)?;
+            let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
+                .await
+                .map_err(|e| NodeError::Storage(format!("view pow task join: {e}")))??;
+            receipt.pow = Some(stamp);
+        }
+
+        let env = SignedEnvelope::sign(&view_identity, unix_now(), receipt)?;
+        self.store.put_view_receipt(env.clone(), pow_bits)?;
+
+        // Push directly to the creator's node if online (and not watching own local video).
+        let mut delivered = creation_author == self.identity.channel_id();
+        if !delivered
+            && let Ok(addr) = self.resolve_peer_addr(creation_author)
+            && let Ok(Ok((accepted, _))) = tokio::time::timeout(
+                Duration::from_secs(5),
+                self.push_records_to_peer(addr, vec![SyncRecord::ViewReceipt(env.clone())]),
+            )
+            .await
+        {
+            delivered = accepted > 0;
+        }
+        Ok(Some((env, delivered)))
     }
 
     /// Attach or clear an optional mirrored YouTube video ID on an owned creation so the

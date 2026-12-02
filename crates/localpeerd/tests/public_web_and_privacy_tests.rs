@@ -1265,3 +1265,170 @@ async fn v060_wot_curated_links_and_swarm_seeded_knowledge_pack_p2p_sync() {
 
     viewer.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn v061_honest_three_tier_view_analytics_direct_p2p_swarm_pow_and_public_web() {
+    use reqwest::StatusCode;
+
+    let creator_dir = TempDir::new().unwrap();
+    let viewer_dir = TempDir::new().unwrap();
+
+    let creator = LocalDaemon::start(
+        "views_creator".to_string(),
+        NodeConfig {
+            data_dir: creator_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 10, // fast deterministic PoW in tests
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start creator");
+
+    let viewer = LocalDaemon::start(
+        "views_viewer".to_string(),
+        NodeConfig {
+            data_dir: viewer_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 10,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start viewer");
+
+    // 1. Creator publishes a synthetic 64 KiB public video.
+    let video_bytes = vec![0x42u8; 64 * 1024];
+    let video_path = creator_dir.path().join("honest-views-demo.mp4");
+    std::fs::write(&video_path, &video_bytes).unwrap();
+    let pub_env = creator
+        .publish(PublishRequest {
+            file_path: video_path,
+            title: "Honest 3-Tier P2P Views Demo".to_string(),
+            description_md: "Testing Direct P2P + Unlinkable Swarm + Web Portal plays.".to_string(),
+            kind: MediaKind::Video,
+            slug: Some("honest-views-demo".to_string()),
+        })
+        .await
+        .expect("publish video");
+    let creator_ch = creator.node().channel_id();
+    let blob = pub_env.payload.renditions[0].blob;
+
+    // 2. Tier 1 (Direct P2P Stream via iroh-blobs EventSender):
+    //    Viewer subscribes + auto-pins the 64 KiB video directly from Creator over QUIC.
+    viewer
+        .node()
+        .subscribe_and_sync(creator_ch, creator.node().endpoint_addr(), true)
+        .await
+        .expect("viewer streams from creator over iroh-blobs");
+
+    // Wait briefly for the async iroh-blobs provider TransferCompleted telemetry event.
+    let mut direct_ok = false;
+    for _ in 0..30 {
+        let stats = creator
+            .node()
+            .store()
+            .video_view_stats(&creator_ch, "honest-views-demo")
+            .unwrap();
+        if stats.direct_p2p_streams >= 1 && stats.outbound_bytes_seeded >= video_bytes.len() as u64 {
+            direct_ok = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        direct_ok,
+        "Creator iroh-blobs EventSender MUST record >= 1 Direct P2P Stream and exact outbound bytes seeded"
+    );
+
+    // 3. Tier 2 (Unlinkable 30s Swarm View Receipt):
+    //    Viewer registers creator address and emits a 35s ViewReceipt; verify unlinkable pubkey,
+    //    delivery to Creator, deduplication on repeat, AND opt-out under `watch_privately`.
+    let creator_ticket = serde_json::to_string(&creator.node().endpoint_addr()).unwrap();
+    let _ = viewer.node().connect_and_discover_peer(&creator_ticket).await;
+
+    let emitted = viewer
+        .node()
+        .emit_view_receipt_and_sync(creator_ch, "honest-views-demo".to_string(), 35, Some(120_000))
+        .await
+        .expect("emit view receipt")
+        .expect("must emit when >= 30s and not private");
+    assert!(emitted.1, "ViewReceipt must deliver to online creator over LOCALPEER_SYNC_ALPN");
+    assert_ne!(
+        emitted.0.author,
+        viewer.node().channel_id(),
+        "ViewReceipt MUST be signed by an unlinkable per-video key, NEVER the viewer's real ChannelId"
+    );
+
+    // Repeat emission from the same viewer MUST deduplicate cleanly to 1 swarm view!
+    let _ = viewer
+        .node()
+        .emit_view_receipt_and_sync(creator_ch, "honest-views-demo".to_string(), 90, Some(120_000))
+        .await
+        .expect("repeat emit");
+
+    // Enabling `watch_privately` MUST suppress ViewReceipt emission completely.
+    let mut sp = viewer.node().load_safety_policy();
+    sp.watch_privately = true;
+    viewer.node().save_safety_policy(&sp).unwrap();
+    let suppressed = viewer
+        .node()
+        .emit_view_receipt_and_sync(creator_ch, "honest-views-demo".to_string(), 60, Some(120_000))
+        .await
+        .expect("private emit check");
+    assert!(suppressed.is_none());
+
+    // 4. Tier 3 (Web Portal Play via `--public-web`):
+    let (web_addr, web_handle) = serve_public_web(
+        creator.node(),
+        "127.0.0.1:0".parse().unwrap(),
+        None,
+    )
+    .await
+    .expect("serve public web");
+    let client = reqwest::Client::new();
+    let media_url = format!("http://{web_addr}/media/{}", blob.to_hex());
+    let r1 = client
+        .get(&media_url)
+        .header("Range", "bytes=0-1023")
+        .header("User-Agent", "TestBrowser/1.0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::PARTIAL_CONTENT);
+    // Second initial request from same visitor same day deduplicates cleanly to 1!
+    let _ = client
+        .get(&media_url)
+        .header("Range", "bytes=0-1023")
+        .header("User-Agent", "TestBrowser/1.0")
+        .send()
+        .await
+        .unwrap();
+    web_handle.abort();
+
+    // 5. Verify Creator's final Honest 3-Tier View Analytics & Channel Summary!
+    let final_stats = creator
+        .node()
+        .store()
+        .video_view_stats(&creator_ch, "honest-views-demo")
+        .unwrap();
+    assert_eq!(final_stats.direct_p2p_streams, 1);
+    assert_eq!(final_stats.swarm_views, 1);
+    assert_eq!(final_stats.web_portal_views, 1);
+    assert_eq!(final_stats.total_views, 2); // max(1 P2P, 1 Swarm) + 1 Web = 2 (no double-counting!)
+
+    let summary = creator
+        .node()
+        .store()
+        .channel_analytics_summary(&creator_ch)
+        .unwrap();
+    assert_eq!(summary.total_views, 2);
+    assert!(summary.total_outbound_bytes_seeded >= video_bytes.len() as u64);
+
+    viewer.shutdown().await.unwrap();
+    creator.shutdown().await.unwrap();
+}

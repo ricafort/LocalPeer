@@ -11,7 +11,8 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh_gossip::TopicId;
 use localpeer_proto::{
     ChannelId, ChannelProfile, CommentEntry, CreationManifest, ReactionEntry, SignedBoost,
-    SignedEnvelope, SponsorSlotManifest, SubscribeEntry, ThreadModerationList, canonical_cbor_bytes,
+    SignedEnvelope, SponsorSlotManifest, SubscribeEntry, ThreadModerationList, ViewReceipt,
+    canonical_cbor_bytes,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -42,6 +43,8 @@ pub enum SyncRecord {
     SignedBoost(SignedBoost),
     /// Per-channel Ed25519 + Micro-PoW verified public subscription receipt.
     Subscription(SignedEnvelope<SubscribeEntry>),
+    /// Unlinkable per-video Ed25519 + Micro-PoW verified 30-second swarm playback receipt.
+    ViewReceipt(SignedEnvelope<ViewReceipt>),
 }
 
 /// Wire request sent over a bidirectional QUIC stream on `LOCALPEER_SYNC_ALPN`.
