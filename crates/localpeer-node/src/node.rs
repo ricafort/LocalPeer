@@ -347,6 +347,21 @@ impl LocalPeerNode {
                                     DiscoveryGossipMessage::LiveSegment(env) => {
                                         disc.ingest_live_segment(env, "gossip");
                                     }
+                                    DiscoveryGossipMessage::LiveSegmentSeeder {
+                                        creator,
+                                        stream_slug,
+                                        segment_blob,
+                                        seeder,
+                                        ..
+                                    } => {
+                                        disc.record_live_segment_seeder(
+                                            creator,
+                                            &stream_slug,
+                                            segment_blob,
+                                            seeder,
+                                            None,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -690,6 +705,156 @@ impl LocalPeerNode {
         stream_slug: &str,
     ) -> Option<(Vec<(u64, BlobHash)>, bool)> {
         self.discovery.live_stream_segments(creator, stream_slug)
+    }
+
+    /// Number of unique peers currently re-seeding segments for `(creator, stream_slug)`.
+    pub fn live_mesh_seeder_count(&self, creator: &ChannelId, stream_slug: &str) -> usize {
+        self.discovery
+            .live_stream_seeder_count(creator, stream_slug)
+    }
+
+    /// Explicitly register a sibling peer seeder (and optional direct `EndpointAddr`) for a live
+    /// segment blob so peer-tree fan-out can dial sibling viewers directly.
+    pub fn register_live_segment_seeder(
+        &self,
+        creator: ChannelId,
+        stream_slug: &str,
+        segment_blob: BlobHash,
+        seeder: ChannelId,
+        seeder_addr: Option<EndpointAddr>,
+    ) {
+        self.discovery.record_live_segment_seeder(
+            creator,
+            stream_slug,
+            segment_blob,
+            seeder,
+            seeder_addr,
+        );
+    }
+
+    /// Fetch a BLAKE3-verified 2-second live segment via peer-tree viewer re-seeding:
+    /// prefers sibling viewers already caching `blob` (distributing live upload bandwidth off the
+    /// broadcaster's home connection), falls back cleanly to `creator`, caches locally in `FsStore`,
+    /// and advertises `LiveSegmentSeeder` on gossip so downstream viewers can pull from us next.
+    pub async fn fetch_live_segment_mesh(
+        &self,
+        creator: ChannelId,
+        stream_slug: &str,
+        segment_seq: u64,
+        blob: BlobHash,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, NodeError> {
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let already_have = self
+            .blobs
+            .blobs()
+            .has(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("check live segment presence: {e}")))?;
+
+        if !already_have {
+            // Sibling viewers first (reduces broadcaster fan-out load), then broadcaster fallback.
+            let mut candidates = self.discovery.live_segment_seeders(&blob);
+            if !candidates.contains(&creator) && creator != self.identity.channel_id() {
+                candidates.push(creator);
+            }
+
+            let mut fetched = false;
+            let mut last_err = None;
+            for peer in candidates {
+                let peer_addr = match self.resolve_peer_addr(peer) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        last_err = Some(e);
+                        continue;
+                    }
+                };
+                let attempt = tokio::time::timeout(Duration::from_secs(5), async {
+                    let conn = self
+                        .endpoint
+                        .connect(peer_addr, iroh_blobs::ALPN)
+                        .await
+                        .map_err(|e| NodeError::Transport(format!("dial live mesh peer {peer}: {e}")))?;
+                    self.blobs
+                        .remote()
+                        .execute_get(conn, GetRequest::blob(iroh_hash))
+                        .complete()
+                        .await
+                        .map_err(|e| NodeError::Transport(format!("fetch live segment {blob} from {peer}: {e}")))
+                })
+                .await;
+
+                match attempt {
+                    Ok(Ok(_)) => {
+                        fetched = true;
+                        break;
+                    }
+                    Ok(Err(e)) => last_err = Some(e),
+                    Err(_) => {
+                        last_err = Some(NodeError::Transport(format!(
+                            "live mesh peer {peer} timed out fetching {blob}"
+                        )));
+                    }
+                }
+            }
+
+            if !fetched {
+                return Err(last_err.unwrap_or_else(|| {
+                    NodeError::NotFound(format!("no live mesh peer available for segment {blob}"))
+                }));
+            }
+
+            // Pin briefly in FsStore so sibling viewers can immediately pull this verified segment.
+            let tag_name = format!("live-mesh-{}", blob.to_hex());
+            let _ = self
+                .blobs
+                .tags()
+                .set(tag_name, HashAndFormat::raw(iroh_hash))
+                .await;
+        }
+
+        let bytes = self
+            .blobs
+            .blobs()
+            .get_bytes(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("read live segment bytes {blob}: {e}")))?;
+        if bytes.len() > max_bytes {
+            return Err(NodeError::Storage(format!(
+                "live segment {blob} exceeds max_bytes ({} > {max_bytes})",
+                bytes.len()
+            )));
+        }
+        // Cryptographic safety invariant: even from an untrusted sibling viewer, never serve
+        // bytes whose BLAKE3 digest does not exactly match the creator-signed `segment_blob`.
+        if BlobHash::of_bytes(&bytes) != blob {
+            return Err(NodeError::Storage(format!(
+                "live segment {blob} failed BLAKE3 integrity verification"
+            )));
+        }
+
+        // Record & advertise ourselves as a live re-seeder for downstream sibling viewers.
+        let local_ch = self.identity.channel_id();
+        self.discovery.record_live_segment_seeder(
+            creator,
+            stream_slug,
+            blob,
+            local_ch,
+            Some(self.endpoint_addr()),
+        );
+        if !stream_slug.is_empty() && self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::LiveSegmentSeeder {
+                    creator,
+                    stream_slug: stream_slug.to_string(),
+                    segment_seq,
+                    segment_blob: blob,
+                    seeder: local_ch,
+                })
+                .await;
+        }
+
+        Ok(bytes.to_vec())
     }
 
     /// Return this node's currently active local broadcast session, if any.
@@ -1255,6 +1420,101 @@ impl LocalPeerNode {
             }
         }
         Ok(env)
+    }
+
+    /// Dual-rail verified software update staging (`VISION_AND_PRD.md` §4.2):
+    /// accepts a `SignedEnvelope<ReleaseManifest>` and either a local file path (GitHub Releases
+    /// HTTPS rail) OR a peer-seeded `iroh-blobs` source (P2P swarm rail), enforces BOTH the pinned
+    /// `trusted_release_key` Ed25519 signature AND exact BLAKE3 binary hash via
+    /// `verify_release_artifact`, stores the verified manifest locally, and stages the verified
+    /// update file cleanly under `<data_dir>/updates/v<version>/<target_triple>.bin`.
+    pub async fn verify_and_stage_release_update(
+        &self,
+        manifest_env: SignedEnvelope<localpeer_proto::ReleaseManifest>,
+        trusted_release_key: ChannelId,
+        target_triple: &str,
+        local_artifact_path: Option<&Path>,
+        peer_source: Option<ChannelId>,
+    ) -> Result<(std::path::PathBuf, BlobHash, u64), NodeError> {
+        // First validate signature + trusted author + matching platform artifact entry.
+        manifest_env.verify()?;
+        if manifest_env.author != trusted_release_key {
+            return Err(NodeError::Storage(
+                "release manifest was not signed by the pinned trusted release key".to_string(),
+            ));
+        }
+        let target_artifact = manifest_env
+            .payload
+            .artifacts
+            .iter()
+            .find(|a| a.target_triple == target_triple)
+            .ok_or_else(|| {
+                NodeError::NotFound(format!(
+                    "no release artifact for target '{target_triple}' in v{}",
+                    manifest_env.payload.version
+                ))
+            })?
+            .clone();
+
+        // Cap staged update bytes to 512 MiB to prevent unbounded memory allocation.
+        const MAX_UPDATE_BYTES: usize = 512 * 1024 * 1024;
+        let bytes = if let Some(path) = local_artifact_path {
+            let meta = tokio::fs::metadata(path)
+                .await
+                .map_err(|e| NodeError::Storage(format!("stat local release artifact: {e}")))?;
+            if meta.len() as usize > MAX_UPDATE_BYTES {
+                return Err(NodeError::Storage(
+                    "release artifact exceeds 512 MiB safety limit".to_string(),
+                ));
+            }
+            tokio::fs::read(path)
+                .await
+                .map_err(|e| NodeError::Storage(format!("read local release artifact: {e}")))?
+        } else {
+            let source_peer = peer_source.unwrap_or(trusted_release_key);
+            self.read_blob_bytes(source_peer, target_artifact.blob_hash, MAX_UPDATE_BYTES)
+                .await?
+        };
+
+        // Run the canonical Ed25519 + exact length + exact BLAKE3 cryptographic verification gate.
+        let verified = crate::verify_release_artifact(
+            &manifest_env,
+            &trusted_release_key,
+            target_triple,
+            &bytes,
+        )?;
+        let verified_hash = verified.blob_hash;
+        let verified_len = verified.byte_len;
+
+        // Persist verified manifest into SQLite so this node can co-seed the update manifest.
+        let _ = self.store.put_release_manifest(manifest_env.clone());
+
+        // Stage the verified binary cleanly inside `<data_dir>/updates/v<safe_ver>/`.
+        let safe_ver: String = manifest_env
+            .payload
+            .version
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+            .take(32)
+            .collect();
+        let safe_target: String = target_triple
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(48)
+            .collect();
+        let stage_dir = self
+            .data_dir()
+            .join("updates")
+            .join(format!("v{safe_ver}"));
+        tokio::fs::create_dir_all(&stage_dir)
+            .await
+            .map_err(|e| NodeError::Storage(format!("create updates stage dir: {e}")))?;
+        let stage_path = stage_dir.join(format!("{safe_target}.bin"));
+        tokio::fs::write(&stage_path, &bytes)
+            .await
+            .map_err(|e| NodeError::Storage(format!("write staged update: {e}")))?;
+
+        Ok((stage_path, verified_hash, verified_len))
     }
 
     /// Update or clear this channel's Layer-2 claimed `vanity_domain` (e.g. `"ricafort.github.io"`),
@@ -1840,6 +2100,21 @@ impl LocalPeerNode {
                                 }
                                 DiscoveryGossipMessage::LiveSegment(env) => {
                                     disc.ingest_live_segment(env, &topic_label);
+                                }
+                                DiscoveryGossipMessage::LiveSegmentSeeder {
+                                    creator,
+                                    stream_slug,
+                                    segment_blob,
+                                    seeder,
+                                    ..
+                                } => {
+                                    disc.record_live_segment_seeder(
+                                        creator,
+                                        &stream_slug,
+                                        segment_blob,
+                                        seeder,
+                                        None,
+                                    );
                                 }
                             }
                         }

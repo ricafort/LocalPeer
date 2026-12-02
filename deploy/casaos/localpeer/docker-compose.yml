@@ -1,7 +1,7 @@
 name: localpeer
 services:
   localpeer:
-    image: ghcr.io/ricafort/localpeerd:0.6.2
+    image: ghcr.io/ricafort/localpeerd:0.6.3
     container_name: localpeer-seedbox
     user: "1000:1000"
     restart: unless-stopped
@@ -81,11 +81,11 @@ x-casaos:
   port_map: "4780"
   scheme: http
   index: /
-  version: "0.6.2"
+  version: "0.6.3"
   update_at: "2026-12-02"
   release_notes:
     en_US: |-
-      - Initial official CasaOS / ZimaOS release (`v0.6.2`, multi-arch `amd64` + `arm64`).
+      - Initial official CasaOS / ZimaOS release (`v0.6.3`, multi-arch `amd64` + `arm64`).
       - Zero-SSH environment variable configuration (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`).
       - Built-in read-only HTML5 watch portal, seedbox onboarding page, `/health` JSON endpoint, `/rss.xml`, ActivityPub discovery, and Honest 3-Tier privacy-preserving view analytics.
   website: "https://ricafort.github.io/LocalPeer/"

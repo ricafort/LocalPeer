@@ -7,9 +7,9 @@ services:
       APP_PORT: 4780
 
   server:
-    # NOTE: Pin the exact multi-arch @sha256:<digest> from `ghcr.io/ricafort/localpeerd:0.6.2`
-    # immediately after the v0.6.2 Docker workflow completes before opening the Umbrel PR.
-    image: ghcr.io/ricafort/localpeerd:0.6.2
+    # NOTE: Pin the exact multi-arch @sha256:<digest> from `ghcr.io/ricafort/localpeerd:0.6.3`
+    # immediately after the v0.6.3 Docker workflow completes before opening the Umbrel PR.
+    image: ghcr.io/ricafort/localpeerd:0.6.3
     user: "1000:1000"
     init: true
     restart: on-failure

@@ -8,13 +8,13 @@
 
 ## 1. Umbrel App Store PR (`getumbrel/umbrel-apps`)
 
-### Step A — Fetch the exact multi-arch `@sha256:` digest for `v0.6.2`
-Umbrel CI requires every image to be pinned with both version tag AND multi-arch manifest-list digest (`ghcr.io/ricafort/localpeerd:0.6.2@sha256:<digest>`):
+### Step A — Fetch the exact multi-arch `@sha256:` digest for `v0.6.3`
+Umbrel CI requires every image to be pinned with both version tag AND multi-arch manifest-list digest (`ghcr.io/ricafort/localpeerd:0.6.3@sha256:<digest>`):
 
 ```bash
-docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.6.2
+docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.6.3
 ```
-Copy the top-level `Digest: sha256:...` into `localpeer/docker-compose.yml` (`image: ghcr.io/ricafort/localpeerd:0.6.2@sha256:<digest>`).
+Copy the top-level `Digest: sha256:...` into `localpeer/docker-compose.yml` (`image: ghcr.io/ricafort/localpeerd:0.6.3@sha256:<digest>`).
 
 ### Step B — Copy package & run Umbrel's official linter
 ```bash
@@ -27,20 +27,20 @@ npm ci
 npm run lint:apps -- localpeer --check-images
 git diff --check
 git add localpeer
-git commit -m "Add LocalPeer Seedbox (v0.6.2)"
+git commit -m "Add LocalPeer Seedbox (v0.6.3)"
 git push -u origin add-localpeer
 ```
 
 ### Step C — Ready-to-Paste Umbrel PR Title & Description
-- **PR Title:** `Add LocalPeer Seedbox (v0.6.2)`
+- **PR Title:** `Add LocalPeer Seedbox (v0.6.3)`
 - **PR Body:**
 ```markdown
 ### App Overview
-- **App:** LocalPeer Seedbox (`v0.6.2`)
+- **App:** LocalPeer Seedbox (`v0.6.3`)
 - **Upstream Repository:** https://github.com/ricafort/LocalPeer
 - **Website:** https://ricafort.github.io/LocalPeer/
 - **License:** Dual-licensed `MIT OR Apache-2.0`
-- **Multi-Arch Image:** `ghcr.io/ricafort/localpeerd:0.6.2` (`linux/amd64` + `linux/arm64`, pinned by multi-arch digest)
+- **Multi-Arch Image:** `ghcr.io/ricafort/localpeerd:0.6.3` (`linux/amd64` + `linux/arm64`, pinned by multi-arch digest)
 
 ### What LocalPeer Seedbox Does
 LocalPeer is a zero-server peer-to-peer video publishing & creator channel platform built in Rust on `iroh 1.5` (QUIC + BLAKE3 verified streaming). Running LocalPeer Seedbox on umbrelOS keeps a creator's videos, Markdown devlogs, and signed asset drops online 24/7 inside a strict disk budget, serves a built-in read-only HTML5 watch portal (`/`, `/watch/<slug>`, `/rss.xml`, `/health`, ActivityPub discovery), and tracks honest 3-tier privacy-preserving view counts strictly locally.
@@ -73,18 +73,18 @@ mkdir -p Apps/LocalPeer
 cp -r /path/to/LocalPeer/deploy/casaos/localpeer/* Apps/LocalPeer/
 ./scripts/build_dist.sh
 git add Apps/LocalPeer
-git commit -m "feat(app): add LocalPeer Seedbox v0.6.2"
+git commit -m "feat(app): add LocalPeer Seedbox v0.6.3"
 git push -u origin add-localpeer
 ```
 
 ### Step B — Ready-to-Paste CasaOS / ZimaOS PR Title & Description
-- **PR Title:** `feat(app): add LocalPeer Seedbox (v0.6.2)`
+- **PR Title:** `feat(app): add LocalPeer Seedbox (v0.6.3)`
 - **PR Body:**
 ```markdown
 ### Summary
 - **Type:** New App (`Apps/LocalPeer`)
 - **Upstream:** https://github.com/ricafort/LocalPeer (`MIT OR Apache-2.0`)
-- **Image:** `ghcr.io/ricafort/localpeerd:0.6.2` (multi-arch `linux/amd64` + `linux/arm64`)
+- **Image:** `ghcr.io/ricafort/localpeerd:0.6.3` (multi-arch `linux/amd64` + `linux/arm64`)
 
 ### What Changed
 - Added `Apps/LocalPeer/docker-compose.yml` conforming to the v2 `x-casaos` schema (`id: io.github.ricafort.localpeer`, port `4780`, `/DATA/AppData/$AppID/vault:/data`, `user: "1000:1000"`, `128M` memory reservation).
@@ -93,5 +93,5 @@ git push -u origin add-localpeer
 
 ### Validation
 - Validated compose build & metadata output via `./scripts/build_dist.sh` (`dist/index.json` and `dist/apps/io.github.ricafort.localpeer/` generated cleanly).
-- Verified `/`, `/health`, `/rss.xml`, and HTTP 206 media streaming against `localpeerd` v0.6.2.
+- Verified `/`, `/health`, `/rss.xml`, and HTTP 206 media streaming against `localpeerd` v0.6.3.
 ```

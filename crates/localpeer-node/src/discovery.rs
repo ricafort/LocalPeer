@@ -7,7 +7,7 @@
 //! of metadata, never video blob bytes), verified before entering the in-memory discovery
 //! registry or the local `tantivy` search index.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -66,6 +66,16 @@ pub enum DiscoveryGossipMessage {
     Creation(SignedEnvelope<CreationManifest>),
     /// Creator's signed 2-second live segment announcement for real-time P2P live viewers.
     LiveSegment(SignedEnvelope<LiveSegmentAnnouncement>),
+    /// Viewer peer-tree re-seeding advertisement: announces that `seeder` now caches and serves
+    /// the BLAKE3-verified live segment `segment_blob` so downstream viewers can fetch from
+    /// sibling viewers instead of saturating the broadcaster's home upload pipe.
+    LiveSegmentSeeder {
+        creator: ChannelId,
+        stream_slug: String,
+        segment_seq: u64,
+        segment_blob: BlobHash,
+        seeder: ChannelId,
+    },
 }
 
 /// Live stream state tracked across local and P2P-discovered broadcasts.
@@ -147,6 +157,10 @@ pub(crate) struct NetworkDiscoveryState {
     peers: RwLock<HashMap<ChannelId, DiscoveredPeer>>,
     remote_creations: RwLock<HashMap<(ChannelId, String), SignedEnvelope<CreationManifest>>>,
     live_streams: RwLock<HashMap<(ChannelId, String), TrackedLiveStream>>,
+    /// Peer-tree live segment re-seeders (`segment_blob -> sibling viewer ChannelIds`, capped at 32).
+    live_segment_seeders: RwLock<HashMap<BlobHash, Vec<ChannelId>>>,
+    /// Unique sibling peers actively re-seeding a live stream `(creator, stream_slug)`.
+    live_stream_seeders: RwLock<HashMap<(ChannelId, String), HashSet<ChannelId>>>,
     gossip_sender: tokio::sync::RwLock<Option<GossipSender>>,
     /// Per-hashtag sharded `iroh-gossip` senders (`"local-ai"` -> `GossipSender`).
     /// Sharding discovery by `#topic` prevents a single global gossip room from becoming noisy
@@ -164,6 +178,8 @@ impl NetworkDiscoveryState {
             peers: RwLock::new(HashMap::new()),
             remote_creations: RwLock::new(HashMap::new()),
             live_streams: RwLock::new(HashMap::new()),
+            live_segment_seeders: RwLock::new(HashMap::new()),
+            live_stream_seeders: RwLock::new(HashMap::new()),
             gossip_sender: tokio::sync::RwLock::new(None),
             topic_senders: tokio::sync::RwLock::new(HashMap::new()),
             events_tx,
@@ -443,6 +459,72 @@ impl NetworkDiscoveryState {
         guard
             .get(&(*creator, stream_slug.to_string()))
             .map(|s| (s.segments.iter().map(|(&k, &v)| (k, v)).collect(), s.ended))
+    }
+
+    /// Record a sibling viewer node that now caches and re-seeds a verified live segment blob.
+    pub(crate) fn record_live_segment_seeder(
+        &self,
+        creator: ChannelId,
+        stream_slug: &str,
+        segment_blob: BlobHash,
+        seeder: ChannelId,
+        seeder_addr: Option<EndpointAddr>,
+    ) {
+        if seeder != self.local_channel {
+            self.upsert_peer(seeder, "live-mesh", true, seeder_addr);
+        }
+        {
+            let mut guard = self
+                .live_segment_seeders
+                .write()
+                .expect("live_segment_seeders rwlock poisoned");
+            let list = guard.entry(segment_blob).or_default();
+            if !list.contains(&seeder) {
+                if list.len() >= 32 {
+                    list.remove(0);
+                }
+                list.push(seeder);
+            }
+        }
+        {
+            let mut guard = self
+                .live_stream_seeders
+                .write()
+                .expect("live_stream_seeders rwlock poisoned");
+            guard
+                .entry((creator, stream_slug.to_string()))
+                .or_default()
+                .insert(seeder);
+        }
+    }
+
+    /// Return known sibling peer re-seeders for a live segment blob (excluding this node).
+    pub(crate) fn live_segment_seeders(&self, segment_blob: &BlobHash) -> Vec<ChannelId> {
+        let guard = self
+            .live_segment_seeders
+            .read()
+            .expect("live_segment_seeders rwlock poisoned");
+        guard
+            .get(segment_blob)
+            .map(|list| {
+                list.iter()
+                    .copied()
+                    .filter(|ch| *ch != self.local_channel)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Number of unique peers currently re-seeding segments for `(creator, stream_slug)`.
+    pub(crate) fn live_stream_seeder_count(&self, creator: &ChannelId, stream_slug: &str) -> usize {
+        let guard = self
+            .live_stream_seeders
+            .read()
+            .expect("live_stream_seeders rwlock poisoned");
+        guard
+            .get(&(*creator, stream_slug.to_string()))
+            .map(HashSet::len)
+            .unwrap_or(0)
     }
 
     pub(crate) fn known_peer_addr(&self, channel: &ChannelId) -> Option<EndpointAddr> {

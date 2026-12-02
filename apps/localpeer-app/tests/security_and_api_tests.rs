@@ -1246,5 +1246,77 @@ async fn browser_companion_resolves_bio_handles_channel_ids_and_enforces_origin_
         .expect("json");
     assert_eq!(xss_resp["matched"], false);
 
+    // 4. Dual-Rail Verified Auto-Updater API (`POST /api/update/verify`):
+    //    accepts valid Ed25519 + BLAKE3 release artifact and rejects tampered bytes or rogue keys.
+    let release_signer = localpeer_proto::SigningIdentity::from_seed([0xA5; 32]);
+    let rogue_signer = localpeer_proto::SigningIdentity::from_seed([0xA6; 32]);
+    let update_bytes = b"VERIFIED-LOCALPEER-V9.9.9-RELEASE-ARCHIVE-BYTES";
+    let update_file = dir.path().join("localpeer-v9.9.9.zip");
+    std::fs::write(&update_file, update_bytes).unwrap();
+    let rel_manifest = localpeer_proto::ReleaseManifest {
+        version: "9.9.9".to_string(),
+        notes_md: "Dual-rail verified update test.".to_string(),
+        published_at: 1_796_200_000,
+        artifacts: vec![localpeer_proto::ReleaseArtifact {
+            target_triple: "x86_64-pc-windows-msvc".to_string(),
+            filename: "localpeer-v9.9.9.zip".to_string(),
+            blob_hash: localpeer_proto::BlobHash::of_bytes(update_bytes),
+            byte_len: update_bytes.len() as u64,
+            https_mirror_url: None,
+        }],
+    };
+    let signed_rel =
+        localpeer_proto::SignedEnvelope::sign(&release_signer, 1_796_200_000, rel_manifest).unwrap();
+    let manifest_json = serde_json::to_string(&signed_rel).unwrap();
+
+    // Valid signature + matching BLAKE3 succeeds and stages verified artifact under `<vault>/updates/`.
+    let ok_upd = client
+        .post(format!("{base}/api/update/verify"))
+        .json(&serde_json::json!({
+            "manifest_json": manifest_json,
+            "trusted_release_key_hex": release_signer.channel_id().to_hex(),
+            "target_triple": "x86_64-pc-windows-msvc",
+            "artifact_path": update_file.to_string_lossy(),
+        }))
+        .send()
+        .await
+        .expect("verify update ok");
+    assert_eq!(ok_upd.status(), reqwest::StatusCode::OK);
+    let ok_upd_json: serde_json::Value = ok_upd.json().await.expect("upd json");
+    assert_eq!(ok_upd_json["verified"], true);
+    assert_eq!(ok_upd_json["version"], "9.9.9");
+    let staged_path = ok_upd_json["staged_path"].as_str().unwrap();
+    assert_eq!(std::fs::read(staged_path).unwrap(), update_bytes);
+
+    // Wrong pinned key MUST be rejected with 400 Bad Request.
+    let bad_key = client
+        .post(format!("{base}/api/update/verify"))
+        .json(&serde_json::json!({
+            "manifest_json": manifest_json,
+            "trusted_release_key_hex": rogue_signer.channel_id().to_hex(),
+            "target_triple": "x86_64-pc-windows-msvc",
+            "artifact_path": update_file.to_string_lossy(),
+        }))
+        .send()
+        .await
+        .expect("verify bad key");
+    assert_eq!(bad_key.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Tampered file bytes MUST fail BLAKE3 check with 400 Bad Request.
+    let tampered_file = dir.path().join("tampered-v9.9.9.zip");
+    std::fs::write(&tampered_file, b"TAMPERED-LOCALPEER-V9.9.9-RELEASE-ARCHIVE-BYTES").unwrap();
+    let bad_hash = client
+        .post(format!("{base}/api/update/verify"))
+        .json(&serde_json::json!({
+            "manifest_json": manifest_json,
+            "trusted_release_key_hex": release_signer.channel_id().to_hex(),
+            "target_triple": "x86_64-pc-windows-msvc",
+            "artifact_path": tampered_file.to_string_lossy(),
+        }))
+        .send()
+        .await
+        .expect("verify bad hash");
+    assert_eq!(bad_hash.status(), reqwest::StatusCode::BAD_REQUEST);
+
     handle.abort();
 }

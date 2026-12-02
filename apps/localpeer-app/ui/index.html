@@ -1742,9 +1742,29 @@
           </div>
           <div class="row" style="margin-top:10px">
             <button class="btn danger sm" id="btn-quit-localpeer">Stop Seeding &amp; Quit LocalPeer</button>
-            <button class="btn secondary sm" id="btn-check-update">Check for Updates</button>
+            <button class="btn secondary sm" id="btn-check-update">Check Dual-Rail Updates (GitHub + P2P)</button>
             <span class="muted" id="update-check-status"></span>
           </div>
+          <details style="margin-top:10px">
+            <summary class="muted" style="cursor:pointer;font-size:12px">Verify &amp; Stage Signed Release Bundle (Ed25519 + BLAKE3 Dual-Rail Verifier)</summary>
+            <div style="margin-top:8px;display:grid;gap:8px">
+              <div class="grid2">
+                <div>
+                  <label class="muted" style="font-size:11px">Trusted Release Ed25519 Key (64-hex)</label>
+                  <input id="upd-trusted-key" placeholder="64-char hex Ed25519 release signing key" />
+                </div>
+                <div>
+                  <label class="muted" style="font-size:11px">Local Artifact Path (GitHub Rail) OR Peer ChannelId (P2P Rail)</label>
+                  <input id="upd-source" placeholder="C:\Downloads\LocalPeer.zip or 64-hex peer ID" />
+                </div>
+              </div>
+              <textarea id="upd-manifest-json" rows="3" placeholder="Paste SignedEnvelope<ReleaseManifest> JSON here..."></textarea>
+              <div class="row" style="margin-top:0">
+                <button class="btn secondary sm" id="btn-verify-stage-update">Verify Ed25519 + BLAKE3 &amp; Stage Update</button>
+                <span class="muted" id="upd-verify-status"></span>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="card" style="border-color:rgba(34,211,238,0.35)">
@@ -5303,7 +5323,10 @@
         }
 
         const viewersEl = document.getElementById("live-watch-viewers");
-        if (viewersEl) viewersEl.textContent = `${data.online_viewers || 1} watching`;
+        if (viewersEl) {
+          const meshTxt = data.mesh_seeders > 0 ? ` · ${data.mesh_seeders} mesh re-seeding` : "";
+          viewersEl.textContent = `${data.online_viewers || 1} watching${meshTxt}`;
+        }
 
         const tipLinksBox = document.getElementById("live-tip-links");
         if (tipLinksBox) {
@@ -5818,17 +5841,52 @@
     });
     document.getElementById("btn-check-update").addEventListener("click", async () => {
       const out = document.getElementById("update-check-status");
-      out.textContent = "Checking GitHub Releases...";
+      out.textContent = "Checking Dual-Rail Updates (GitHub Releases + P2P Swarm)...";
       const res = await fetch("/api/check-update");
       if (!res.ok) { out.textContent = "Update check unavailable."; return; }
       const info = await res.json();
+      const triple = info.target_triple ? ` [${escapeHtml(info.target_triple)}]` : "";
+      const p2pBadge = info.p2p_manifest
+        ? ` · <span style="color:var(--emerald)">P2P Swarm v${escapeHtml(info.p2p_manifest.version)} available</span>`
+        : "";
       if (info.update_available) {
-        out.innerHTML = `Update available: <strong>v${escapeHtml(info.latest_version)}</strong> (current v${escapeHtml(info.current_version)}) — <a href="${safeHref(info.release_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--cyan)">Download</a>`;
+        const directLink = info.asset_download_url
+          ? ` · <a href="${safeHref(info.asset_download_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--emerald)">Direct Binary</a>`
+          : "";
+        out.innerHTML = `Update available: <strong>v${escapeHtml(info.latest_version)}</strong> (running v${escapeHtml(info.current_version)}${triple}) — <a href="${safeHref(info.release_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--cyan)">Release Notes</a>${directLink}${p2pBadge}`;
       } else if (info.offline) {
-        out.textContent = `Current version: v${info.current_version} (offline).`;
+        out.innerHTML = `Current version: v${escapeHtml(info.current_version)}${triple} (GitHub offline${p2pBadge}).`;
       } else {
-        out.textContent = `Up to date! Running v${info.current_version}.`;
+        out.innerHTML = `Up to date! Running v${escapeHtml(info.current_version)}${triple}${p2pBadge}.`;
       }
+    });
+    document.getElementById("btn-verify-stage-update")?.addEventListener("click", async () => {
+      const out = document.getElementById("upd-verify-status");
+      const trustedKey = document.getElementById("upd-trusted-key").value.trim();
+      const source = document.getElementById("upd-source").value.trim();
+      const manifestJson = document.getElementById("upd-manifest-json").value.trim();
+      if (!trustedKey || !manifestJson) {
+        out.textContent = "Provide both Trusted Ed25519 Key and Signed ReleaseManifest JSON.";
+        return;
+      }
+      out.textContent = "Verifying Ed25519 signature & BLAKE3 digest...";
+      const isHex64 = /^[a-fA-F0-9]{64}$/.test(source);
+      const res = await fetch("/api/update/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          manifest_json: manifestJson,
+          trusted_release_key_hex: trustedKey,
+          artifact_path: !isHex64 && source ? source : null,
+          peer_hex: isHex64 ? source : null,
+        }),
+      });
+      if (!res.ok) {
+        out.textContent = `Verification REJECTED: ${await res.text()}`;
+        return;
+      }
+      const info = await res.json();
+      out.innerHTML = `<span style="color:var(--emerald)">✓ Verified v${escapeHtml(info.version)}</span> · BLAKE3 <code>${escapeHtml(info.blake3.slice(0, 16))}…</code> · Staged at <code>${escapeHtml(info.staged_path)}</code>`;
     });
     document.getElementById("btn-toggle-lan").addEventListener("click", async (e) => {
       const currentlyActive = e.target.dataset.active === "1";

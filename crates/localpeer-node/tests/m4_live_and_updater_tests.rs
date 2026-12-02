@@ -117,3 +117,68 @@ fn dual_rail_release_updater_verifies_ed25519_and_blake3_and_blocks_tampering() 
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn three_node_live_mesh_reseeds_segment_after_broadcaster_goes_offline() {
+    use localpeer_node::{LocalPeerNode, NodeConfig, RelaySetting};
+
+    let dir_b = TempDir::new().unwrap();
+    let dir_va = TempDir::new().unwrap();
+    let dir_vb = TempDir::new().unwrap();
+
+    let cfg = |p: &std::path::Path| NodeConfig {
+        data_dir: p.to_path_buf(),
+        relay: RelaySetting::Disabled,
+        enable_mdns: false,
+        enable_mainline_dht: false,
+        unknown_key_pow_bits: 0,
+        ..NodeConfig::default()
+    };
+
+    let broadcaster = LocalPeerNode::start(SigningIdentity::from_seed([0x91; 32]), cfg(dir_b.path()))
+        .await
+        .expect("start broadcaster");
+    let viewer_a = LocalPeerNode::start(SigningIdentity::from_seed([0x92; 32]), cfg(dir_va.path()))
+        .await
+        .expect("start viewer A");
+    let viewer_b = LocalPeerNode::start(SigningIdentity::from_seed([0x93; 32]), cfg(dir_vb.path()))
+        .await
+        .expect("start viewer B");
+
+    let b_ch = broadcaster.channel_id();
+    let b_addr = broadcaster.endpoint_addr();
+    let va_ch = viewer_a.channel_id();
+    let va_addr = viewer_a.endpoint_addr();
+
+    // 1. Broadcaster publishes a 2-second CMAF live segment.
+    let seg_bytes = b"LIVE-MESH-CMAF-SEGMENT-0001-PAYLOAD-BYTES-FOR-PEER-TREE".to_vec();
+    let ann = broadcaster
+        .publish_live_segment("mesh-live-demo", 1, seg_bytes.clone(), 2000, false)
+        .await
+        .expect("publish live segment");
+    let seg_blob = ann.payload.segment_blob;
+
+    // 2. Viewer A registers Broadcaster's address and fetches segment 1 over QUIC via mesh.
+    viewer_a.register_live_segment_seeder(b_ch, "mesh-live-demo", seg_blob, b_ch, Some(b_addr));
+    let fetched_a = viewer_a
+        .fetch_live_segment_mesh(b_ch, "mesh-live-demo", 1, seg_blob, 1024 * 1024)
+        .await
+        .expect("viewer A fetches live segment from broadcaster");
+    assert_eq!(fetched_a, seg_bytes);
+    assert!(viewer_a.live_mesh_seeder_count(&b_ch, "mesh-live-demo") >= 1);
+
+    // 3. Broadcaster shuts down completely (simulating home upload saturation / disconnect).
+    broadcaster.shutdown().await.expect("shutdown broadcaster");
+
+    // 4. Viewer B knows Viewer A re-seeds this segment and pulls it directly from Viewer A!
+    viewer_b.register_live_segment_seeder(b_ch, "mesh-live-demo", seg_blob, va_ch, Some(va_addr));
+    let fetched_b = viewer_b
+        .fetch_live_segment_mesh(b_ch, "mesh-live-demo", 1, seg_blob, 1024 * 1024)
+        .await
+        .expect("viewer B fetches live segment from sibling viewer A while broadcaster is offline");
+    assert_eq!(fetched_b, seg_bytes);
+    assert!(viewer_b.live_mesh_seeder_count(&b_ch, "mesh-live-demo") >= 2);
+
+    viewer_b.shutdown().await.unwrap();
+    viewer_a.shutdown().await.unwrap();
+}

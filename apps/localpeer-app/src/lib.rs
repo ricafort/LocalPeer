@@ -398,6 +398,7 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/vault/settings", post(api_vault_settings))
         .route("/api/vault/clear-cache", post(api_vault_clear_cache))
         .route("/api/check-update", get(api_check_update))
+        .route("/api/update/verify", post(api_verify_update))
         .route("/api/lan-pair", get(api_lan_pair_status).post(api_lan_pair_toggle))
         .route("/api/seedbox", get(api_seedbox_status))
         .route("/api/seedbox/pair", post(api_seedbox_pair))
@@ -4597,7 +4598,7 @@ async fn api_live_segments(
             serde_json::json!({
                 "seq": seq,
                 "blob": hex,
-                "url": format!("/api/live/segment/{creator_hex}/{hex}"),
+                "url": format!("/api/live/segment/{creator_hex}/{hex}?slug={slug}&seq={seq}"),
             })
         })
         .collect();
@@ -4641,11 +4642,17 @@ async fn api_live_segments(
         .map(|p| p.payload.payment_links.iter().map(payment_to_dto).collect())
         .unwrap_or_default();
 
+    let mesh_seeders = state
+        .daemon
+        .node()
+        .live_mesh_seeder_count(&creator, &slug);
+
     Json(serde_json::json!({
         "creator": creator_hex,
         "slug": slug,
         "ended": ended,
         "online_viewers": online_viewers,
+        "mesh_seeders": mesh_seeders,
         "payment_links": payment_links,
         "segments": seg_dtos,
         "boosts": boosts,
@@ -4905,10 +4912,21 @@ async fn api_webhook_stripe(
     }
 }
 
-/// Serves a single verified 2-second live segment (fetching it on demand over QUIC if remote).
+#[derive(Deserialize)]
+struct LiveSegmentQuery {
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    seq: u64,
+}
+
+/// Serves a single verified 2-second live segment via peer-tree viewer re-seeding
+/// (prefers sibling viewers already caching the segment over QUIC, falls back to broadcaster,
+/// verifies BLAKE3 integrity, and re-seeds to downstream viewers).
 async fn api_live_segment_bytes(
     State(state): State<Arc<UiState>>,
     Path((creator_hex, blob_hex)): Path<(String, String)>,
+    Query(q): Query<LiveSegmentQuery>,
 ) -> impl IntoResponse {
     let Ok(creator) = ChannelId::from_hex(creator_hex.trim()) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -4919,7 +4937,7 @@ async fn api_live_segment_bytes(
     match state
         .daemon
         .node()
-        .read_blob_bytes(creator, blob, 16 * 1024 * 1024)
+        .fetch_live_segment_mesh(creator, q.slug.trim(), q.seq, blob, 16 * 1024 * 1024)
         .await
     {
         Ok(bytes) => {
@@ -5786,11 +5804,82 @@ async fn api_vault_clear_cache(State(state): State<Arc<UiState>>) -> impl IntoRe
     }
 }
 
-/// On-demand update checker comparing current build version against GitHub Releases (never polls automatically).
-async fn api_check_update() -> impl IntoResponse {
+/// Canonical compile-time target triple used to select platform release binaries.
+fn current_target_triple() -> &'static str {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "x86_64-pc-windows-msvc"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "aarch64-apple-darwin"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "x86_64-apple-darwin"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "aarch64-unknown-linux-gnu"
+    }
+    #[cfg(not(any(
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64")
+    )))]
+    {
+        "unknown"
+    }
+}
+
+/// Dual-rail on-demand update checker comparing current build version against BOTH:
+/// 1. GitHub Releases HTTPS rail (direct matching OS asset + SHA256SUMS.txt), and
+/// 2. Peer-seeded P2P `ReleaseManifest` rail stored in local SQLite (`iroh 1.5`).
+///
+/// Never polls automatically in the background.
+async fn api_check_update(State(state): State<Arc<UiState>>) -> impl IntoResponse {
     let current = env!("CARGO_PKG_VERSION");
+    let target_triple = current_target_triple();
+
+    // Rail 2: Check locally known verified peer-seeded `ReleaseManifest` envelopes first (100% offline).
+    let p2p_latest = state
+        .daemon
+        .node()
+        .store()
+        .list_release_manifests()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|env| is_newer_semver(current, &env.payload.version))
+        .map(|env| {
+            let matching_artifact = env
+                .payload
+                .artifacts
+                .iter()
+                .find(|a| a.target_triple == target_triple)
+                .map(|a| {
+                    serde_json::json!({
+                        "target_triple": a.target_triple,
+                        "blob_hash": a.blob_hash.to_hex(),
+                        "byte_len": a.byte_len,
+                        "https_mirror_url": a.https_mirror_url,
+                    })
+                });
+            serde_json::json!({
+                "version": env.payload.version,
+                "author": env.author.to_hex(),
+                "notes_md": env.payload.notes_md,
+                "artifact": matching_artifact,
+            })
+        });
+
     let client = match reqwest::Client::builder()
-        .user_agent("LocalPeer-Updater/0.3")
+        .user_agent("LocalPeer-Updater/0.6")
         .timeout(std::time::Duration::from_secs(4))
         .build()
     {
@@ -5814,23 +5903,138 @@ async fn api_check_update() -> impl IntoResponse {
                 .as_str()
                 .unwrap_or("https://github.com/ricafort/LocalPeer/releases")
                 .to_string();
-            let available = is_newer_semver(current, &latest);
+            let asset_hint = match target_triple {
+                "x86_64-pc-windows-msvc" => "windows-x86_64.zip",
+                "aarch64-apple-darwin" => "aarch64-apple-darwin.dmg",
+                "x86_64-unknown-linux-gnu" => "x86_64-unknown-linux-gnu.tar.gz",
+                _ => "",
+            };
+            let asset_download_url = body["assets"]
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter().find_map(|a| {
+                        let name = a["name"].as_str()?;
+                        if !asset_hint.is_empty() && name.contains(asset_hint) {
+                            a["browser_download_url"].as_str().map(str::to_string)
+                        } else {
+                            None
+                        }
+                    })
+                });
+            let available = is_newer_semver(current, &latest) || p2p_latest.is_some();
             Json(serde_json::json!({
                 "current_version": current,
+                "target_triple": target_triple,
                 "latest_version": latest,
                 "update_available": available,
                 "release_url": release_url,
+                "asset_download_url": asset_download_url,
+                "p2p_manifest": p2p_latest,
             }))
             .into_response()
         }
         _ => Json(serde_json::json!({
             "current_version": current,
-            "latest_version": current,
-            "update_available": false,
+            "target_triple": target_triple,
+            "latest_version": p2p_latest
+                .as_ref()
+                .and_then(|m| m["version"].as_str())
+                .unwrap_or(current),
+            "update_available": p2p_latest.is_some(),
             "release_url": "https://github.com/ricafort/LocalPeer/releases",
+            "p2p_manifest": p2p_latest,
             "offline": true,
         }))
         .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct VerifyUpdateBody {
+    /// JSON-serialized `SignedEnvelope<ReleaseManifest>`.
+    manifest_json: String,
+    /// Pinned 64-hex trusted Ed25519 release signing public key.
+    trusted_release_key_hex: String,
+    /// Optional target triple override (defaults to current host triple).
+    #[serde(default)]
+    target_triple: Option<String>,
+    /// Optional local downloaded file path (GitHub Releases HTTPS rail).
+    #[serde(default)]
+    artifact_path: Option<String>,
+    /// Optional 64-hex peer ChannelId to fetch the artifact blob from via `iroh-blobs` (P2P rail).
+    #[serde(default)]
+    peer_hex: Option<String>,
+}
+
+/// Cryptographically verify & stage a dual-rail release artifact (`Ed25519` + exact `BLAKE3`
+/// length/hash check via `verify_release_artifact`) from either local disk or P2P `iroh-blobs`.
+async fn api_verify_update(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<VerifyUpdateBody>,
+) -> impl IntoResponse {
+    let Ok(trusted_key) = ChannelId::from_hex(body.trusted_release_key_hex.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid trusted_release_key_hex").into_response();
+    };
+    let manifest_env: SignedEnvelope<localpeer_proto::ReleaseManifest> =
+        match serde_json::from_str(&body.manifest_json) {
+            Ok(env) => env,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid ReleaseManifest envelope JSON: {e}"),
+                )
+                    .into_response();
+            }
+        };
+    let target: String = body
+        .target_triple
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| current_target_triple().to_string());
+    let local_path = body
+        .artifact_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let peer_source = match body
+        .peer_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(hex) => match ChannelId::from_hex(hex) {
+            Ok(ch) => Some(ch),
+            Err(_) => return (StatusCode::BAD_REQUEST, "invalid peer_hex").into_response(),
+        },
+        None => None,
+    };
+
+    let version = manifest_env.payload.version.clone();
+    match state
+        .daemon
+        .node()
+        .verify_and_stage_release_update(
+            manifest_env,
+            trusted_key,
+            &target,
+            local_path.as_deref(),
+            peer_source,
+        )
+        .await
+    {
+        Ok((staged_path, blake3_hash, byte_len)) => Json(serde_json::json!({
+            "verified": true,
+            "version": version,
+            "target_triple": target,
+            "blake3": blake3_hash.to_hex(),
+            "byte_len": byte_len,
+            "staged_path": staged_path.to_string_lossy(),
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
 

@@ -338,6 +338,14 @@ impl SqliteReplicaStore {
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS release_manifests (
+                author BLOB NOT NULL,
+                version TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                envelope_cbor BLOB NOT NULL,
+                PRIMARY KEY (author, version)
+            );
+
             CREATE TABLE IF NOT EXISTS dispute_notices (
                 dispute_id BLOB PRIMARY KEY,
                 target_creator BLOB NOT NULL,
@@ -774,6 +782,57 @@ impl SqliteReplicaStore {
             let _ = Self::append_sync_log(&conn, &ch, created_at, &SyncRecord::ViewReceipt(envelope));
         }
         Ok(inserted > 0)
+    }
+
+    /// Store an Ed25519-verified dual-rail `ReleaseManifest` (peer-seeded software update metadata).
+    pub fn put_release_manifest(
+        &self,
+        envelope: SignedEnvelope<localpeer_proto::ReleaseManifest>,
+    ) -> Result<(), NodeError> {
+        envelope.verify()?;
+        let cbor = canonical_cbor_bytes(&envelope)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO release_manifests (author, version, created_at, envelope_cbor)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                envelope.author.as_bytes().as_slice(),
+                envelope.payload.version,
+                envelope.created_at as i64,
+                cbor,
+            ],
+        )
+        .map_err(|e| NodeError::Storage(format!("insert release_manifests: {e}")))?;
+        let author = envelope.author;
+        let created_at = envelope.created_at;
+        let _ = Self::append_sync_log(&conn, &author, created_at, &SyncRecord::ReleaseManifest(envelope));
+        Ok(())
+    }
+
+    /// List locally known verified `ReleaseManifest`s, newest first.
+    pub fn list_release_manifests(
+        &self,
+    ) -> Result<Vec<SignedEnvelope<localpeer_proto::ReleaseManifest>>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare("SELECT envelope_cbor FROM release_manifests ORDER BY created_at DESC LIMIT 32")
+            .map_err(|e| NodeError::Storage(format!("prepare list_release_manifests: {e}")))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, Vec<u8>>(0))
+            .map_err(|e| NodeError::Storage(format!("query list_release_manifests: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(raw) = row
+                && let Ok(env) =
+                    ciborium::from_reader::<SignedEnvelope<localpeer_proto::ReleaseManifest>, _>(
+                        raw.as_slice(),
+                    )
+                && env.verify().is_ok()
+            {
+                out.push(env);
+            }
+        }
+        Ok(out)
     }
 
     /// Returns the Honest 3-Tier view & outbound seeding breakdown for a single creation.
@@ -1684,6 +1743,7 @@ impl SqliteReplicaStore {
                 let req_bits = unknown_key_pow_bits.min(localpeer_proto::DEFAULT_VIEW_POW_BITS);
                 self.put_view_receipt(env, req_bits).map(|_| ())
             }
+            SyncRecord::ReleaseManifest(env) => self.put_release_manifest(env),
         }
     }
 
