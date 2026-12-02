@@ -1,5 +1,3 @@
-# Umbrel 24/7 LocalPeer Seedbox service manifest (`umbrelOS`)
-# Set `MIRROR_CHANNEL` in your environment (or pair from LocalPeer Studio -> Customization).
 version: "3.7"
 
 services:
@@ -9,16 +7,21 @@ services:
       APP_PORT: 4780
 
   server:
-    image: ghcr.io/ricafort/localpeerd:latest
+    # NOTE: Pin the exact multi-arch @sha256:<digest> from `ghcr.io/ricafort/localpeerd:0.6.2`
+    # immediately after the v0.6.2 Docker workflow completes before opening the Umbrel PR.
+    image: ghcr.io/ricafort/localpeerd:0.6.2
+    user: "1000:1000"
+    init: true
     restart: on-failure
     stop_grace_period: 30s
     volumes:
-      - ${APP_DATA_DIR}/data:/data
+      - ${APP_DATA_DIR}/data/vault:/data
     environment:
+      LOCALPEER_MIRROR_CHANNELS: "${LOCALPEER_MIRROR_CHANNELS:-}"
       LOCALPEER_PIN_BUDGET_GB: "${LOCALPEER_PIN_BUDGET_GB:-100}"
+      LOCALPEER_PUBLIC_BASE_URL: "${LOCALPEER_PUBLIC_BASE_URL:-}"
+      LOCALPEER_RELAY_ONLY: "${LOCALPEER_RELAY_ONLY:-false}"
     command:
       - "start"
-      - "--pin-budget-gb"
-      - "${LOCALPEER_PIN_BUDGET_GB:-100}"
       - "--public-web"
       - "0.0.0.0:4780"

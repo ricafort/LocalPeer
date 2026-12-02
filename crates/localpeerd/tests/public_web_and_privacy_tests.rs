@@ -1432,3 +1432,65 @@ async fn v061_honest_three_tier_view_analytics_direct_p2p_swarm_pow_and_public_w
     viewer.shutdown().await.unwrap();
     creator.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn seedbox_onboarding_and_health_json_satisfy_app_store_usability_gates() {
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "seedbox".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start fresh seedbox");
+
+    let ch_hex = daemon.node().channel_id().to_hex();
+    let (addr, web_handle) = serve_public_web(
+        daemon.node(),
+        "127.0.0.1:0".parse().unwrap(),
+        None,
+    )
+    .await
+    .expect("serve public web");
+
+    let client = reqwest::Client::new();
+
+    // 1. Fresh seedbox with 0 videos MUST present a clear zero-SSH onboarding page with its Node ID.
+    let home_resp = client.get(format!("http://{addr}/")).send().await.unwrap();
+    assert_eq!(home_resp.status(), reqwest::StatusCode::OK);
+    let home_html = home_resp.text().await.unwrap();
+    assert!(home_html.contains("Seedbox Online"));
+    assert!(home_html.contains(&ch_hex));
+    assert!(home_html.contains("LOCALPEER_MIRROR_CHANNELS"));
+    assert!(!home_html.contains("LP1-"), "never expose private recovery keys");
+
+    // 2. `/health` returns read-only JSON operational telemetry for Docker/Umbrel/CasaOS.
+    let health_resp = client
+        .get(format!("http://{addr}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        health_resp
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let health_json: serde_json::Value = health_resp.json().await.unwrap();
+    assert_eq!(health_json["status"], "ok");
+    assert_eq!(health_json["service"], "localpeerd");
+    assert_eq!(health_json["channel_id"], ch_hex);
+    assert_eq!(health_json["public_videos"], 0);
+    assert_eq!(health_json["mirrored_channels"], 0);
+
+    web_handle.abort();
+    daemon.shutdown().await.unwrap();
+}

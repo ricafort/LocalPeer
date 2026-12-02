@@ -1,55 +1,94 @@
-# CasaOS & ZimaOS (IceWhale ZimaBoard / ZimaBlade / ZimaCube) 1-Click LocalPeer Seedbox
-# Import directly via CasaOS / ZimaOS -> App Store -> Custom Install -> Import!
 name: localpeer
-
 services:
-  localpeerd:
-    image: ghcr.io/ricafort/localpeerd:latest
+  localpeer:
+    image: ghcr.io/ricafort/localpeerd:0.6.2
     container_name: localpeer-seedbox
+    user: "1000:1000"
     restart: unless-stopped
+    network_mode: bridge
+    deploy:
+      resources:
+        reservations:
+          memory: "128M"
     ports:
-      - "8080:8080"
+      - target: 4780
+        published: "4780"
+        protocol: tcp
     volumes:
       - type: bind
-        source: /DATA/AppData/localpeer/vault
+        source: /DATA/AppData/$AppID/vault
         target: /data
     environment:
+      LOCALPEER_MIRROR_CHANNELS: ""
       LOCALPEER_PIN_BUDGET_GB: "100"
+      LOCALPEER_PUBLIC_BASE_URL: ""
+      LOCALPEER_RELAY_ONLY: "false"
     command:
       - "start"
-      - "--pin-budget-gb"
-      - "100"
       - "--public-web"
-      - "0.0.0.0:8080"
+      - "0.0.0.0:4780"
     x-casaos:
+      envs:
+        - container: LOCALPEER_MIRROR_CHANNELS
+          description:
+            en_US: Optional comma-separated 64-character LocalPeer ChannelId(s) to mirror and auto-pin 24/7.
+        - container: LOCALPEER_PIN_BUDGET_GB
+          description:
+            en_US: Maximum disk budget (GiB) for auto-pinned mirrored channel media.
+        - container: LOCALPEER_PUBLIC_BASE_URL
+          description:
+            en_US: Optional canonical HTTPS URL (e.g. https://videos.example.com) for OpenGraph cards and RSS links.
+        - container: LOCALPEER_RELAY_ONLY
+          description:
+            en_US: Set true to enable Privacy Mode (route all QUIC traffic strictly through relays to hide home IP).
+      ports:
+        - container: "4780"
+          description:
+            en_US: Read-only LocalPeer Seedbox status, HTML5 watch portal, RSS feed, and /health endpoint.
       volumes:
         - container: /data
           description:
-            en_us: Persistent LocalPeer Ed25519 identity, SQLite catalog & BLAKE3 media vault.
-      envs:
-        - container: LOCALPEER_PIN_BUDGET_GB
-          description:
-            en_us: Maximum disk budget (GiB) for auto-pinned mirrored channel media.
+            en_US: Persistent LocalPeer Ed25519 identity, SQLite catalog, and BLAKE3 verified media vault.
 
 x-casaos:
+  id: io.github.ricafort.localpeer
   architectures:
     - amd64
     - arm64
-  main: localpeerd
+  main: localpeer
   author: LocalPeer Open-Source Project
   developer: ricafort
   category: Media
-  icon: https://ricafort.github.io/LocalPeer/favicon.svg
-  tagline:
-    en_us: Zero-server 24/7 P2P creator video & asset seedbox (iroh 1.5)
+  icon: https://cdn.jsdelivr.net/gh/IceWhaleTech/CasaOS-AppStore@main/Apps/LocalPeer/icon.svg
+  thumbnail: https://cdn.jsdelivr.net/gh/IceWhaleTech/CasaOS-AppStore@main/Apps/LocalPeer/thumbnail.png
+  screenshot_link:
+    - https://cdn.jsdelivr.net/gh/IceWhaleTech/CasaOS-AppStore@main/Apps/LocalPeer/screenshot-1.png
+    - https://cdn.jsdelivr.net/gh/IceWhaleTech/CasaOS-AppStore@main/Apps/LocalPeer/screenshot-2.png
+    - https://cdn.jsdelivr.net/gh/IceWhaleTech/CasaOS-AppStore@main/Apps/LocalPeer/screenshot-3.png
   title:
-    en_us: LocalPeer Seedbox
+    en_US: LocalPeer Seedbox
+  tagline:
+    en_US: Zero-server 24/7 P2P creator video & asset seedbox built on iroh 1.5
   description:
-    en_us: >-
-      Keep your LocalPeer channel, 4K videos, Markdown devlogs, and signed asset drops online
-      24/7 from your ZimaBoard, ZimaCube, or Mini PC with zero cloud fees and zero AI bans.
+    en_US: |
+      LocalPeer Seedbox keeps your sovereign video channels, 4K uploads, Markdown devlogs, and signed asset drops online 24/7 from your ZimaBoard, ZimaCube, CasaOS, or Mini PC with zero cloud hosting fees, zero platform bans, and zero viewer tracking cookies.
+
+      Built in Rust on iroh 1.5 (QUIC + BLAKE3 verified streaming), it mirrors your chosen LocalPeer channels inside a configurable disk budget, serves a built-in read-only HTML5 watch portal with OpenGraph social cards, RSS, and ActivityPub discovery, and records honest 3-tier privacy-preserving view analytics strictly on your own node.
   tips:
     before_install:
-      en_us: >-
-        After installing, open LocalPeer Studio on your main PC -> 6. Customization ->
-        Pair & Sync to Your 24/7 Headless Seedbox to push your channel catalog over iroh 1.5.
+      en_US: |
+        After installing, open the LocalPeer Seedbox web page on port 4780 to view your Seedbox Node ID, or paste any 64-character LocalPeer ChannelId into LOCALPEER_MIRROR_CHANNELS in App Settings to begin mirroring 24/7 with zero SSH required.
+  port_map: "4780"
+  scheme: http
+  index: /
+  version: "0.6.2"
+  update_at: "2026-12-02"
+  release_notes:
+    en_US: |-
+      - Initial official CasaOS / ZimaOS release (`v0.6.2`, multi-arch `amd64` + `arm64`).
+      - Zero-SSH environment variable configuration (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`).
+      - Built-in read-only HTML5 watch portal, seedbox onboarding page, `/health` JSON endpoint, `/rss.xml`, ActivityPub discovery, and Honest 3-Tier privacy-preserving view analytics.
+  website: "https://ricafort.github.io/LocalPeer/"
+  repo: "https://github.com/ricafort/LocalPeer"
+  support: "https://github.com/ricafort/LocalPeer/issues"
+  docs: "https://github.com/ricafort/LocalPeer/blob/main/docs/USER_MANUAL.md"

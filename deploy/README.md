@@ -2,10 +2,10 @@
 
 Ready-to-use 1-click deployment packages for always-on Mini PCs, NAS appliances, and sovereign home server OS ecosystems:
 
-- **CasaOS / ZimaOS (ZimaBoard, ZimaBlade, ZimaCube):** [`casaos/localpeer/docker-compose.yml`](./casaos/localpeer/docker-compose.yml)
-  - In CasaOS / ZimaOS, open **App Store → Custom Install → Import** and upload `docker-compose.yml`.
+- **CasaOS / ZimaOS (ZimaBoard, ZimaBlade, ZimaCube):** [`casaos/localpeer/`](./casaos/localpeer/)
+  - In CasaOS / ZimaOS, open **App Store → Custom Install → Import** and upload [`casaos/localpeer/docker-compose.yml`](./casaos/localpeer/docker-compose.yml), or submit directly to `IceWhaleTech/CasaOS-AppStore` via [`APP_STORE_PR_GUIDE.md`](./APP_STORE_PR_GUIDE.md).
 - **Umbrel (`umbrelOS` / Umbrel Home):** [`umbrel/localpeer/`](./umbrel/localpeer/)
-  - Includes `umbrel-app.yml` + `docker-compose.yml` compatible with Umbrel Community App Stores and Official App Store submission.
+  - Includes `umbrel-app.yml` (`manifestVersion: 1.1` + Umbrel 2.0 `environment:` settings), `docker-compose.yml` (`user: "1000:1000"`), and `data/vault/.gitkeep` ready for `getumbrel/umbrel-apps` submission via [`APP_STORE_PR_GUIDE.md`](./APP_STORE_PR_GUIDE.md).
 - **Self-Hosted `iroh-relay` (Community / Corporate NAT-Fallback Relay):** [`iroh-relay/docker-compose.yml`](./iroh-relay/docker-compose.yml)
   - Deploy a stateless TLS `iroh-relay` on a \$10–\$20/mo VPS (`RELAY_DOMAIN=relay.yourdomain.com docker compose up -d`), then point LocalPeer to it in **Studio → 6. Customization → Network Scale** or via `--relay-url https://relay.yourdomain.com`.
 - **Standard Docker Compose (UGREEN NASync, Synology, TrueNAS, Ubuntu/Debian Mini PC, Raspberry Pi):** Use the root [`docker-compose.yml`](../docker-compose.yml):

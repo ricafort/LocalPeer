@@ -14,14 +14,17 @@ COPY apps ./apps
 RUN cargo build --release -p localpeerd
 
 FROM debian:bookworm-slim
+# Why UID/GID 1000: matches Umbrel (`user: "1000:1000"`), CasaOS/ZimaOS, and standard Linux hosts
+# so bind-mounted `/data` vault directories are writable on first boot without running as root.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
-    && useradd -m -u 10001 localpeer \
+    && groupadd -g 1000 localpeer \
+    && useradd -m -u 1000 -g 1000 localpeer \
     && mkdir -p /data && chown localpeer:localpeer /data
 COPY --from=builder /src/target/release/localpeerd /usr/local/bin/localpeerd
-USER localpeer
+USER 1000:1000
 VOLUME ["/data"]
-# Optional read-only public web watch port when started with `--public-web 0.0.0.0:8080`.
-EXPOSE 8080
+# Read-only public web watch portal & seedbox status/health page (`--public-web 0.0.0.0:4780`).
+EXPOSE 4780
 ENV LOCALPEER_PIN_BUDGET_GB=50
 ENTRYPOINT ["localpeerd", "--vault", "/data"]
-CMD ["start", "--pin-budget-gb", "50"]
+CMD ["start", "--public-web", "0.0.0.0:4780"]

@@ -73,6 +73,7 @@ pub async fn serve_public_web(
 
     let app = Router::new()
         .route("/", get(page_channel_home))
+        .route("/health", get(route_health))
         .route("/watch/{slug}", get(page_watch_video))
         .route("/media/{blob_hex}", get(route_public_media))
         .route("/rss.xml", get(route_rss_feed))
@@ -249,7 +250,68 @@ video{width:100%;aspect-ratio:16/9;max-height:620px;background:#000;border-radiu
 video::cue{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:14px;line-height:1.35;color:#f8fafc;background-color:rgba(9,13,22,0.78);}
 .box{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;margin-top:14px;}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px;}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(16,185,129,0.14);color:var(--emerald);border:1px solid rgba(16,185,129,0.35);}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:20px;}
+.stat{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px;}
+.stat-k{font-size:11px;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);}
+.stat-v{font-size:18px;font-weight:800;color:var(--text);margin-top:2px;}
+.codebox{display:block;margin-top:8px;padding:10px 12px;border-radius:10px;background:#050912;border:1px solid var(--border);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--cyan);word-break:break-all;}
+.steps{margin-top:14px;padding-left:20px;display:grid;gap:8px;color:var(--text);font-size:14px;}
+.steps li{line-height:1.5;}
 "#;
+
+fn format_bytes_short(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Strictly read-only JSON health & seedbox status endpoint for Docker, Umbrel, CasaOS/ZimaOS,
+/// and reverse proxies (`GET /health`). Never exposes private keys or admin controls.
+async fn route_health(State(state): State<PublicWebState>) -> Response {
+    let self_ch = state.channel_id;
+    let profile = state.store.get_channel_profile(&self_ch).await.ok().flatten();
+    let slug = profile
+        .as_ref()
+        .map(|p| p.payload.slug.clone())
+        .unwrap_or_else(|| "creator".to_string());
+    let handle = format_handle(&slug, &self_ch).unwrap_or_else(|_| "@creator".to_string());
+    let items = collect_public_creations(&state).await;
+    let mirrored_channels = state
+        .store
+        .list_subscriptions()
+        .await
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let summary = state.store.channel_analytics_summary(&self_ch).ok();
+    let payload = serde_json::json!({
+        "status": "ok",
+        "service": "localpeerd",
+        "version": env!("CARGO_PKG_VERSION"),
+        "channel_id": self_ch.to_hex(),
+        "handle": handle,
+        "public_videos": items.len(),
+        "mirrored_channels": mirrored_channels,
+        "total_views": summary.as_ref().map(|s| s.total_views).unwrap_or(0),
+        "outbound_bytes_seeded": summary.as_ref().map(|s| s.total_outbound_bytes_seeded).unwrap_or(0),
+    });
+    let mut resp = axum::Json(payload).into_response();
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
 
 async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
     let self_ch = state.channel_id;
@@ -258,7 +320,7 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
         .as_ref()
         .map(|p| p.payload.display_name.clone())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "LocalPeer Channel".to_string());
+        .unwrap_or_else(|| "LocalPeer Seedbox".to_string());
     let slug = profile
         .as_ref()
         .map(|p| p.payload.slug.clone())
@@ -270,6 +332,21 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
         .unwrap_or_default();
 
     let items = collect_public_creations(&state).await;
+    let mirrored_count = state
+        .store
+        .list_subscriptions()
+        .await
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let summary = state.store.channel_analytics_summary(&self_ch).ok();
+    let total_views = summary.as_ref().map(|s| s.total_views).unwrap_or(0);
+    let seeded_str = format_bytes_short(
+        summary
+            .as_ref()
+            .map(|s| s.total_outbound_bytes_seeded)
+            .unwrap_or(0),
+    );
+
     let mut cards = String::new();
     for (_ch, _prof, env) in &items {
         let slug_esc = escape_html(&env.payload.slug);
@@ -291,15 +368,35 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
             "<a class=\"card\" href=\"/watch/{slug_esc}\">{thumb_html}<div class=\"card-body\"><div class=\"card-title\">{title_esc}</div><div class=\"muted\">{dur}</div></div></a>"
         ));
     }
-    if cards.is_empty() {
-        cards.push_str("<div class=\"box muted\">No public videos published on this seedbox yet.</div>");
-    }
 
     let name_esc = escape_html(&display_name);
     let handle_esc = escape_html(&handle);
     let bio_esc = escape_html(&bio);
     let ch_hex = self_ch.to_hex();
     let rss_url = abs_url(state.public_base_url.as_deref(), "/rss.xml");
+
+    // Why render a browser onboarding card when empty: satisfies Umbrel/CasaOS App Store
+    // usability standards so new home-server owners immediately see live node status, their
+    // ChannelId, and clear next steps without needing SSH or log inspection.
+    let body_section = if cards.is_empty() {
+        format!(
+            r##"<div class="box">
+  <h2 style="font-size:18px;margin-bottom:6px">Your 24/7 LocalPeer Seedbox is Online</h2>
+  <p class="muted">No public videos are mirrored on this seedbox yet. Connect your creator channel below — no SSH required.</p>
+  <div style="margin-top:14px">
+    <div class="stat-k">This Seedbox Node / Channel ID</div>
+    <code class="codebox">{ch_hex}</code>
+  </div>
+  <ol class="steps">
+    <li><strong>Option A — Mirror a Creator Channel via App Settings:</strong> In your Umbrel, CasaOS, ZimaOS, or Docker settings for LocalPeer, paste any 64-character LocalPeer <code>ChannelId</code> into <code>LOCALPEER_MIRROR_CHANNELS</code> (comma-separated for multiple channels) and restart the app.</li>
+    <li><strong>Option B — Publish &amp; Pair from LocalPeer Desktop Studio:</strong> Download <a href="https://github.com/ricafort/LocalPeer/releases" target="_blank" rel="noopener">LocalPeer Desktop</a> (Windows, macOS M1–M4, Linux) → open <strong>Studio → 6. Customization → Multi-Device &amp; Seedbox Sync</strong> to mirror your channel over encrypted <code>iroh 1.5</code> QUIC.</li>
+    <li><strong>Watch &amp; Share Anywhere:</strong> Once videos sync, refresh this page to get instant HTML5 playback, OpenGraph social cards, <a href="/rss.xml">/rss.xml</a>, ActivityPub discovery, and an installable Mobile PWA.</li>
+  </ol>
+</div>"##
+        )
+    } else {
+        format!("<div class=\"grid\">{cards}</div>")
+    };
 
     let html = format!(
         r##"<!doctype html><html lang="en"><head>
@@ -318,14 +415,28 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
 <script>if("serviceWorker"in navigator){{navigator.serviceWorker.register("/sw.js").catch(()=>{{}});}}</script>
 <style>{PUBLIC_CSS}</style></head><body><div class="wrap">
 <header>
-  <div><div class="brand">{name_esc}</div><div class="muted">{handle_esc} · Self-Hosted LocalPeer Web Mirror</div></div>
+  <div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <div class="brand">{name_esc}</div>
+      <span class="pill">● Seedbox Online · iroh 1.5</span>
+    </div>
+    <div class="muted">{handle_esc} · Self-Hosted LocalPeer P2P Seedbox &amp; Web Mirror</div>
+  </div>
   <div class="row" style="margin-top:0">
     <a class="btn" href="localpeer://channel/{ch_hex}">Open in LocalPeer P2P</a>
     <a class="btn sec" href="/rss.xml">RSS Feed</a>
+    <a class="btn sec" href="/health">Health JSON</a>
   </div>
 </header>
-<div class="grid">{cards}</div>
-</div></body></html>"##
+<div class="stats">
+  <div class="stat"><div class="stat-k">Public Videos</div><div class="stat-v">{pub_count}</div></div>
+  <div class="stat"><div class="stat-k">Mirrored Channels</div><div class="stat-v">{mirrored_count}</div></div>
+  <div class="stat"><div class="stat-k">Honest Views</div><div class="stat-v">{total_views}</div></div>
+  <div class="stat"><div class="stat-k">Outbound Seeded</div><div class="stat-v">{seeded_str}</div></div>
+</div>
+{body_section}
+</div></body></html>"##,
+        pub_count = items.len(),
     );
     security_html_response(html)
 }

@@ -32,9 +32,9 @@ enum Command {
     Init,
     /// Start the 24/7 P2P seedbox, loopback HTTP 206 streaming gateway, and wait for Ctrl-C.
     Start {
-        /// Subscriber auto-pin storage budget in GiB.
-        #[arg(long, default_value_t = 10)]
-        pin_budget_gb: u64,
+        /// Subscriber auto-pin storage budget in GiB (falls back to `LOCALPEER_PIN_BUDGET_GB`, default `10`).
+        #[arg(long)]
+        pin_budget_gb: Option<u64>,
         /// Loopback HTTP 206 gateway port (`0` selects an ephemeral port).
         #[arg(long, default_value_t = 0)]
         http_port: u16,
@@ -42,21 +42,25 @@ enum Command {
         #[arg(long, default_value_t = false)]
         offline: bool,
         /// Privacy Mode (Hide Home IP): strip direct IPv4/IPv6 UDP transports (`clear_ip_transports`)
-        /// and route all encrypted QUIC connections strictly through relays.
+        /// and route all encrypted QUIC connections strictly through relays
+        /// (also enabled when `LOCALPEER_RELAY_ONLY=true`).
         #[arg(long, default_value_t = false)]
         relay_only: bool,
-        /// Optional custom self-hosted `iroh-relay` URL(s).
+        /// Optional custom self-hosted `iroh-relay` URL(s) (also reads comma-separated `LOCALPEER_RELAY_URLS`).
         #[arg(long = "relay-url")]
         relay_urls: Vec<String>,
-        /// Optional read-only public web watch server bind address (e.g. `0.0.0.0:8080`) for
-        /// instant browser/iPhone playback, OpenGraph preview cards, and `/rss.xml`.
+        /// Optional read-only public web watch server bind address (e.g. `0.0.0.0:4780`) for
+        /// instant browser/iPhone playback, OpenGraph preview cards, and `/rss.xml`
+        /// (also reads `LOCALPEER_PUBLIC_WEB`).
         #[arg(long)]
         public_web: Option<std::net::SocketAddr>,
         /// Optional canonical public HTTPS base URL (e.g. `https://videos.mychannel.com`) used
-        /// in OpenGraph `og:image` tags and `/rss.xml` when `--public-web` is enabled.
+        /// in OpenGraph `og:image` tags and `/rss.xml` when `--public-web` is enabled
+        /// (also reads `LOCALPEER_PUBLIC_BASE_URL`).
         #[arg(long)]
         public_base_url: Option<String>,
-        /// Optional creator `ChannelId`(s) to continuously mirror & auto-pin 24/7.
+        /// Optional creator `ChannelId`(s) to continuously mirror & auto-pin 24/7
+        /// (also reads comma/whitespace-separated `LOCALPEER_MIRROR_CHANNELS` or `MIRROR_CHANNEL`).
         #[arg(long = "mirror")]
         mirror_channels: Vec<String>,
     },
@@ -455,11 +459,72 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             http_port,
             offline,
             relay_only,
-            relay_urls,
+            mut relay_urls,
             public_web,
             public_base_url,
-            mirror_channels,
+            mut mirror_channels,
         } => {
+            // Why resolve env fallbacks explicitly instead of via `clap(env = ...)`:
+            // Home-server App Stores (Umbrel 2.0, CasaOS/ZimaOS, Portainer) frequently pass
+            // optional environment fields as empty strings `""`. Handling them here ensures an
+            // empty optional env var never crashes container boot while keeping CLI flags highest priority.
+            let effective_pin_budget_gb = pin_budget_gb
+                .or_else(|| {
+                    std::env::var("LOCALPEER_PIN_BUDGET_GB")
+                        .ok()
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                        .filter(|&n| n > 0)
+                })
+                .unwrap_or(10);
+            let effective_relay_only = relay_only
+                || std::env::var("LOCALPEER_RELAY_ONLY")
+                    .ok()
+                    .map(|v| {
+                        matches!(
+                            v.trim().to_ascii_lowercase().as_str(),
+                            "1" | "true" | "yes" | "on"
+                        )
+                    })
+                    .unwrap_or(false);
+            if relay_urls.is_empty()
+                && let Ok(raw) = std::env::var("LOCALPEER_RELAY_URLS")
+            {
+                for entry in raw.split([',', ';', ' ', '\n', '\r']) {
+                    let trimmed = entry.trim();
+                    if !trimmed.is_empty() {
+                        relay_urls.push(trimmed.to_string());
+                    }
+                }
+            }
+            let effective_public_web = match public_web {
+                Some(addr) => Some(addr),
+                None => std::env::var("LOCALPEER_PUBLIC_WEB")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .map(|v| {
+                        v.parse::<std::net::SocketAddr>()
+                            .map_err(|e| format!("invalid LOCALPEER_PUBLIC_WEB `{v}`: {e}"))
+                    })
+                    .transpose()?,
+            };
+            let effective_public_base_url = public_base_url.or_else(|| {
+                std::env::var("LOCALPEER_PUBLIC_BASE_URL")
+                    .ok()
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+            });
+            for env_key in ["LOCALPEER_MIRROR_CHANNELS", "MIRROR_CHANNEL"] {
+                if let Ok(raw) = std::env::var(env_key) {
+                    for entry in raw.split([',', ';', ' ', '\n', '\r']) {
+                        let trimmed = entry.trim();
+                        if !trimmed.is_empty() && !mirror_channels.iter().any(|x| x == trimmed) {
+                            mirror_channels.push(trimmed.to_string());
+                        }
+                    }
+                }
+            }
+
             let relay = if offline {
                 RelaySetting::Disabled
             } else if !relay_urls.is_empty() {
@@ -469,11 +534,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             let cfg = NodeConfig {
                 data_dir: cli.vault,
-                auto_pin_budget_bytes: pin_budget_gb * 1024 * 1024 * 1024,
+                auto_pin_budget_bytes: effective_pin_budget_gb * 1024 * 1024 * 1024,
                 http_gateway_port: http_port,
                 relay,
-                relay_only,
-                enable_mdns: !offline && !relay_only,
+                relay_only: effective_relay_only,
+                enable_mdns: !offline && !effective_relay_only,
                 enable_mainline_dht: !offline,
                 bootstrap_peers: mirror_channels.clone(),
                 ..NodeConfig::default()
@@ -483,20 +548,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("localpeerd online");
             println!("  Handle:      {}", status.handle);
             println!("  ChannelId:   {}", status.channel_id);
+            println!("  Pin Budget:  {} GiB", effective_pin_budget_gb);
             println!("  HTTP 206:    {}/blob/<hash>", status.http_gateway_url);
             println!("  OBS Alerts:  {}/obs-alerts", status.http_gateway_url);
-            if relay_only {
+            if effective_relay_only {
                 println!("  Privacy:     Relay-Only (direct IP transports cleared)");
             }
 
-            let _public_web_handle = if let Some(bind_addr) = public_web {
+            let _public_web_handle = if let Some(bind_addr) = effective_public_web {
                 let (bound, handle) = localpeerd::public_web::serve_public_web(
                     daemon.node(),
                     bind_addr,
-                    public_base_url,
+                    effective_public_base_url,
                 )
                 .await?;
-                println!("  Public Web:  http://{bound}/ (watch: /watch/<slug>, RSS: /rss.xml)");
+                println!(
+                    "  Public Web:  http://{bound}/ (watch: /watch/<slug>, RSS: /rss.xml, health: /health)"
+                );
                 Some(handle)
             } else {
                 None
