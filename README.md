@@ -12,6 +12,8 @@ Creators run LocalPeer **alongside YouTube, Twitch, PeerTube/Mastodon, Bluesky, 
 
 ## LocalPeer's Role in the Open Ecosystem (Bridge, Not Rival)
 
+Think of LocalPeer as **OBS Studio meets Git** for creator media—100% free, open-source (`MIT OR Apache-2.0`), runs on your own hardware, works with every platform, and exists for the benefit of creators, viewers, communities, and industry with zero lock-in.
+
 LocalPeer is **not** asking creators to abandon their existing audiences or pick sides in protocol wars. Instead, LocalPeer serves as **the sovereign, zero-landlord media vault and Creator Studio underneath every network**:
 
 | Ecosystem | What It Excels At | How LocalPeer Works *With* It (While Keeping Your Independence) |

@@ -601,3 +601,152 @@ async fn r2_sigv4_auto_mirror_uploads_public_blobs_skips_members_and_hydrates_of
 
     viewer_daemon.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn in_place_video_replacement_preserves_slug_comments_likes_sponsors_and_streams_v2() {
+    use localpeer_node::ReplicaStore;
+    use localpeer_proto::{BlobHash, SponsorSlotManifest, SponsorTarget};
+    use reqwest::StatusCode;
+
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "qa_creator".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+
+    let node = daemon.node();
+    let ch = node.channel_id();
+
+    // 1. Publish v1 public video with long citation-grade show notes (> 5,000 chars).
+    let v1_bytes = b"LOCALPEER-V1-RENDER-WITH-TYPO-AT-0100AM-00000000";
+    let v1_file = dir.path().join("cut-v1.mp4");
+    std::fs::write(&v1_file, v1_bytes).unwrap();
+    let long_citations = "# Sources & Citations\n\n".to_string() + &"- Reference citation entry\n".repeat(300);
+    assert!(long_citations.len() > 5_000);
+
+    let v1_env = daemon
+        .publish(PublishRequest {
+            file_path: v1_file,
+            title: "Deep Dive: Pre-YouTube QA Workflow".to_string(),
+            description_md: long_citations.clone(),
+            kind: MediaKind::Video,
+            slug: Some("pre-youtube-qa".to_string()),
+        })
+        .await
+        .expect("publish v1");
+    let v1_hash = v1_env.payload.renditions[0].blob;
+    assert_eq!(v1_hash, BlobHash::of_bytes(v1_bytes));
+
+    // 2. Attach engagement (comment, like, and slug-targeted sponsor slot) to `pre-youtube-qa`.
+    node.post_comment(
+        ch,
+        "pre-youtube-qa".to_string(),
+        "Spotted a tiny typo at 01:12! Great cut otherwise.".to_string(),
+        0,
+        None,
+    )
+    .await
+    .expect("post comment");
+    node.post_reaction(ch, "pre-youtube-qa".to_string(), 1, 0, None)
+        .await
+        .expect("post like");
+    node.publish_sponsor_slot(SponsorSlotManifest {
+        campaign_id: "sp-qa-1".to_string(),
+        target: SponsorTarget::Slugs(vec!["pre-youtube-qa".to_string()]),
+        sponsor_name: "Open Hardware Lab".to_string(),
+        clip_blob: None,
+        insert_at_chapter_index: None,
+        insert_at_ms: None,
+        cta_title: "20% off dev kits".to_string(),
+        cta_url: "https://example.org/devkit".to_string(),
+        promo_code: Some("LOCALPEER20".to_string()),
+        active_from: 1,
+        expires_at: u64::MAX / 2,
+        seq: 1,
+    })
+    .await
+    .expect("publish sponsor");
+
+    // 3. Replace the underlying media file in-place with v2 bytes.
+    let v2_bytes = b"LOCALPEER-V2-FIXED-MASTER-RENDER-CLEAN-111111111111111111111";
+    let v2_file = dir.path().join("cut-v2-fixed.mp4");
+    std::fs::write(&v2_file, v2_bytes).unwrap();
+    let v2_env = node
+        .replace_creation_media("pre-youtube-qa", &v2_file, Some(123_000), None)
+        .await
+        .expect("replace public video in-place");
+
+    assert_eq!(v2_env.payload.slug, "pre-youtube-qa");
+    assert_eq!(v2_env.payload.description_md, long_citations);
+    assert_eq!(v2_env.payload.renditions[0].blob, BlobHash::of_bytes(v2_bytes));
+    assert_eq!(v2_env.payload.renditions[0].byte_len, v2_bytes.len() as u64);
+    assert_eq!(v2_env.payload.duration_ms, Some(123_000));
+    assert!(v2_env.payload.updated_at >= v1_env.payload.updated_at);
+
+    // 4. Verify comments, likes, and sponsor slot are 100% preserved under the unchanged slug.
+    let comments = node
+        .store()
+        .list_comments(&ch, "pre-youtube-qa")
+        .await
+        .unwrap();
+    assert_eq!(comments.len(), 1);
+    let (likes, dislikes) = node.store().reaction_tally(&ch, "pre-youtube-qa").unwrap();
+    assert_eq!((likes, dislikes), (1, 0));
+    let sponsors = node.store().list_all_sponsor_slots(&ch).await.unwrap();
+    assert_eq!(sponsors.len(), 1);
+
+    // 5. Verify local HTTP 206 gateway streams the exact v2 bytes.
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(node.http_blob_url(&v2_env.payload.renditions[0].blob))
+        .header("Range", "bytes=0-19")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(resp.bytes().await.unwrap().as_ref(), &v2_bytes[0..20]);
+
+    // 6. Verify members-only encrypted video replacement re-encrypts v2 cleanly and keeps its tier.
+    let mv1_file = dir.path().join("member-v1.mp4");
+    std::fs::write(&mv1_file, b"MEMBER-V1-SECRET").unwrap();
+    let mv1 = node
+        .publish_member_only_media(
+            &mv1_file,
+            None,
+            None,
+            "Supporter Bonus Cut".to_string(),
+            "Encrypted bonus episode".to_string(),
+            MediaKind::Video,
+            vec!["supporter".to_string()],
+            None,
+            vec![],
+            "supporter".to_string(),
+        )
+        .await
+        .expect("publish member v1");
+    let mv2_file = dir.path().join("member-v2.mp4");
+    let mv2_plain = b"MEMBER-V2-FIXED-SECRET-CONTENT";
+    std::fs::write(&mv2_file, mv2_plain).unwrap();
+    let mv2 = node
+        .replace_creation_media(&mv1.payload.slug, &mv2_file, None, None)
+        .await
+        .expect("replace member video in-place");
+    assert_eq!(mv2.payload.member_tier_key_id.as_deref(), Some("supporter"));
+    assert_ne!(mv2.payload.renditions[0].blob, mv1.payload.renditions[0].blob);
+    assert_ne!(
+        mv2.payload.renditions[0].blob,
+        BlobHash::of_bytes(mv2_plain),
+        "members-only replacement MUST stay XChaCha20-Poly1305 encrypted, never plaintext"
+    );
+
+    daemon.shutdown().await.unwrap();
+}

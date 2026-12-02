@@ -9,6 +9,7 @@
 pub mod mirror_upload;
 pub mod nostr_blossom;
 pub mod rss;
+pub mod social_announce;
 pub mod subscriptions;
 pub mod syndication;
 pub mod takeout;
@@ -26,6 +27,10 @@ pub use mirror_upload::{
 };
 pub use nostr_blossom::{
     BlossomMirrorClient, Nip71EventTemplate, build_nip71_video_event, sha256_hex,
+};
+pub use social_announce::{
+    MastodonAnnouncer, SocialAnnounceConfig, SocialAnnounceReceipt, SocialShareIntents,
+    build_announcement_text, build_share_intents,
 };
 
 pub use rss::{UnauthenticatedAtomPoller, parse_atom_xml};

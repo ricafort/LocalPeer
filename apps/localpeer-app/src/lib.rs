@@ -67,8 +67,11 @@ const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_CAPTION_BYTES: usize = 2 * 1024 * 1024;
 
 /// Maximum text lengths enforced at the API boundary to prevent abuse or memory spikes.
+/// Why 256 KiB for `MAX_DESC_BYTES`: 50× YouTube's 5,000-character description limit so
+/// investigative, technical, and educational creators can embed complete Markdown citations,
+/// bibliography tables, code snippets, and timestamped show notes right beneath their videos.
 const MAX_TITLE_CHARS: usize = 200;
-const MAX_DESC_BYTES: usize = 32 * 1024;
+const MAX_DESC_BYTES: usize = 256 * 1024;
 const MAX_COMMENT_BYTES: usize = 4 * 1024;
 const MAX_BIO_BYTES: usize = 2 * 1024;
 const MAX_TAGS: usize = 16;
@@ -433,6 +436,7 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/recovery/export", post(api_recovery_export))
         .route("/api/recovery/restore", post(api_recovery_restore))
         .route("/api/creations/update", post(api_update_creation))
+        .route("/api/creations/replace-media", post(api_replace_creation_media))
         .route("/api/creations/delete", post(api_delete_creation))
         .route("/api/subscribe", post(api_subscribe))
         .route("/api/unsubscribe", post(api_unsubscribe))
@@ -456,6 +460,11 @@ pub async fn build_studio_router_with_shutdown(
             get(api_get_mirror_config).post(api_save_mirror_config),
         )
         .route("/api/mirror/sync-all", post(api_mirror_sync_all))
+        .route(
+            "/api/social-announce/config",
+            get(api_get_social_announce_config).post(api_save_social_announce_config),
+        )
+        .route("/api/social-announce/post", post(api_post_social_announce))
         .route("/api/network/topics/join", post(api_join_topic_mesh))
         .merge(upload_routes)
         .layer(middleware::from_fn(security_middleware))
@@ -2453,7 +2462,7 @@ async fn api_publish(
         return (StatusCode::BAD_REQUEST, "title must be 1..200 characters").into_response();
     }
     if body.description_md.len() > MAX_DESC_BYTES {
-        return (StatusCode::BAD_REQUEST, "description exceeds 32 KiB limit").into_response();
+        return (StatusCode::BAD_REQUEST, "description exceeds 256 KiB limit").into_response();
     }
 
     let opt_mode_lower = body.optimize_mode.trim().to_ascii_lowercase();
@@ -3009,7 +3018,7 @@ async fn api_update_creation(
         return (StatusCode::BAD_REQUEST, "title must be 1..200 characters").into_response();
     }
     if body.description_md.len() > MAX_DESC_BYTES {
-        return (StatusCode::BAD_REQUEST, "description exceeds 32 KiB limit").into_response();
+        return (StatusCode::BAD_REQUEST, "description exceeds 256 KiB limit").into_response();
     }
     let clean_tags = sanitize_tags(body.tags);
     let thumb_buf = body
@@ -7657,6 +7666,247 @@ async fn api_mirror_sync_all(State(state): State<Arc<UiState>>) -> impl IntoResp
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct ReplaceMediaBody {
+    slug: String,
+    file_path: String,
+    #[serde(default)]
+    optimize_mode: String,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+}
+
+/// Replace the primary video/audio file of an existing creation in-place while preserving its
+/// permanent `slug`, comments, likes/dislikes, share links, and sponsor targets.
+async fn api_replace_creation_media(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<ReplaceMediaBody>,
+) -> impl IntoResponse {
+    let slug = body.slug.trim();
+    if slug.is_empty() {
+        return (StatusCode::BAD_REQUEST, "slug is required").into_response();
+    }
+    let orig_media_path = PathBuf::from(body.file_path.trim());
+    let (effective_media_path, encoder_used, opt_temp) =
+        match maybe_optimize_media(&state, &orig_media_path, &body.optimize_mode).await {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
+        };
+
+    let computed_phash = DefaultPerceptualHasher
+        .compute_phash(&effective_media_path)
+        .await
+        .ok();
+
+    let res = state
+        .daemon
+        .node()
+        .replace_creation_media(slug, &effective_media_path, body.duration_ms, computed_phash)
+        .await;
+
+    cleanup_staged_upload(&state, &orig_media_path).await;
+    if let Some(ref opt) = opt_temp {
+        cleanup_staged_upload(&state, opt).await;
+    }
+
+    match res {
+        Ok(env) => {
+            // Re-mirror the new v2 blob automatically if creator has R2/Blossom auto-mirror enabled.
+            let mirror_cfg =
+                localpeerd::mirror_sync::load_mirror_upload_config(state.daemon.node().data_dir());
+            let mut mirror_uploaded = 0usize;
+            if mirror_cfg.enabled
+                && env.payload.member_tier_key_id.is_none()
+                && let Ok(rep) = localpeerd::mirror_sync::mirror_creation_blobs(
+                    state.daemon.node(),
+                    &mirror_cfg,
+                    &env.payload,
+                )
+                .await
+            {
+                mirror_uploaded = rep.uploaded;
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "slug": env.payload.slug,
+                    "blob": env.payload.renditions[0].blob.to_hex(),
+                    "byte_len": env.payload.renditions[0].byte_len,
+                    "updated_at": env.payload.updated_at,
+                    "encoder_used": encoder_used,
+                    "mirror_uploaded": mirror_uploaded,
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+fn load_social_announce_config(data_dir: &StdPath) -> localpeer_bridge::SocialAnnounceConfig {
+    let path = data_dir.join("social_announce.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return localpeer_bridge::SocialAnnounceConfig::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_social_announce_config(
+    data_dir: &StdPath,
+    cfg: &localpeer_bridge::SocialAnnounceConfig,
+) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("create data_dir: {e}"))?;
+    let path = data_dir.join("social_announce.json");
+    let raw = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("serialize social_announce.json: {e}"))?;
+    std::fs::write(&path, raw).map_err(|e| format!("write social_announce.json: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct SaveSocialAnnounceReq {
+    #[serde(default)]
+    mastodon_instance_url: String,
+    #[serde(default)]
+    mastodon_access_token: String,
+    #[serde(default)]
+    visibility: String,
+    #[serde(default)]
+    public_base_url: String,
+    #[serde(default)]
+    auto_announce_on_publish: bool,
+    #[serde(default)]
+    clear_token: bool,
+}
+
+async fn api_get_social_announce_config(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let cfg = load_social_announce_config(state.daemon.node().data_dir());
+    Json(serde_json::json!({
+        "mastodon_instance_url": cfg.mastodon_instance_url,
+        "has_mastodon_token": !cfg.mastodon_access_token.trim().is_empty(),
+        "visibility": if cfg.visibility.is_empty() { "public" } else { cfg.visibility.as_str() },
+        "public_base_url": cfg.public_base_url,
+        "auto_announce_on_publish": cfg.auto_announce_on_publish,
+    }))
+}
+
+async fn api_save_social_announce_config(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<SaveSocialAnnounceReq>,
+) -> impl IntoResponse {
+    let data_dir = state.daemon.node().data_dir();
+    let existing = load_social_announce_config(data_dir);
+    let token = if req.clear_token {
+        String::new()
+    } else if !req.mastodon_access_token.trim().is_empty() {
+        req.mastodon_access_token.trim().to_string()
+    } else {
+        existing.mastodon_access_token
+    };
+    let visibility = match req.visibility.trim().to_ascii_lowercase().as_str() {
+        "unlisted" => "unlisted".to_string(),
+        "private" => "private".to_string(),
+        _ => "public".to_string(),
+    };
+    let cfg = localpeer_bridge::SocialAnnounceConfig {
+        mastodon_instance_url: req.mastodon_instance_url.trim().trim_end_matches('/').to_string(),
+        mastodon_access_token: token,
+        visibility,
+        public_base_url: req.public_base_url.trim().trim_end_matches('/').to_string(),
+        auto_announce_on_publish: req.auto_announce_on_publish,
+    };
+    if !cfg.mastodon_instance_url.is_empty()
+        && let Err(e) = cfg.validate_mastodon()
+    {
+        return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+    }
+    if let Err(e) = save_social_announce_config(data_dir, &cfg) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
+    }
+    Json(serde_json::json!({
+        "saved": true,
+        "has_mastodon_token": !cfg.mastodon_access_token.is_empty(),
+        "mastodon_instance_url": cfg.mastodon_instance_url,
+        "auto_announce_on_publish": cfg.auto_announce_on_publish,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PostSocialAnnounceReq {
+    slug: String,
+    #[serde(default)]
+    post_to_mastodon: bool,
+    #[serde(default)]
+    custom_message: Option<String>,
+}
+
+/// Generates 1-click Bluesky/Mastodon/X share intents for `slug` and optionally posts live
+/// to the creator's configured Mastodon/Fediverse account (`POST /api/v1/statuses`).
+async fn api_post_social_announce(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<PostSocialAnnounceReq>,
+) -> impl IntoResponse {
+    let node = state.daemon.node();
+    let self_ch = node.channel_id();
+    let Ok(Some(env)) = node.store().get_creation(&self_ch, req.slug.trim()) else {
+        return (StatusCode::NOT_FOUND, "creation not found").into_response();
+    };
+    let cfg = load_social_announce_config(node.data_dir());
+    let watch_url = if !cfg.public_base_url.trim().is_empty() {
+        format!(
+            "{}/watch/{}",
+            cfg.public_base_url.trim().trim_end_matches('/'),
+            env.payload.slug
+        )
+    } else {
+        let blob_hex = env
+            .payload
+            .renditions
+            .first()
+            .map(|r| r.blob.to_hex())
+            .unwrap_or_default();
+        format!("{SHARE_LINK_BASE}{}/{blob_hex}", self_ch.to_hex())
+    };
+
+    let intents = localpeer_bridge::build_share_intents(
+        &env.payload.title,
+        &watch_url,
+        &env.payload.tags,
+    );
+    let message = req
+        .custom_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| intents.text.clone());
+
+    let mastodon_receipt = if req.post_to_mastodon {
+        match localpeer_bridge::MastodonAnnouncer::new()
+            .post_status(&cfg, &message)
+            .await
+        {
+            Ok(r) => Some(r),
+            Err(e) => return (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        }
+    } else {
+        None
+    };
+
+    Json(serde_json::json!({
+        "watch_url": watch_url,
+        "intents": intents,
+        "mastodon_receipt": mastodon_receipt,
+    }))
+    .into_response()
 }
 
 fn normalize_optional_https_base(raw: Option<&str>) -> Option<String> {

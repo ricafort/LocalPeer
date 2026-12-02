@@ -136,6 +136,31 @@ enum Command {
         #[arg(long)]
         auth_header: Option<String>,
     },
+    /// Replace the primary video/audio file of an existing creation in-place while keeping its
+    /// permanent slug, comments, likes, share URL, and sponsor targets 100% intact.
+    ReplaceMedia {
+        /// Existing creation slug (e.g. `my-video-ep-1`).
+        slug: String,
+        /// Path to the replacement media file (v2 master).
+        file: PathBuf,
+    },
+    /// Announce an existing public creation to your Mastodon / Fediverse account (`POST /api/v1/statuses`).
+    Announce {
+        /// Existing creation slug to announce.
+        slug: String,
+        /// Mastodon / GoToSocial / Pleroma instance URL (e.g. `https://fosstodon.org`).
+        #[arg(long)]
+        instance: String,
+        /// Personal access token (`write:statuses` scope) or `LOCALPEER_MASTODON_TOKEN` env var.
+        #[arg(long)]
+        token: Option<String>,
+        /// Optional public channel base URL (e.g. `https://videos.mychannel.com`).
+        #[arg(long)]
+        public_base_url: Option<String>,
+        /// Post visibility (`public`, `unlisted`, or `private`).
+        #[arg(long, default_value = "public")]
+        visibility: String,
+    },
     /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
 }
@@ -498,6 +523,98 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             for err in &report.errors {
                 eprintln!("  Error: {err}");
             }
+            daemon.shutdown().await?;
+        }
+        Command::ReplaceMedia {
+            slug: creation_slug,
+            file,
+        } => {
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let env = daemon
+                .node()
+                .replace_creation_media(&creation_slug, &file, None, None)
+                .await?;
+            println!(
+                "Replaced media in-place for '{}' -> new BLAKE3 {} ({} bytes, updated_at={})",
+                env.payload.slug,
+                env.payload.renditions[0].blob.to_hex(),
+                env.payload.renditions[0].byte_len,
+                env.payload.updated_at,
+            );
+            daemon.shutdown().await?;
+        }
+        Command::Announce {
+            slug: creation_slug,
+            instance,
+            token,
+            public_base_url,
+            visibility,
+        } => {
+            let tok = token
+                .or_else(|| std::env::var("LOCALPEER_MASTODON_TOKEN").ok())
+                .unwrap_or_default();
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let ch = daemon.node().channel_id();
+            let env = daemon
+                .node()
+                .store()
+                .get_creation(&ch, &creation_slug)?
+                .ok_or_else(|| {
+                    localpeer_node::NodeError::NotFound(format!(
+                        "creation '{creation_slug}' not found"
+                    ))
+                })?;
+            let watch_url = if let Some(base) = public_base_url {
+                format!("{}/watch/{}", base.trim().trim_end_matches('/'), env.payload.slug)
+            } else {
+                let blob_hex = env
+                    .payload
+                    .renditions
+                    .first()
+                    .map(|r| r.blob.to_hex())
+                    .unwrap_or_default();
+                format!(
+                    "https://ricafort.github.io/LocalPeer/#watch/{}/{blob_hex}",
+                    ch.to_hex()
+                )
+            };
+            let status_text = localpeer_bridge::build_announcement_text(
+                &env.payload.title,
+                &watch_url,
+                &env.payload.tags,
+            );
+            let ann_cfg = localpeer_bridge::SocialAnnounceConfig {
+                mastodon_instance_url: instance,
+                mastodon_access_token: tok,
+                visibility,
+                public_base_url: String::new(),
+                auto_announce_on_publish: false,
+            };
+            let receipt = localpeer_bridge::MastodonAnnouncer::new()
+                .post_status(&ann_cfg, &status_text)
+                .await
+                .map_err(|e| localpeer_node::NodeError::Transport(e.to_string()))?;
+            println!(
+                "Announced '{}' on {} (id={}, url={})",
+                env.payload.title,
+                receipt.platform,
+                receipt.status_id,
+                receipt.status_url.as_deref().unwrap_or("-")
+            );
             daemon.shutdown().await?;
         }
         Command::Mcp => {

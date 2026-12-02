@@ -221,3 +221,69 @@ fn nip71_and_blossom_exporter_generates_valid_event_template_offline() {
             .any(|t| t == &vec!["t".to_string(), "opensource".to_string()])
     );
 }
+
+#[tokio::test]
+async fn offline_mastodon_announcer_posts_bearer_status_to_loopback_mock() {
+    use localpeer_bridge::{MastodonAnnouncer, SocialAnnounceConfig, build_share_intents};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Bind an ephemeral 100% offline loopback mock Mastodon `/api/v1/statuses` server.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+
+    let server_task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut buf = vec![0u8; 8192];
+        let n = stream.read(&mut buf).await.expect("read request");
+        let req_raw = String::from_utf8_lossy(&buf[..n]).to_string();
+
+        let body = r#"{"id":"113987654321","url":"https://mock.fediverse/@creator/113987654321"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).await.expect("write resp");
+        req_raw
+    });
+
+    let cfg = SocialAnnounceConfig {
+        mastodon_instance_url: format!("http://{addr}"),
+        mastodon_access_token: "test-localpeer-token-xyz".to_string(),
+        visibility: "unlisted".to_string(),
+        public_base_url: "https://videos.example.org".to_string(),
+        auto_announce_on_publish: false,
+    };
+
+    let intents = build_share_intents(
+        "Why LocalPeer Works With Everyone",
+        "https://videos.example.org/watch/works-with-everyone",
+        &["opensource".to_string(), "p2p".to_string()],
+    );
+    assert!(intents.bluesky_url.contains("bsky.app/intent/compose"));
+
+    let receipt = MastodonAnnouncer::new()
+        .post_status(&cfg, &intents.text)
+        .await
+        .expect("post to loopback mock mastodon");
+    assert_eq!(receipt.status_id, "113987654321");
+    assert_eq!(
+        receipt.status_url.as_deref(),
+        Some("https://mock.fediverse/@creator/113987654321")
+    );
+
+    let captured = server_task.await.expect("server join");
+    assert!(
+        captured.starts_with("POST /api/v1/statuses HTTP/1.1"),
+        "expected POST /api/v1/statuses, got: {captured}"
+    );
+    assert!(
+        captured
+            .to_ascii_lowercase()
+            .contains("authorization: bearer test-localpeer-token-xyz"),
+        "expected Bearer token header"
+    );
+    assert!(captured.contains("\"visibility\":\"unlisted\""));
+    assert!(captured.contains("Why LocalPeer Works With Everyone"));
+}

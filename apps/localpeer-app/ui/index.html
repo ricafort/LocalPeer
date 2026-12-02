@@ -1192,7 +1192,7 @@
           <h3>Edit Video Details</h3>
           <input type="hidden" id="edit-slug" />
           <div class="field" style="margin-top:12px"><label>Title</label><input id="edit-title" /></div>
-          <div class="field"><label>Description</label><textarea id="edit-desc" rows="3"></textarea></div>
+          <div class="field"><label>Full Markdown Show Notes &amp; Citations (up to 256 KiB — 50× YouTube's 5,000-char limit · 02:15 timestamps become clickable!)</label><textarea id="edit-desc" rows="6" placeholder="Paste full research notes, citations, timestamps, and Markdown links..."></textarea></div>
           <div class="field"><label>Tags (comma-separated)</label><input id="edit-tags" /></div>
           <div class="field"><label>Mirrored YouTube Video URL or ID (optional — for Lifeboat Auto-Rescue)</label><input id="edit-yt-id" placeholder="e.g. https://www.youtube.com/watch?v=dQw4w9WgXcQ or dQw4w9WgXcQ" /></div>
           <div class="field"><label>Replace Thumbnail (optional)</label><input type="file" id="edit-thumb-file" accept="image/jpeg,image/png,image/webp" style="max-width:340px" /></div>
@@ -1203,7 +1203,29 @@
           </div>
         </div>
 
+        <!-- Outbound Social Announcer & 1-Click Share Bar (Bluesky / Mastodon / X) -->
+        <div class="card" id="promote-creation-card" style="display:none;border-color:rgba(16,185,129,0.45)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3 style="margin:0">Promote to Fediverse, Bluesky &amp; Socials: <span id="promote-title"></span></h3>
+            <button class="btn secondary sm" id="btn-close-promote">Close</button>
+          </div>
+          <input type="hidden" id="promote-slug" />
+          <div class="field" style="margin-top:10px">
+            <label>Announcement Message (edit before posting)</label>
+            <textarea id="promote-message" rows="3"></textarea>
+          </div>
+          <div class="row" style="margin-top:8px;flex-wrap:wrap">
+            <a class="btn secondary sm" id="promote-bsky-link" target="_blank" rel="noopener noreferrer">Share on Bluesky ↗</a>
+            <a class="btn secondary sm" id="promote-masto-intent" target="_blank" rel="noopener noreferrer">Share on Mastodon ↗</a>
+            <a class="btn secondary sm" id="promote-x-link" target="_blank" rel="noopener noreferrer">Share on X ↗</a>
+            <button class="btn sm" id="btn-post-mastodon-live" title="Posts directly to your configured Mastodon/Fediverse account from Studio -> 6. Customization">Post Live to My Mastodon</button>
+          </div>
+          <div class="muted" id="promote-status" style="margin-top:8px"></div>
+        </div>
+
         <div class="card">
+          <input type="file" id="replace-media-picker" accept="video/*,audio/*,.mp4,.webm,.mkv,.mov,.flac,.mp3" style="display:none" />
+          <div class="muted" id="catalog-action-status" style="margin-bottom:8px"></div>
           <table>
             <thead><tr><th>Video</th><th>Title &amp; Tags</th><th>Type</th><th>Sync Status</th><th>Size</th><th>Actions</th></tr></thead>
             <tbody id="catalog-rows"></tbody>
@@ -1780,6 +1802,32 @@
         </div>
 
         <div class="card" style="border-color:rgba(34,211,238,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>Outbound Social Announcer (Mastodon / Fediverse &amp; Bluesky)</h3>
+            <span class="pill" id="social-announce-pill">Mastodon: Not Configured</span>
+          </div>
+          <p class="muted" style="margin-top:4px">
+            Announce new releases to your own <strong>Mastodon / GoToSocial / Misskey</strong> account using a personal access token (<code>write:statuses</code>), or use 1-click Bluesky/Mastodon/X share links from <strong>Studio → Content → Promote</strong> with zero tokens needed. Credentials stay strictly in your local vault.
+          </p>
+          <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+            <input id="social-mastodon-url" class="mono" placeholder="Mastodon Instance URL (e.g. https://fosstodon.org)" style="flex:2;min-width:220px" />
+            <select id="social-visibility" style="width:auto;min-width:130px">
+              <option value="public" selected>Public</option>
+              <option value="unlisted">Unlisted</option>
+              <option value="private">Followers Only</option>
+            </select>
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+            <input id="social-mastodon-token" class="mono" type="password" placeholder="Personal Access Token (write:statuses · stored locally)" style="flex:1;min-width:240px" />
+            <input id="social-public-base-url" class="mono" placeholder="Optional Public Channel Base URL (e.g. https://videos.example.com for /watch/<slug> cards)" style="flex:1;min-width:240px" />
+          </div>
+          <div class="row" style="margin-top:10px;align-items:center">
+            <button class="btn sm" id="btn-save-social-announce">Save Social Announcer</button>
+            <span class="muted" id="social-announce-status"></span>
+          </div>
+        </div>
+
+        <div class="card" style="border-color:rgba(34,211,238,0.35)">
           <h3>Storage Vault Manager &amp; Co-Seeding Disk Budget</h3>
           <div class="muted" id="vault-summary-line" style="margin-top:4px">Loading storage breakdown...</div>
           <div class="row" style="margin-top:10px">
@@ -2089,7 +2137,7 @@
               <!-- Step 1 -->
               <div id="upload-step-1">
                 <div class="field"><label>Title (required)</label><input id="pub-title" placeholder="Add a title that describes your video" /></div>
-                <div class="field"><label>Description (02:15 timestamps become clickable!)</label><textarea id="pub-desc" rows="4" placeholder="Tell viewers about your video..."></textarea></div>
+                <div class="field"><label>Full Markdown Show Notes &amp; Citations (up to 256 KiB — 50× YouTube's 5,000-char limit · 02:15 timestamps become clickable!)</label><textarea id="pub-desc" rows="5" placeholder="Tell viewers about your video, paste full citations, links, and timestamps..."></textarea></div>
                 <div class="field">
                   <label>Format</label>
                   <select id="pub-kind">
@@ -3561,6 +3609,7 @@
           ? `<span class="badge live" style="margin-left:0">✓ Mirrored (${escapeHtml(c.youtube_mirror_video_id)})</span>`
           : `<span class="pill">Local Only</span>`;
         const isVideoKind = c.kind === "video" || c.kind === "short";
+        const canReplaceFile = isVideoKind || c.kind === "audio";
         tr.innerHTML = `
           <td>${thumbCell}</td>
           <td><strong>${escapeHtml(c.title)}</strong><div style="margin-top:4px">${tagsHtml}</div></td>
@@ -3569,7 +3618,9 @@
           <td>${fmtBytes(c.byte_len)}</td>
           <td>
             <button class="btn secondary sm" data-act="watch">Watch</button>
+            ${canReplaceFile ? `<button class="btn secondary sm" data-act="replace-media" title="In-place file replacement: swap in a fixed render while keeping your URL, comments, likes &amp; sponsors intact">Replace File</button>` : ""}
             ${isVideoKind ? `<button class="btn secondary sm" data-act="sync-yt" title="Per-video sync: push this single video to your configured external target (or Dry-Run if none configured)">Sync → YT</button>` : ""}
+            <button class="btn secondary sm" data-act="promote" title="Share to Bluesky / Mastodon / X or post live to your configured Mastodon account">Promote</button>
             <button class="btn secondary sm" data-act="edit">Edit</button>
             <button class="btn secondary sm" data-act="share">Link</button>
             <button class="btn secondary sm" data-act="nip71" title="Copy Nostr NIP-71 kind:21 + Blossom SHA-256 JSON">NIP-71</button>
@@ -3577,6 +3628,8 @@
           </td>
         `;
         tr.querySelector('[data-act="watch"]').addEventListener("click", () => { setMode(false); loadCreation(c); });
+        tr.querySelector('[data-act="replace-media"]')?.addEventListener("click", () => startReplaceMedia(c));
+        tr.querySelector('[data-act="promote"]')?.addEventListener("click", () => openPromoteCreation(c));
         tr.querySelector('[data-act="sync-yt"]')?.addEventListener("click", async (e) => {
           const btn = e.target;
           const apiBase = (document.getElementById("sync-api-base")?.value || "").trim();
@@ -5937,6 +5990,7 @@
         }
       } catch {}
       await loadMirrorUploadConfig();
+      await loadSocialAnnounceConfig();
     }
 
     function updateMirrorModeVisibility() {
@@ -6032,6 +6086,199 @@
         out.textContent = `Mirror sync finished: ${rep.uploaded} uploaded (${fmtBytes(rep.bytes_uploaded)}), ${rep.skipped} already mirrored${errSuffix}.`;
       } catch (e) {
         out.textContent = "Sync failed: " + e.message;
+      }
+    });
+
+    // === v0.5.1 In-Place Video File Replacement (keeps URL, comments, likes & sponsors intact) ===
+    let replaceMediaTarget = null;
+    function startReplaceMedia(creation) {
+      replaceMediaTarget = creation;
+      const picker = document.getElementById("replace-media-picker");
+      if (!picker) return;
+      picker.value = "";
+      picker.click();
+    }
+
+    document.getElementById("replace-media-picker")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file || !replaceMediaTarget) return;
+      const target = replaceMediaTarget;
+      replaceMediaTarget = null;
+      const statusEl = document.getElementById("catalog-action-status");
+      if (statusEl) {
+        statusEl.style.color = "var(--cyan)";
+        statusEl.textContent = `Staging replacement file "${file.name}" for "${target.title}"...`;
+      }
+      try {
+        const up = await uploadBinaryWithProgress(
+          `/api/upload-file?filename=${encodeURIComponent(file.name)}`,
+          file,
+          (loaded, total) => {
+            if (statusEl) {
+              statusEl.textContent = `Uploading replacement for "${target.title}": ${Math.round((loaded / total) * 100)}% (${fmtBytes(loaded)} / ${fmtBytes(total)})...`;
+            }
+          }
+        );
+        if (statusEl) statusEl.textContent = `Hashing with BLAKE3 & re-signing "${target.title}" in-place (preserving comments, likes & URL)...`;
+        const res = await fetch("/api/creations/replace-media", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ slug: target.slug, file_path: up.path }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const rep = await res.json();
+        const mirrorNote = rep.mirror_uploaded > 0 ? ` · Mirrored ${rep.mirror_uploaded} blob(s) to R2/Blossom` : "";
+        if (statusEl) {
+          statusEl.style.color = "var(--emerald)";
+          statusEl.textContent = `Replaced "${target.title}" in-place! New BLAKE3: ${rep.blob.slice(0, 16)}… (${fmtBytes(rep.byte_len)})${mirrorNote}. URL, comments, likes & sponsors kept intact.`;
+        }
+        await refresh();
+      } catch (err) {
+        if (statusEl) {
+          statusEl.style.color = "#f59e0b";
+          statusEl.textContent = "In-place replace failed: " + err.message;
+        }
+      }
+    });
+
+    // === v0.5.1 Outbound Social Announcer (Mastodon / Fediverse & Bluesky) ===
+    async function loadSocialAnnounceConfig() {
+      try {
+        const res = await fetch("/api/social-announce/config");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        const instEl = document.getElementById("social-mastodon-url");
+        const visEl = document.getElementById("social-visibility");
+        const tokEl = document.getElementById("social-mastodon-token");
+        const baseEl = document.getElementById("social-public-base-url");
+        const pill = document.getElementById("social-announce-pill");
+        if (instEl) instEl.value = cfg.mastodon_instance_url || "";
+        if (visEl) visEl.value = cfg.visibility || "public";
+        if (baseEl) baseEl.value = cfg.public_base_url || "";
+        if (tokEl) {
+          tokEl.value = "";
+          tokEl.placeholder = cfg.has_mastodon_token
+            ? "Token saved in local vault (leave blank to keep existing)"
+            : "Personal Access Token (write:statuses · stored locally)";
+        }
+        if (pill) {
+          const ready = !!(cfg.mastodon_instance_url && cfg.has_mastodon_token);
+          pill.textContent = ready ? "Mastodon: Ready" : "Mastodon: Not Configured";
+          pill.className = ready ? "pill online" : "pill";
+        }
+      } catch {}
+    }
+
+    document.getElementById("btn-save-social-announce")?.addEventListener("click", async () => {
+      const out = document.getElementById("social-announce-status");
+      if (out) out.textContent = "Saving social announcer settings...";
+      try {
+        const res = await fetch("/api/social-announce/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mastodon_instance_url: (document.getElementById("social-mastodon-url")?.value || "").trim(),
+            mastodon_access_token: (document.getElementById("social-mastodon-token")?.value || "").trim(),
+            visibility: document.getElementById("social-visibility")?.value || "public",
+            public_base_url: (document.getElementById("social-public-base-url")?.value || "").trim(),
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = "Saved! Use Studio → Content → Promote on any video to post live or share to Bluesky/Mastodon/X.";
+        }
+        await loadSocialAnnounceConfig();
+      } catch (e) {
+        if (out) {
+          out.style.color = "#f59e0b";
+          out.textContent = "Save failed: " + e.message;
+        }
+      }
+    });
+
+    function syncPromoteIntentLinks() {
+      const msg = document.getElementById("promote-message")?.value || "";
+      const enc = encodeURIComponent(msg);
+      const bsky = document.getElementById("promote-bsky-link");
+      const masto = document.getElementById("promote-masto-intent");
+      const x = document.getElementById("promote-x-link");
+      if (bsky) bsky.href = `https://bsky.app/intent/compose?text=${enc}`;
+      if (masto) masto.href = `https://mastodonshare.com/?text=${enc}`;
+      if (x) x.href = `https://x.com/intent/tweet?text=${enc}`;
+    }
+    document.getElementById("promote-message")?.addEventListener("input", syncPromoteIntentLinks);
+    document.getElementById("btn-close-promote")?.addEventListener("click", () => {
+      const card = document.getElementById("promote-creation-card");
+      if (card) card.style.display = "none";
+    });
+
+    async function openPromoteCreation(creation) {
+      const card = document.getElementById("promote-creation-card");
+      const statusEl = document.getElementById("promote-status");
+      if (!card) return;
+      document.getElementById("promote-slug").value = creation.slug;
+      document.getElementById("promote-title").textContent = creation.title;
+      card.style.display = "block";
+      if (statusEl) {
+        statusEl.style.color = "var(--muted)";
+        statusEl.textContent = "Preparing Bluesky, Mastodon & X share links...";
+      }
+      try {
+        const res = await fetch("/api/social-announce/post", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ slug: creation.slug, post_to_mastodon: false }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        document.getElementById("promote-message").value = data.intents.text;
+        syncPromoteIntentLinks();
+        if (statusEl) {
+          statusEl.textContent = `Watch URL: ${data.watch_url} — click any platform to compose or Post Live to My Mastodon.`;
+        }
+        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } catch (e) {
+        if (statusEl) {
+          statusEl.style.color = "#f59e0b";
+          statusEl.textContent = "Failed to build share links: " + e.message;
+        }
+      }
+    }
+
+    document.getElementById("btn-post-mastodon-live")?.addEventListener("click", async () => {
+      const slug = document.getElementById("promote-slug")?.value;
+      const customMessage = (document.getElementById("promote-message")?.value || "").trim();
+      const statusEl = document.getElementById("promote-status");
+      if (!slug) return;
+      if (statusEl) {
+        statusEl.style.color = "var(--cyan)";
+        statusEl.textContent = "Posting announcement to your configured Mastodon / Fediverse account...";
+      }
+      try {
+        const res = await fetch("/api/social-announce/post", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            slug,
+            post_to_mastodon: true,
+            custom_message: customMessage || null,
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const url = data.mastodon_receipt?.status_url || "";
+        if (statusEl) {
+          statusEl.style.color = "var(--emerald)";
+          statusEl.innerHTML = url
+            ? `Posted live to Mastodon! <a href="${safeHref(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`
+            : "Posted live to Mastodon!";
+        }
+      } catch (e) {
+        if (statusEl) {
+          statusEl.style.color = "#f59e0b";
+          statusEl.textContent = "Mastodon post failed (configure your instance & token in Studio → 6. Customization): " + e.message;
+        }
       }
     });
 

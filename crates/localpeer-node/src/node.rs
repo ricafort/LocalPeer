@@ -2460,6 +2460,105 @@ impl LocalPeerNode {
         Ok(env)
     }
 
+    /// Replace the primary video/audio media file of an existing owned creation in-place while
+    /// keeping its permanent `slug`, comments, likes/dislikes, share links, and `SponsorSlotManifest`
+    /// targets 100% intact.
+    ///
+    /// Why this exists (Pre-YouTube Early-Cut QA workflow):
+    /// Lets creators publish an early cut to LocalPeer subscribers, fix a render glitch, typo, or
+    /// factual error by swapping in a v2 file without losing community engagement or breaking URLs,
+    /// and then push the battle-tested final file to YouTube or other platforms.
+    pub async fn replace_creation_media(
+        &self,
+        slug: &str,
+        file_path: &Path,
+        duration_ms: Option<u64>,
+        provenance_phash: Option<PerceptualHash>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let local_ch = self.identity.channel_id();
+        let existing = self
+            .store
+            .get_creation(&local_ch, slug)?
+            .ok_or_else(|| NodeError::NotFound(format!("creation '{slug}' not found")))?;
+
+        let abs_media = std::path::absolute(file_path)
+            .map_err(|e| NodeError::Storage(format!("resolve replacement media path: {e}")))?;
+        let now = unix_now();
+        let mut manifest = existing.payload;
+
+        let (blob_hash, byte_len) = if let Some(ref tier_id) = manifest.member_tier_key_id {
+            // Preserve end-to-end XChaCha20-Poly1305 encryption for members-only creations.
+            let tier_key = self.store.get_or_create_tier_key(
+                &local_ch,
+                tier_id,
+                crate::iroh_secret_key_random,
+                now,
+            )?;
+            let plaintext = tokio::fs::read(&abs_media)
+                .await
+                .map_err(|e| NodeError::Storage(format!("read replacement member media: {e}")))?;
+            let rand32 = crate::iroh_secret_key_random();
+            let mut nonce = [0u8; 24];
+            nonce.copy_from_slice(&rand32[..24]);
+            let sealed = crate::encrypt_member_blob(&tier_key, nonce, &plaintext)?;
+            let len = sealed.len() as u64;
+            let tag_info = self
+                .blobs
+                .blobs()
+                .add_slice(&sealed)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("store replacement member blob: {e}")))?;
+            (BlobHash::from_bytes(*tag_info.hash.as_bytes()), len)
+        } else {
+            let meta = tokio::fs::metadata(&abs_media)
+                .await
+                .map_err(|e| NodeError::Storage(format!("stat replacement media: {e}")))?;
+            let tag_info = self
+                .blobs
+                .blobs()
+                .add_path(&abs_media)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("import replacement media: {e:#}")))?;
+            (BlobHash::from_bytes(*tag_info.hash.as_bytes()), meta.len())
+        };
+
+        let inferred_mime = guess_mime(&abs_media, &manifest.kind);
+        let new_primary = MediaRendition {
+            label: manifest
+                .renditions
+                .first()
+                .map(|r| r.label.clone())
+                .unwrap_or_else(|| "original".to_string()),
+            mime_type: inferred_mime,
+            blob: blob_hash,
+            byte_len,
+            width: None,
+            height: None,
+            bitrate_bps: None,
+            sha256_mirror: None,
+        };
+        // Replace all renditions with the new canonical master so stale v1 qualities are never served.
+        manifest.renditions = vec![new_primary];
+        if duration_ms.is_some() {
+            manifest.duration_ms = duration_ms;
+        }
+        if provenance_phash.is_some() {
+            manifest.provenance_phash = provenance_phash;
+        }
+        manifest.updated_at = now.max(manifest.updated_at.saturating_add(1));
+
+        let env = SignedEnvelope::sign(&self.identity, now, manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
     /// Attach a 16-byte perceptual fingerprint (`pHash`) and optional remix/collab credits
     /// (`remixed_from`) to an owned creation, re-sign, and re-broadcast over `iroh-gossip`.
     pub async fn set_creation_provenance_and_remixes(
