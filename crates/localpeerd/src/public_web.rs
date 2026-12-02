@@ -72,6 +72,9 @@ pub async fn serve_public_web(
         .route("/watch/{slug}", get(page_watch_video))
         .route("/media/{blob_hex}", get(route_public_media))
         .route("/rss.xml", get(route_rss_feed))
+        .route("/manifest.webmanifest", get(route_pwa_manifest))
+        .route("/icon.svg", get(route_pwa_icon))
+        .route("/sw.js", get(route_pwa_sw))
         .with_state(state);
 
     let listener = TcpListener::bind(bind)
@@ -115,7 +118,7 @@ async fn collect_public_creations(
             }
         }
     }
-    out.sort_by(|a, b| b.2.created_at.cmp(&a.2.created_at));
+    out.sort_by_key(|a| std::cmp::Reverse(a.2.created_at));
     out
 }
 
@@ -292,7 +295,7 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
     let rss_url = abs_url(state.public_base_url.as_deref(), "/rss.xml");
 
     let html = format!(
-        r#"<!doctype html><html lang="en"><head>
+        r##"<!doctype html><html lang="en"><head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{name_esc} ({handle_esc}) — LocalPeer</title>
@@ -300,7 +303,12 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
 <meta property="og:title" content="{name_esc} ({handle_esc})" />
 <meta property="og:description" content="{bio_esc}" />
 <meta property="og:type" content="website" />
+<meta name="theme-color" content="#070b14" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="alternate" type="application/rss+xml" title="{name_esc} RSS" href="{rss_url}" />
+<script>if("serviceWorker"in navigator){{navigator.serviceWorker.register("/sw.js").catch(()=>{{}});}}</script>
 <style>{PUBLIC_CSS}</style></head><body><div class="wrap">
 <header>
   <div><div class="brand">{name_esc}</div><div class="muted">{handle_esc} · Self-Hosted LocalPeer Web Mirror</div></div>
@@ -310,7 +318,7 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
   </div>
 </header>
 <div class="grid">{cards}</div>
-</div></body></html>"#
+</div></body></html>"##
     );
     security_html_response(html)
 }
@@ -391,7 +399,7 @@ async fn page_watch_video(
     );
 
     let html = format!(
-        r#"<!doctype html><html lang="en"><head>
+        r##"<!doctype html><html lang="en"><head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{title_esc} — {creator_esc} on LocalPeer</title>
@@ -400,6 +408,11 @@ async fn page_watch_video(
 <meta property="og:description" content="{desc_esc}" />
 <meta property="og:type" content="video.other" />
 <meta property="og:url" content="{watch_url}" />
+<meta name="theme-color" content="#070b14" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
+<script>if("serviceWorker"in navigator){{navigator.serviceWorker.register("/sw.js").catch(()=>{{}});}}</script>
 {og_image_tag}
 <style>{PUBLIC_CSS}</style></head><body><div class="wrap">
 <header>
@@ -415,7 +428,7 @@ async fn page_watch_video(
   <div class="muted">{creator_esc} ({handle_esc}) · BLAKE3: <code>{blob_hex}</code></div>
   <p style="margin-top:12px;white-space:pre-wrap">{desc_esc}</p>
 </div>
-</div></body></html>"#
+</div></body></html>"##
     );
     security_html_response(html)
 }
@@ -515,5 +528,104 @@ async fn route_rss_feed(State(state): State<PublicWebState>) -> Response {
             HeaderValue::from_static("nosniff"),
         )
         .body(Body::from(xml))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Clean-room LocalPeer obsidian/cyan SVG icon for installable Mobile PWA home-screen shortcuts.
+pub(crate) const PWA_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="lp" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#070b14"/>
+  <rect x="6" y="6" width="116" height="116" rx="22" fill="none" stroke="url(#lp)" stroke-width="5"/>
+  <circle cx="42" cy="44" r="10" fill="#22d3ee"/>
+  <circle cx="88" cy="44" r="10" fill="#10b981"/>
+  <circle cx="64" cy="88" r="10" fill="#22d3ee"/>
+  <path d="M49 48 L81 44 M46 53 L60 80 M84 53 L68 80" stroke="url(#lp)" stroke-width="6" stroke-linecap="round"/>
+</svg>
+"##;
+
+/// Range-safe minimal PWA service worker: enables mobile "Add to Home Screen" without ever
+/// intercepting HTTP `206 Partial Content` video/audio byte-range requests.
+pub(crate) const PWA_SERVICE_WORKER_JS: &str = r#"const CACHE = "localpeer-pwa-v1";
+self.addEventListener("install", (e) => {
+  self.skipWaiting();
+});
+self.addEventListener("activate", (e) => {
+  e.waitUntil(self.clients.claim());
+});
+self.addEventListener("fetch", (e) => {
+  const req = e.request;
+  if (req.method !== "GET" || req.headers.has("range") || req.url.includes("/media/")) {
+    return;
+  }
+  e.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res.ok && res.status === 200 && res.type === "basic") {
+          const clone = res.clone();
+          caches.open(CACHE).then((c) => c.put(req, clone)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
+  );
+});
+"#;
+
+async fn route_pwa_manifest(State(state): State<PublicWebState>) -> Response {
+    let self_ch = state.channel_id;
+    let profile = state.store.get_channel_profile(&self_ch).await.ok().flatten();
+    let name = profile
+        .as_ref()
+        .map(|p| p.payload.display_name.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "LocalPeer Channel".to_string());
+    let short_name: String = name.chars().take(16).collect();
+    let manifest = serde_json::json!({
+        "name": format!("{name} — LocalPeer"),
+        "short_name": short_name,
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#070b14",
+        "theme_color": "#070b14",
+        "icons": [
+            {
+                "src": "/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any maskable"
+            }
+        ]
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
+        .body(Body::from(manifest.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn route_pwa_icon() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(PWA_ICON_SVG))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn route_pwa_sw() -> Response {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(PWA_SERVICE_WORKER_JS))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

@@ -108,6 +108,34 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         bundle_media_max_mb: u64,
     },
+    /// Sync all public videos, thumbnails, and captions in this vault to your own Cloudflare R2 /
+    /// S3-compatible or Blossom HTTP mirror (using saved `mirror_upload.json` or CLI flags).
+    MirrorSync {
+        /// Upload protocol: `s3_r2` (default) or `blossom_put`.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Upload API endpoint base URL (e.g. `https://<account>.r2.cloudflarestorage.com`).
+        #[arg(long)]
+        endpoint_url: Option<String>,
+        /// S3 / Cloudflare R2 bucket name.
+        #[arg(long)]
+        bucket: Option<String>,
+        /// Signing region (`auto` for Cloudflare R2).
+        #[arg(long)]
+        region: Option<String>,
+        /// Public read-only HTTPS base URL advertised in your signed ChannelProfile (`https://pub-...r2.dev`).
+        #[arg(long)]
+        public_base_url: Option<String>,
+        /// S3/R2 Access Key ID (or set `LOCALPEER_MIRROR_ACCESS_KEY_ID` env var).
+        #[arg(long)]
+        access_key_id: Option<String>,
+        /// S3/R2 Secret Access Key (or set `LOCALPEER_MIRROR_SECRET_ACCESS_KEY` env var).
+        #[arg(long)]
+        secret_access_key: Option<String>,
+        /// Optional Authorization header for `blossom_put` mode (or `LOCALPEER_MIRROR_AUTH_HEADER`).
+        #[arg(long)]
+        auth_header: Option<String>,
+    },
     /// Run the Model Context Protocol (`stdio`) server (lands in Milestone 3).
     Mcp,
 }
@@ -399,6 +427,77 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 report.media_bundled,
                 report.files.len()
             );
+            daemon.shutdown().await?;
+        }
+        Command::MirrorSync {
+            mode,
+            endpoint_url,
+            bucket,
+            region,
+            public_base_url,
+            access_key_id,
+            secret_access_key,
+            auth_header,
+        } => {
+            let mut mirror_cfg = localpeerd::mirror_sync::load_mirror_upload_config(&cli.vault);
+            if let Some(m) = mode {
+                mirror_cfg.mode = if m.eq_ignore_ascii_case("blossom_put") {
+                    localpeer_bridge::MirrorUploadMode::BlossomPut
+                } else {
+                    localpeer_bridge::MirrorUploadMode::S3R2
+                };
+            }
+            if let Some(v) = endpoint_url {
+                mirror_cfg.endpoint_url = v;
+            }
+            if let Some(v) = bucket {
+                mirror_cfg.bucket = v;
+            }
+            if let Some(v) = region {
+                mirror_cfg.region = v;
+            }
+            if let Some(v) = public_base_url {
+                mirror_cfg.public_base_url = v;
+            }
+            if let Some(v) = access_key_id
+                .or_else(|| std::env::var("LOCALPEER_MIRROR_ACCESS_KEY_ID").ok())
+            {
+                mirror_cfg.access_key_id = v;
+            }
+            if let Some(v) = secret_access_key
+                .or_else(|| std::env::var("LOCALPEER_MIRROR_SECRET_ACCESS_KEY").ok())
+            {
+                mirror_cfg.secret_access_key = v;
+            }
+            if let Some(v) = auth_header
+                .or_else(|| std::env::var("LOCALPEER_MIRROR_AUTH_HEADER").ok())
+            {
+                mirror_cfg.auth_header = v;
+            }
+
+            let cfg = NodeConfig {
+                data_dir: cli.vault,
+                relay: RelaySetting::Disabled,
+                enable_mdns: false,
+                enable_mainline_dht: false,
+                ..NodeConfig::default()
+            };
+            let daemon = LocalDaemon::start(slug, cfg).await?;
+            let report = localpeerd::mirror_sync::mirror_all_public_creations(
+                daemon.node(),
+                &mirror_cfg,
+            )
+            .await?;
+            println!(
+                "Mirror sync complete: uploaded={} skipped={} failed={} bytes_uploaded={}",
+                report.uploaded, report.skipped, report.failed, report.bytes_uploaded
+            );
+            if let Some(pub_url) = report.public_base_url {
+                println!("  Public mirror URL advertised: {pub_url}");
+            }
+            for err in &report.errors {
+                eprintln!("  Error: {err}");
+            }
             daemon.shutdown().await?;
         }
         Command::Mcp => {

@@ -11,6 +11,7 @@ description = "Headless 24/7 LocalPeer seedbox daemon exposing CLI commands, irp
 [dependencies]
 localpeer-proto.workspace = true
 localpeer-node.workspace = true
+localpeer-bridge.workspace = true
 axum.workspace = true
 clap.workspace = true
 irpc.workspace = true

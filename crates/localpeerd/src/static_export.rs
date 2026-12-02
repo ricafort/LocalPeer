@@ -170,7 +170,7 @@ pub async fn export_static_channel_site(
         .into_iter()
         .filter(|env| env.payload.member_tier_key_id.is_none())
         .collect();
-    creations.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    creations.sort_by_key(|a| std::cmp::Reverse(a.created_at));
 
     let bundle_limit_bytes = opts.bundle_media_max_mb.saturating_mul(1024 * 1024);
     let mut pages_written = 0usize;
@@ -387,7 +387,7 @@ pub async fn export_static_channel_site(
         let meta_desc = escape_html(&truncate_chars(&env.payload.description_md, 180));
 
         let watch_html = format!(
-            r#"<!doctype html><html lang="en"><head>
+            r##"<!doctype html><html lang="en"><head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{title_esc} — {creator_esc}</title>
@@ -396,6 +396,11 @@ pub async fn export_static_channel_site(
 <meta property="og:description" content="{meta_desc}" />
 <meta property="og:type" content="video.other" />
 <meta property="og:url" content="{watch_abs_esc}" />
+<meta name="theme-color" content="#070b14" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="../manifest.webmanifest" />
+<link rel="icon" type="image/svg+xml" href="../icon.svg" />
+<script>if("serviceWorker"in navigator){{navigator.serviceWorker.register("../sw.js").catch(()=>{{}});}}</script>
 {og_image_meta}
 <link rel="canonical" href="{watch_abs_esc}" />
 <link rel="alternate" type="application/rss+xml" title="{creator_esc} RSS" href="../rss.xml" />
@@ -421,7 +426,7 @@ pub async fn export_static_channel_site(
   <span>Published with LocalPeer (MIT / Apache-2.0 · 0% platform cut)</span>
   <a href="{launcher_esc}">Open in LocalPeer Web Launcher</a>
 </footer>
-</div></body></html>"#,
+</div></body></html>"##,
             watch_abs_esc = escape_html(&watch_abs),
             launcher_esc = escape_html(&launcher_url),
         );
@@ -462,7 +467,7 @@ pub async fn export_static_channel_site(
     let rss_abs = abs_url(clean_base.as_deref(), "/rss.xml");
 
     let index_html = format!(
-        r#"<!doctype html><html lang="en"><head>
+        r##"<!doctype html><html lang="en"><head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{creator_esc} ({handle_esc}) — Official LocalPeer Channel</title>
@@ -471,6 +476,11 @@ pub async fn export_static_channel_site(
 <meta property="og:description" content="{bio_esc}" />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="{home_abs_esc}" />
+<meta name="theme-color" content="#070b14" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" type="image/svg+xml" href="icon.svg" />
+<script>if("serviceWorker"in navigator){{navigator.serviceWorker.register("sw.js").catch(()=>{{}});}}</script>
 <link rel="alternate" type="application/rss+xml" title="{creator_esc} RSS" href="{rss_abs_esc}" />
 <style>{STATIC_CSS}</style></head><body><div class="wrap">
 <header>
@@ -490,7 +500,7 @@ pub async fn export_static_channel_site(
   <span>Permanent ChannelId: <code>{ch_hex}</code></span>
   <span>Verify: <a href=".well-known/localpeer.json">/.well-known/localpeer.json</a> · <a href="sitemap.xml">sitemap.xml</a></span>
 </footer>
-</div></body></html>"#,
+</div></body></html>"##,
         home_abs_esc = escape_html(&home_abs),
         rss_abs_esc = escape_html(&rss_abs),
     );
@@ -516,6 +526,43 @@ pub async fn export_static_channel_site(
         .await
         .map_err(|e| NodeError::Storage(format!("write sitemap.xml: {e}")))?;
     files_written.push("sitemap.xml".to_string());
+
+    // Emit installable Mobile PWA files (`manifest.webmanifest`, `icon.svg`, `sw.js`) so iPhone
+    // and Android viewers can "Add to Home Screen" directly from GitHub/Cloudflare Pages.
+    let short_name: String = display_name.chars().take(16).collect();
+    let pwa_manifest = serde_json::json!({
+        "name": format!("{display_name} — LocalPeer"),
+        "short_name": short_name,
+        "start_url": "./",
+        "display": "standalone",
+        "background_color": "#070b14",
+        "theme_color": "#070b14",
+        "icons": [
+            {
+                "src": "icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any maskable"
+            }
+        ]
+    });
+    tokio::fs::write(
+        out.join("manifest.webmanifest"),
+        serde_json::to_string_pretty(&pwa_manifest).unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| NodeError::Storage(format!("write manifest.webmanifest: {e}")))?;
+    files_written.push("manifest.webmanifest".to_string());
+
+    tokio::fs::write(out.join("icon.svg"), crate::public_web::PWA_ICON_SVG)
+        .await
+        .map_err(|e| NodeError::Storage(format!("write icon.svg: {e}")))?;
+    files_written.push("icon.svg".to_string());
+
+    tokio::fs::write(out.join("sw.js"), crate::public_web::PWA_SERVICE_WORKER_JS)
+        .await
+        .map_err(|e| NodeError::Storage(format!("write sw.js: {e}")))?;
+    files_written.push("sw.js".to_string());
 
     Ok(StaticSiteExportReport {
         output_dir: out.to_string_lossy().into_owned(),

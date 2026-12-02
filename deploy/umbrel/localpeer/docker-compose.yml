@@ -9,7 +9,7 @@ services:
       APP_PORT: 4780
 
   server:
-    image: ghcr.io/ricafort/localpeerd:0.4.1
+    image: ghcr.io/ricafort/localpeerd:latest
     restart: on-failure
     stop_grace_period: 30s
     volumes:
@@ -20,3 +20,5 @@ services:
       - "start"
       - "--pin-budget-gb"
       - "${LOCALPEER_PIN_BUDGET_GB:-100}"
+      - "--public-web"
+      - "0.0.0.0:4780"

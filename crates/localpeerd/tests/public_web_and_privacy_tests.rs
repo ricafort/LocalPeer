@@ -282,5 +282,274 @@ async fn static_channel_site_export_generates_seo_opengraph_rss_sitemap_zip_and_
     let zip_bytes = localpeerd::static_export::zip_directory_to_bytes(&export_dir).unwrap();
     assert!(zip_bytes.starts_with(b"PK\x03\x04"), "must produce valid ZIP archive");
 
+    // Verify installable Mobile PWA files are emitted cleanly for GitHub/Cloudflare Pages.
+    assert!(export_dir.join("manifest.webmanifest").exists());
+    assert!(export_dir.join("icon.svg").exists());
+    assert!(export_dir.join("sw.js").exists());
+    let manifest_raw = std::fs::read_to_string(export_dir.join("manifest.webmanifest")).unwrap();
+    assert!(manifest_raw.contains("\"display\": \"standalone\""));
+    assert!(index_html.contains("rel=\"manifest\" href=\"manifest.webmanifest\""));
+    assert!(watch_html.contains("rel=\"manifest\" href=\"../manifest.webmanifest\""));
+
     daemon.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn r2_sigv4_auto_mirror_uploads_public_blobs_skips_members_and_hydrates_offline_viewer() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::{Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::put;
+    use localpeer_bridge::{MirrorUploadConfig, MirrorUploadMode};
+    use localpeer_node::ReplicaStore;
+
+    #[derive(Clone, Default)]
+    struct MockR2State {
+        objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        saw_sigv4: Arc<Mutex<bool>>,
+    }
+
+    async fn mock_put(
+        State(st): State<MockR2State>,
+        Path((bucket, key)): Path<(String, String)>,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> impl IntoResponse {
+        let auth = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !auth.starts_with("AWS4-HMAC-SHA256 Credential=TESTKEY/")
+            || !auth.contains("/auto/s3/aws4_request")
+        {
+            return (StatusCode::FORBIDDEN, "missing valid SigV4 header").into_response();
+        }
+        if headers.get("x-amz-date").is_none() || headers.get("x-amz-content-sha256").is_none() {
+            return (StatusCode::BAD_REQUEST, "missing x-amz headers").into_response();
+        }
+        *st.saw_sigv4.lock().unwrap() = true;
+        st.objects
+            .lock()
+            .unwrap()
+            .insert(format!("{bucket}/{key}"), body.to_vec());
+        StatusCode::OK.into_response()
+    }
+
+    async fn mock_get_or_head(
+        State(st): State<MockR2State>,
+        Path((bucket, key)): Path<(String, String)>,
+    ) -> impl IntoResponse {
+        let full = format!("{bucket}/{key}");
+        match st.objects.lock().unwrap().get(&full).cloned() {
+            Some(bytes) => (StatusCode::OK, bytes).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    let mock_state = MockR2State::default();
+    let app = Router::new()
+        .route("/{bucket}/{key}", put(mock_put).get(mock_get_or_head).head(mock_get_or_head))
+        .with_state(mock_state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // 1. Creator publishes 1 public video + thumbnail AND 1 members-only video.
+    let creator_dir = TempDir::new().unwrap();
+    let creator_daemon = LocalDaemon::start(
+        "r2creator".to_string(),
+        NodeConfig {
+            data_dir: creator_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            public_discovery: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut mp4_bytes = vec![0u8; 96 * 1024];
+    mp4_bytes[0..12].copy_from_slice(b"\x00\x00\x00\x18ftypisom");
+    for (i, b) in mp4_bytes.iter_mut().enumerate().skip(12) {
+        *b = ((i.wrapping_mul(37)) & 0xFF) as u8;
+    }
+    let pub_video = creator_dir.path().join("public-r2.mp4");
+    std::fs::write(&pub_video, &mp4_bytes).unwrap();
+    let thumb_file = creator_dir.path().join("thumb.png");
+    std::fs::write(&thumb_file, b"\x89PNG\r\n\x1a\nMOCKTHUMB").unwrap();
+
+    let pub_env = creator_daemon
+        .node()
+        .publish_media_full(
+            &pub_video,
+            Some(&thumb_file),
+            None,
+            "Always-Online R2 Video".to_string(),
+            "Mirrored automatically for 24/7 playback".to_string(),
+            MediaKind::Video,
+            Some("always-online-r2".to_string()),
+            vec!["r2".to_string()],
+            Some(30_000),
+            vec![],
+        )
+        .await
+        .unwrap();
+    let pub_blob = pub_env.payload.renditions[0].blob;
+    let creator_ch = creator_daemon.node().channel_id();
+
+    let vip_file = creator_dir.path().join("vip-only.mp4");
+    std::fs::write(&vip_file, b"PRIVATE-VIP-PAYLOAD").unwrap();
+    let vip_env = creator_daemon
+        .node()
+        .publish_member_only_media(
+            &vip_file,
+            None,
+            None,
+            "VIP Only".to_string(),
+            String::new(),
+            MediaKind::Video,
+            vec![],
+            None,
+            vec![],
+            "gold".to_string(),
+        )
+        .await
+        .unwrap();
+    let vip_blob = vip_env.payload.renditions[0].blob;
+
+    // 2. Run 1-click catalog mirror sync against offline 127.0.0.1 mock R2 endpoint.
+    let public_mirror_base = format!("http://{addr}/creator-bucket");
+    let mirror_cfg = MirrorUploadConfig {
+        enabled: true,
+        mode: MirrorUploadMode::S3R2,
+        endpoint_url: format!("http://{addr}"),
+        bucket: "creator-bucket".to_string(),
+        region: "auto".to_string(),
+        public_base_url: public_mirror_base.clone(),
+        access_key_id: "TESTKEY".to_string(),
+        secret_access_key: "TESTSECRET".to_string(),
+        auth_header: String::new(),
+    };
+
+    let report1 = localpeerd::mirror_sync::mirror_all_public_creations(
+        creator_daemon.node(),
+        &mirror_cfg,
+    )
+    .await
+    .expect("first mirror sync");
+    assert_eq!(report1.uploaded, 2, "expected public video + thumbnail uploaded");
+    assert_eq!(report1.skipped, 0);
+    assert_eq!(report1.failed, 0);
+    assert!(*mock_state.saw_sigv4.lock().unwrap());
+
+    // Members-only blob MUST NOT be mirrored to the public bucket.
+    assert!(
+        !mock_state
+            .objects
+            .lock()
+            .unwrap()
+            .contains_key(&format!("creator-bucket/{}", vip_blob.to_hex()))
+    );
+
+    // Public mirror URL MUST be auto-advertised in creator's signed ChannelProfile.
+    let prof = creator_daemon
+        .node()
+        .store()
+        .get_channel_profile(&creator_ch)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(prof.payload.blossom_mirrors.contains(&public_mirror_base));
+
+    // Re-running mirror sync MUST skip already-uploaded objects via HEAD.
+    let report2 = localpeerd::mirror_sync::mirror_all_public_creations(
+        creator_daemon.node(),
+        &mirror_cfg,
+    )
+    .await
+    .expect("second mirror sync");
+    assert_eq!(report2.uploaded, 0);
+    assert_eq!(report2.skipped, 2);
+
+    // 3. Creator shuts down completely — a brand-new offline viewer MUST stream the video
+    //    from the creator's R2 mirror with full BLAKE3 verification!
+    creator_daemon.shutdown().await.unwrap();
+
+    let viewer_dir = TempDir::new().unwrap();
+    let viewer_daemon = LocalDaemon::start(
+        "r2viewer".to_string(),
+        NodeConfig {
+            data_dir: viewer_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            public_discovery: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    viewer_daemon
+        .node()
+        .register_remote_stream_with_sources(
+            creator_ch,
+            pub_blob,
+            mp4_bytes.len() as u64,
+            vec![],
+            vec![public_mirror_base],
+        )
+        .await;
+    let prepared = viewer_daemon
+        .node()
+        .prepare_progressive_stream(creator_ch, pub_blob, mp4_bytes.len() as u64)
+        .await
+        .expect("viewer must stream from creator R2 mirror when creator laptop is offline");
+    assert!(prepared);
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(viewer_daemon.node().http_blob_url(&pub_blob))
+        .header("Range", "bytes=0-4095")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    let body = resp.bytes().await.unwrap();
+    assert_eq!(body.as_ref(), &mp4_bytes[0..4096]);
+
+    // Also verify `--public-web` serves the installable Mobile PWA endpoints cleanly.
+    let (web_addr, web_handle) = localpeerd::public_web::serve_public_web(
+        viewer_daemon.node(),
+        "127.0.0.1:0".parse().unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    let mf = client
+        .get(format!("http://{web_addr}/manifest.webmanifest"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mf.status(), StatusCode::OK);
+    assert!(mf.text().await.unwrap().contains("\"standalone\""));
+    let sw = client
+        .get(format!("http://{web_addr}/sw.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sw.status(), StatusCode::OK);
+    assert!(sw.text().await.unwrap().contains("req.headers.has(\"range\")"));
+    web_handle.abort();
+
+    viewer_daemon.shutdown().await.unwrap();
 }

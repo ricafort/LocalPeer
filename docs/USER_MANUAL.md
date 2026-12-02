@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.4.5+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+> **Version:** `v0.5.0+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
@@ -248,8 +248,10 @@ MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> PIN_BUDGET_GB=100 docker compose up -d
 
 ### Custom Self-Hosted `iroh-relay` & Passive Blossom/R2 Mirrors
 Open **Studio → 6. Customization → Network Scale**:
+- **Privacy Mode (`--relay-only` — Hide Home IP):** Toggle **Privacy Mode: Hide Home IP (Relay-Only)** (or launch with `--relay-only`) to disable direct UDP hole-punching and LAN mDNS, routing all end-to-end encrypted QUIC traffic strictly through your default or self-hosted `iroh-relay`.
 - **Custom `iroh-relay`:** Deploy your own stateless TLS relay in 1 command using [`deploy/iroh-relay/docker-compose.yml`](../deploy/iroh-relay/docker-compose.yml) (`RELAY_DOMAIN=relay.yourdomain.com docker compose up -d`), then enter `https://relay.yourdomain.com` in **Relay Mode → Custom** (or launch with `--relay-url https://relay.yourdomain.com`).
-- **Passive Blossom / Cloudflare R2 Mirrors:** Paste one or more `https://` mirror base URLs serving `/{blake3_hex}` blobs. If all P2P seeders are ever offline or saturated during a viral spike, viewers seamlessly fall back to your mirror while **strictly verifying every byte against the BLAKE3 hash** (any 1-bit tamper is rejected!).
+- **24/7 Free Auto-Mirror (Cloudflare R2 / S3 / Blossom):** Enter your own free-tier **Cloudflare R2** bucket (10 GB free, \$0 egress forever), S3/MinIO, or Blossom PUT endpoint in **24/7 Free Auto-Mirror** and click **Save Auto-Mirror Settings** + **Sync Entire Catalog Now** (or run `localpeerd mirror-sync` headlessly). New public uploads mirror automatically keyed by BLAKE3 hash (`/{blake3_hex}`), keeping your channel online 24/7 and enabling instant iPhone/Chrome browser playback on `#watch/...` links while viewers still verify every byte with BLAKE3.
+- **Instant Browser Playback & Mobile PWA (`localpeerd --public-web` + Static Site Export):** Run `localpeerd start --public-web 0.0.0.0:8080` on a seedbox/NAS/VPS (or click **Export Static Channel Website (.zip)** / `localpeerd export-site` for \$0 GitHub/Cloudflare Pages hosting) to serve Google-searchable `/watch/<slug>` pages, OpenGraph X/Discord preview cards, `/rss.xml`, `sitemap.xml`, and an installable Mobile PWA (`Add to Home Screen`).
 - **Sharded `#topic` Discovery:** Join focused interest rooms (`#local-ai`, `#hardware`, `#rust`, `#gamedev`) directly from the **Network Scale** panel.
 
 ---

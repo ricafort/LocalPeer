@@ -1318,6 +1318,38 @@ impl LocalPeerNode {
         Ok(bytes.to_vec())
     }
 
+    /// Stream a locally complete `iroh-blobs` entry to `dest` on disk without buffering the
+    /// entire file in RAM (used by passive R2/Blossom mirror sync for multi-GB 4K VODs).
+    pub async fn export_local_blob_to_path(
+        &self,
+        blob: BlobHash,
+        dest: &Path,
+    ) -> Result<u64, NodeError> {
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let has_blob = self
+            .blobs
+            .blobs()
+            .has(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("check local blob {blob}: {e}")))?;
+        if !has_blob {
+            return Err(NodeError::NotFound(format!(
+                "blob {blob} is not complete in local vault"
+            )));
+        }
+        let mut reader = self.blobs.blobs().reader(iroh_hash);
+        let mut file = tokio::fs::File::create(dest)
+            .await
+            .map_err(|e| NodeError::Storage(format!("create export temp file: {e}")))?;
+        let copied = tokio::io::copy(&mut reader, &mut file)
+            .await
+            .map_err(|e| NodeError::Storage(format!("stream local blob {blob} to disk: {e}")))?;
+        tokio::io::AsyncWriteExt::flush(&mut file)
+            .await
+            .map_err(|e| NodeError::Storage(format!("flush exported blob {blob}: {e}")))?;
+        Ok(copied)
+    }
+
     /// Broadcast this node's signed profile and local creation catalog to the global gossip mesh.
     pub async fn broadcast_local_catalog(&self) -> Result<usize, NodeError> {
         let Some(tx) = self.discovery.gossip_sender().await else {

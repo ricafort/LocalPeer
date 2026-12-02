@@ -6,6 +6,7 @@
 //! any UI controls.
 
 pub mod mcp;
+pub mod mirror_sync;
 pub mod public_web;
 pub mod static_export;
 

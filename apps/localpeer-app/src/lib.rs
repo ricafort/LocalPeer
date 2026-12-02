@@ -451,6 +451,11 @@ pub async fn build_studio_router_with_shutdown(
             "/api/network/settings",
             get(api_get_network_settings).post(api_save_network_settings),
         )
+        .route(
+            "/api/mirror/config",
+            get(api_get_mirror_config).post(api_save_mirror_config),
+        )
+        .route("/api/mirror/sync-all", post(api_mirror_sync_all))
         .route("/api/network/topics/join", post(api_join_topic_mesh))
         .merge(upload_routes)
         .layer(middleware::from_fn(security_middleware))
@@ -2650,6 +2655,34 @@ async fn api_publish(
                 .search
                 .index_creation(env.author, &env.payload, transcript_for_search.as_deref())
                 .await;
+
+            // Optional 24/7 creator-owned R2 / S3 / Blossom auto-mirror hook (`Phase C`).
+            // Best-effort: local P2P publish ALWAYS succeeds even if the external bucket is offline.
+            let mirror_cfg =
+                localpeerd::mirror_sync::load_mirror_upload_config(state.daemon.node().data_dir());
+            let (mirror_uploaded, mirror_error) =
+                if mirror_cfg.enabled && env.payload.member_tier_key_id.is_none() {
+                    match localpeerd::mirror_sync::mirror_creation_blobs(
+                        state.daemon.node(),
+                        &mirror_cfg,
+                        &env.payload,
+                    )
+                    .await
+                    {
+                        Ok(rep) => {
+                            let err_msg = if rep.errors.is_empty() {
+                                None
+                            } else {
+                                Some(rep.errors.join("; "))
+                            };
+                            (rep.uploaded, err_msg)
+                        }
+                        Err(e) => (0, Some(e.to_string())),
+                    }
+                } else {
+                    (0, None)
+                };
+
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
@@ -2659,6 +2692,8 @@ async fn api_publish(
                     "has_thumbnail": env.payload.thumbnail_blob.is_some(),
                     "encoder_used": encoder_used,
                     "youtube_mirror_video_id": env.payload.youtube_mirror_video_id,
+                    "mirror_uploaded": mirror_uploaded,
+                    "mirror_error": mirror_error,
                 })),
             )
                 .into_response()
@@ -7487,6 +7522,140 @@ async fn api_export_static_site_zip(
             .body(Body::from(bytes))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SaveMirrorConfigReq {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    endpoint_url: String,
+    #[serde(default)]
+    bucket: String,
+    #[serde(default)]
+    region: String,
+    #[serde(default)]
+    public_base_url: String,
+    #[serde(default)]
+    access_key_id: String,
+    /// When omitted or empty while updating other fields, preserves any previously saved secret.
+    #[serde(default)]
+    secret_access_key: String,
+    #[serde(default)]
+    auth_header: String,
+    #[serde(default)]
+    clear_secrets: bool,
+}
+
+/// Returns creator's auto-mirror configuration with secret keys strictly redacted.
+async fn api_get_mirror_config(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let cfg = localpeerd::mirror_sync::load_mirror_upload_config(state.daemon.node().data_dir());
+    let mode_str = match cfg.mode {
+        localpeer_bridge::MirrorUploadMode::S3R2 => "s3_r2",
+        localpeer_bridge::MirrorUploadMode::BlossomPut => "blossom_put",
+    };
+    Json(serde_json::json!({
+        "enabled": cfg.enabled,
+        "mode": mode_str,
+        "endpoint_url": cfg.endpoint_url,
+        "bucket": cfg.bucket,
+        "region": if cfg.region.is_empty() { "auto" } else { cfg.region.as_str() },
+        "public_base_url": cfg.public_base_url,
+        "access_key_id": cfg.access_key_id,
+        "has_secret_key": !cfg.secret_access_key.trim().is_empty(),
+        "has_auth_header": !cfg.auth_header.trim().is_empty(),
+    }))
+}
+
+/// Validates and saves `<data_dir>/mirror_upload.json` and automatically advertises
+/// `public_base_url` in the creator's signed `ChannelProfile.blossom_mirrors` when enabled.
+async fn api_save_mirror_config(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<SaveMirrorConfigReq>,
+) -> impl IntoResponse {
+    let node = state.daemon.node();
+    let existing = localpeerd::mirror_sync::load_mirror_upload_config(node.data_dir());
+
+    let mode = if req.mode.trim().eq_ignore_ascii_case("blossom_put") {
+        localpeer_bridge::MirrorUploadMode::BlossomPut
+    } else {
+        localpeer_bridge::MirrorUploadMode::S3R2
+    };
+
+    let secret_access_key = if req.clear_secrets {
+        String::new()
+    } else if !req.secret_access_key.trim().is_empty() {
+        req.secret_access_key.trim().to_string()
+    } else {
+        existing.secret_access_key
+    };
+    let auth_header = if req.clear_secrets {
+        String::new()
+    } else if !req.auth_header.trim().is_empty() {
+        req.auth_header.trim().to_string()
+    } else {
+        existing.auth_header
+    };
+    let region = if req.region.trim().is_empty() {
+        "auto".to_string()
+    } else {
+        req.region.trim().to_string()
+    };
+
+    let cfg = localpeer_bridge::MirrorUploadConfig {
+        enabled: req.enabled,
+        mode,
+        endpoint_url: req.endpoint_url.trim().trim_end_matches('/').to_string(),
+        bucket: req.bucket.trim().to_string(),
+        region,
+        public_base_url: req.public_base_url.trim().trim_end_matches('/').to_string(),
+        access_key_id: req.access_key_id.trim().to_string(),
+        secret_access_key,
+        auth_header,
+    };
+
+    if cfg.enabled
+        && let Err(e) = cfg.validate()
+    {
+        return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+    }
+
+    if let Err(e) = localpeerd::mirror_sync::save_mirror_upload_config(node.data_dir(), &cfg) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+
+    let mut advertised_mirrors = Vec::new();
+    if cfg.enabled
+        && let Ok(list) = localpeerd::mirror_sync::ensure_public_mirror_advertised(node, &cfg).await
+    {
+        advertised_mirrors = list;
+    }
+
+    Json(serde_json::json!({
+        "saved": true,
+        "enabled": cfg.enabled,
+        "public_base_url": cfg.public_base_url,
+        "blossom_mirrors": advertised_mirrors,
+        "has_secret_key": !cfg.secret_access_key.is_empty(),
+        "has_auth_header": !cfg.auth_header.is_empty(),
+    }))
+    .into_response()
+}
+
+/// 1-click backfill of all existing public videos, thumbnails, and captions in this vault
+/// to the creator's configured Cloudflare R2 / S3 or Blossom mirror.
+async fn api_mirror_sync_all(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let node = state.daemon.node();
+    let cfg = localpeerd::mirror_sync::load_mirror_upload_config(node.data_dir());
+    if let Err(e) = cfg.validate() {
+        return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+    }
+    match localpeerd::mirror_sync::mirror_all_public_creations(node, &cfg).await {
+        Ok(report) => (StatusCode::OK, Json(report)).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     }
 }
 

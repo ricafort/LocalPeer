@@ -96,7 +96,8 @@ Because LocalPeer has **zero central servers**, nobody can ban your channel—an
 
 ### Viewer & Discovery (Zero Central Servers)
 - **Global Serverless Discovery:** LAN mDNS + `iroh-gossip` mesh + `BEP-44` BitTorrent Mainline DHT keyword, `@handle`, and `#topic` search.
-- **Instant Progressive 4K Streaming:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) over pooled QUIC connections with a progress-aware stall watchdog starts playback and seeks mid-file in ~1 second—even across internet relays—without downloading multi-GB files upfront.
+- **Instant Progressive 4K Streaming & 1-Click Co-Seeding:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) over pooled QUIC connections with a progress-aware stall watchdog starts playback and seeks mid-file in ~1 second—even across internet relays—with a 1-click **Help Co-Seed Channel** button and optional **Privacy Mode (`--relay-only`)** to hide your home IP.
+- **Zero-Install Browser & Mobile PWA Playback:** Share `#watch/...` links backed by your own free Cloudflare R2/Blossom auto-mirror, run `localpeerd start --public-web 0.0.0.0:8080` (with OpenGraph X/Discord cards, `/rss.xml`, and installable Mobile PWA), or export a \$0/month **Static Channel Website** (`localpeerd export-site` / Studio `.zip`) for GitHub or Cloudflare Pages.
 - **Familiar Clean-Room Watch Experience:** 2-column Watch Page, Up Next + Autoplay, Theater Mode (`T`), Playback Speed, PiP, `J`/`K`/`L` hotkeys, Timeline Chapters, WebVTT Subtitles, Clickable Timestamps, Threaded Replies, Watch History, Watch Later, Liked Videos, and binge-watching **Playlists / Series**.
 - **Day-1 RSS Subscriptions Feed:** Import YouTube `subscriptions.csv`, FreeTube `.db`, NewPipe `.json`, or OPML (100% offline, zero Google login) and poll unauthenticated public Atom feeds—automatically upgrading mirrored videos to ad-free native P2P.
 

@@ -68,6 +68,6 @@
 - [x] **Plan & Architecture Documented** (`artifacts/peertube_gap_closure_plan.md` + `artifacts/scale_and_roadmap.md`)
 - [x] **Phase A (Priority 1 — Privacy Mode):** `NodeConfig.relay_only` (`iroh` `clear_ip_transports()`), `network_settings.json`, `--relay-only` CLI flags, Studio toggle, and offline test
 - [x] **Phase B (Priority 2 — Instant Browser Playback):** `docs/index.html` instant mirror `<video>` player + `localpeerd --public-web` read-only channel/watch/media/RSS/OpenGraph server + offline tests
-- [ ] **Phase C (Priority 3 — 24/7 Zero-Cost Mirroring):** 1-click R2 / Blossom auto-upload on publish + `ghcr.io` multi-arch Docker image
+- [x] **Phase C (Priority 3 — 24/7 Zero-Cost Mirroring):** 1-click Cloudflare R2 / S3 SigV4 & Blossom auto-mirror uploader (`crates/localpeer-bridge/src/mirror_upload.rs`, `localpeerd mirror-sync`, Studio auto-mirror on publish + catalog backfill), 1-click **Help Co-Seed Channel** button in Watch UI, multi-arch `ghcr.io/ricafort/localpeerd` (`amd64` + `arm64`) Docker workflow, and updated Umbrel/CasaOS manifests
 - [x] **Phase D (Priority 4 — Free SEO & Static Export):** 1-click Static Channel Site export (`index.html`, `watch/<slug>.html`, `og:image`, Whisper transcripts, `sitemap.xml`, `rss.xml`, `.nojekyll`, `.well-known/localpeer.json` + `.zip` download & `localpeerd export-site` CLI)
-- [ ] **Phase E (Priority 5 — Packaging & Mobile):** Homebrew tap, `winget`, Umbrel/CasaOS PRs, Mobile PWA / Tauri Mobile
+- [ ] **Phase E (Priority 5 — Packaging & Mobile):** Installable Mobile PWA (`manifest.webmanifest`, `icon.svg`, range-safe `sw.js`) **done** on both `--public-web` and Static Channel Export; remaining: Homebrew tap, `winget`, Umbrel/CasaOS App Store PRs, native Tauri Mobile viewer

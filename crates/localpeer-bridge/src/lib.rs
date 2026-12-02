@@ -6,6 +6,7 @@
 //! dev defaults. All syndication and simulcast tests run 100% offline against
 //! `crates/mock-youtube` and local `127.0.0.1` servers.
 
+pub mod mirror_upload;
 pub mod nostr_blossom;
 pub mod rss;
 pub mod subscriptions;
@@ -19,6 +20,10 @@ use localpeer_proto::ChannelId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use mirror_upload::{
+    MirrorUploadConfig, MirrorUploadMode, MirrorUploadReceipt, MirrorUploader, sign_aws_v4,
+    utc_amz_timestamps,
+};
 pub use nostr_blossom::{
     BlossomMirrorClient, Nip71EventTemplate, build_nip71_video_event, sha256_hex,
 };

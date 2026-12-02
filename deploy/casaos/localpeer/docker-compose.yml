@@ -4,9 +4,11 @@ name: localpeer
 
 services:
   localpeerd:
-    image: ghcr.io/ricafort/localpeerd:0.4.1
+    image: ghcr.io/ricafort/localpeerd:latest
     container_name: localpeer-seedbox
     restart: unless-stopped
+    ports:
+      - "8080:8080"
     volumes:
       - type: bind
         source: /DATA/AppData/localpeer/vault
@@ -17,6 +19,8 @@ services:
       - "start"
       - "--pin-budget-gb"
       - "100"
+      - "--public-web"
+      - "0.0.0.0:8080"
     x-casaos:
       volumes:
         - container: /data

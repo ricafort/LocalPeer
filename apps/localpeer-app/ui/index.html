@@ -921,6 +921,7 @@
                   <div class="muted" style="font-size:12px" id="watch-creator-sub">Click to view channel</div>
                 </div>
                 <button class="btn contrast-pill" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
+                <button class="btn secondary pill-btn" id="btn-watch-coseed" style="display:none" title="Auto-pin this creator's videos inside your local vault disk budget so their channel stays online 24/7 even when their PC sleeps">Help Co-Seed Channel</button>
                 <button class="btn secondary pill-btn" id="btn-watch-tip" style="display:none">Support (0% Cut)</button>
               </div>
               <div class="row" style="margin-top:0">
@@ -1734,6 +1735,48 @@
           </div>
           <div class="muted" id="net-subscribed-topics" style="margin-top:6px">Active #topic shards: none yet</div>
           <div class="muted" id="net-settings-status" style="margin-top:6px"></div>
+        </div>
+
+        <div class="card" style="border-color:rgba(16,185,129,0.35)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>24/7 Free Auto-Mirror: Cloudflare R2 / S3 / Blossom Upload</h3>
+            <span class="pill" id="mirror-upload-pill">Auto-Mirror: Off</span>
+          </div>
+          <p class="muted" style="margin-top:4px">
+            Keep your channel online 24/7 even when your laptop sleeps—and enable instant zero-install iPhone/Chrome playback via Share links—by automatically mirroring public BLAKE3 blobs to your own free-tier <strong>Cloudflare R2</strong> bucket (10 GB free, $0 egress forever), S3/MinIO, or Blossom endpoint. Viewers still verify every byte against your exact BLAKE3 hash.
+          </p>
+          <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap;align-items:center">
+            <label class="pill" style="cursor:pointer">
+              <input type="checkbox" id="mirror-upload-enabled" style="width:auto" />
+              Auto-Mirror New Public Uploads on Publish
+            </label>
+            <label style="font-size:13px">Mode:
+              <select id="mirror-upload-mode" style="width:auto;margin-left:6px">
+                <option value="s3_r2">Cloudflare R2 / S3-Compatible (SigV4)</option>
+                <option value="blossom_put">Blossom / Direct HTTP PUT</option>
+              </select>
+            </label>
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+            <input id="mirror-endpoint-url" class="mono" placeholder="API Endpoint URL (e.g. https://<account_id>.r2.cloudflarestorage.com)" style="flex:2;min-width:240px" />
+            <input id="mirror-bucket" class="mono" placeholder="Bucket name (e.g. my-channel)" style="flex:1;min-width:140px" />
+            <input id="mirror-region" class="mono" value="auto" placeholder="Region (auto)" style="width:110px" />
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+            <input id="mirror-public-url" class="mono" placeholder="Public Read Base URL (e.g. https://pub-xxxx.r2.dev — auto-advertised to viewers)" style="flex:1;min-width:260px" />
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap" id="mirror-s3-creds-row">
+            <input id="mirror-access-key" class="mono" placeholder="Access Key ID" style="flex:1;min-width:180px" />
+            <input id="mirror-secret-key" class="mono" type="password" placeholder="Secret Access Key (stored locally in vault, never shared)" style="flex:1;min-width:220px" />
+          </div>
+          <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;display:none" id="mirror-blossom-auth-row">
+            <input id="mirror-auth-header" class="mono" type="password" placeholder="Optional Authorization header (e.g. Bearer ...)" style="flex:1;min-width:240px" />
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn sm" id="btn-save-mirror-config">Save Auto-Mirror Settings</button>
+            <button class="btn secondary sm" id="btn-sync-mirror-all">Sync Entire Catalog Now</button>
+          </div>
+          <div class="muted" id="mirror-upload-status" style="margin-top:6px"></div>
         </div>
 
         <div class="card" style="border-color:rgba(34,211,238,0.35)">
@@ -3744,8 +3787,13 @@
       document.getElementById("btn-watch-later").textContent = c.in_watch_later ? "Saved ✓" : "+ Watch Later";
 
       const subBtn = document.getElementById("btn-watch-subscribe");
+      const coseedBtn = document.getElementById("btn-watch-coseed");
       subBtn.style.display = c.origin === "local" ? "none" : "inline-block";
       subBtn.textContent = c.origin === "subscription" ? "Subscribed ✓" : "Subscribe";
+      if (coseedBtn) {
+        coseedBtn.style.display = c.origin === "local" ? "none" : "inline-block";
+        coseedBtn.textContent = c.origin === "subscription" ? "Co-Seeding ✓" : "Help Co-Seed Channel";
+      }
 
       const chBar = document.getElementById("chapters-bar");
       chBar.innerHTML = "";
@@ -3947,6 +3995,28 @@
         body: JSON.stringify({ peer_ticket: currentCreation.creator, auto_pin: true }),
       });
       e.target.textContent = res.ok ? "Subscribed ✓" : "Retry";
+      const coseedBtn = document.getElementById("btn-watch-coseed");
+      if (coseedBtn && res.ok) coseedBtn.textContent = "Co-Seeding ✓";
+      await refresh();
+    });
+    document.getElementById("btn-watch-coseed")?.addEventListener("click", async (e) => {
+      if (!currentCreation) return;
+      const btn = e.currentTarget;
+      btn.textContent = "Pinning channel...";
+      const res = await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peer_ticket: currentCreation.creator, auto_pin: true }),
+      });
+      if (res.ok) {
+        btn.textContent = "Co-Seeding ✓";
+        const subBtn = document.getElementById("btn-watch-subscribe");
+        if (subBtn) subBtn.textContent = "Subscribed ✓";
+        const note = document.getElementById("social-sync-note");
+        if (note) note.textContent = "Co-seeding enabled! Your LocalPeer vault is now helping keep this creator's videos online within your disk budget.";
+      } else {
+        btn.textContent = "Retry Co-Seed";
+      }
       await refresh();
     });
     document.getElementById("btn-watch-tip").addEventListener("click", () => {
@@ -5866,7 +5936,104 @@
           topicsEl.textContent = "Active #topic shards: " + (t.length ? t.map((x) => "#" + x).join(" · ") : "joined automatically when you publish tagged videos");
         }
       } catch {}
+      await loadMirrorUploadConfig();
     }
+
+    function updateMirrorModeVisibility() {
+      const mode = document.getElementById("mirror-upload-mode")?.value || "s3_r2";
+      const s3Row = document.getElementById("mirror-s3-creds-row");
+      const blRow = document.getElementById("mirror-blossom-auth-row");
+      const bucketEl = document.getElementById("mirror-bucket");
+      const regionEl = document.getElementById("mirror-region");
+      if (s3Row) s3Row.style.display = mode === "s3_r2" ? "flex" : "none";
+      if (blRow) blRow.style.display = mode === "blossom_put" ? "flex" : "none";
+      if (bucketEl) bucketEl.style.display = mode === "s3_r2" ? "block" : "none";
+      if (regionEl) regionEl.style.display = mode === "s3_r2" ? "block" : "none";
+    }
+    document.getElementById("mirror-upload-mode")?.addEventListener("change", updateMirrorModeVisibility);
+
+    async function loadMirrorUploadConfig() {
+      try {
+        const res = await fetch("/api/mirror/config");
+        if (!res.ok) return;
+        const cfg = await res.json();
+        const en = document.getElementById("mirror-upload-enabled");
+        const mode = document.getElementById("mirror-upload-mode");
+        const ep = document.getElementById("mirror-endpoint-url");
+        const bucket = document.getElementById("mirror-bucket");
+        const region = document.getElementById("mirror-region");
+        const pub = document.getElementById("mirror-public-url");
+        const ak = document.getElementById("mirror-access-key");
+        const sk = document.getElementById("mirror-secret-key");
+        const ah = document.getElementById("mirror-auth-header");
+        const pill = document.getElementById("mirror-upload-pill");
+        if (en) en.checked = !!cfg.enabled;
+        if (mode) mode.value = cfg.mode || "s3_r2";
+        if (ep) ep.value = cfg.endpoint_url || "";
+        if (bucket) bucket.value = cfg.bucket || "";
+        if (region) region.value = cfg.region || "auto";
+        if (pub) pub.value = cfg.public_base_url || "";
+        if (ak) ak.value = cfg.access_key_id || "";
+        if (sk) {
+          sk.value = "";
+          sk.placeholder = cfg.has_secret_key ? "Secret saved (leave blank to keep existing)" : "Secret Access Key (stored locally in vault, never shared)";
+        }
+        if (ah) {
+          ah.value = "";
+          ah.placeholder = cfg.has_auth_header ? "Authorization saved (leave blank to keep)" : "Optional Authorization header (e.g. Bearer ...)";
+        }
+        if (pill) {
+          pill.textContent = cfg.enabled ? "Auto-Mirror: Active" : "Auto-Mirror: Off";
+          pill.className = cfg.enabled ? "pill online" : "pill";
+        }
+        updateMirrorModeVisibility();
+      } catch {}
+    }
+
+    document.getElementById("btn-save-mirror-config")?.addEventListener("click", async () => {
+      const out = document.getElementById("mirror-upload-status");
+      const payload = {
+        enabled: !!document.getElementById("mirror-upload-enabled")?.checked,
+        mode: document.getElementById("mirror-upload-mode")?.value || "s3_r2",
+        endpoint_url: (document.getElementById("mirror-endpoint-url")?.value || "").trim(),
+        bucket: (document.getElementById("mirror-bucket")?.value || "").trim(),
+        region: (document.getElementById("mirror-region")?.value || "auto").trim(),
+        public_base_url: (document.getElementById("mirror-public-url")?.value || "").trim(),
+        access_key_id: (document.getElementById("mirror-access-key")?.value || "").trim(),
+        secret_access_key: (document.getElementById("mirror-secret-key")?.value || "").trim(),
+        auth_header: (document.getElementById("mirror-auth-header")?.value || "").trim(),
+      };
+      out.textContent = "Saving auto-mirror configuration...";
+      try {
+        const res = await fetch("/api/mirror/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const info = await res.json();
+        out.textContent = info.enabled
+          ? "Saved! New public uploads will automatically mirror to your bucket, and your public mirror URL is now advertised to viewers."
+          : "Saved! Auto-mirroring on publish is paused.";
+        await loadNetworkScaleSettings();
+      } catch (e) {
+        out.textContent = "Save failed: " + e.message;
+      }
+    });
+
+    document.getElementById("btn-sync-mirror-all")?.addEventListener("click", async () => {
+      const out = document.getElementById("mirror-upload-status");
+      out.textContent = "Syncing all public videos, thumbnails, and captions to your mirror...";
+      try {
+        const res = await fetch("/api/mirror/sync-all", { method: "POST" });
+        if (!res.ok) throw new Error(await res.text());
+        const rep = await res.json();
+        const errSuffix = rep.failed > 0 ? ` (${rep.failed} failed: ${(rep.errors || []).slice(0, 2).join("; ")})` : "";
+        out.textContent = `Mirror sync finished: ${rep.uploaded} uploaded (${fmtBytes(rep.bytes_uploaded)}), ${rep.skipped} already mirrored${errSuffix}.`;
+      } catch (e) {
+        out.textContent = "Sync failed: " + e.message;
+      }
+    });
 
     document.getElementById("btn-save-network-settings")?.addEventListener("click", async () => {
       const out = document.getElementById("net-settings-status");
