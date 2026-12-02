@@ -22,6 +22,12 @@ LocalPeer is a **100% free, open-source (`MIT OR Apache-2.0`), zero-server peer-
 ### Q: Do I have to quit YouTube, Twitch, or Patreon to use LocalPeer?
 **No!** LocalPeer is designed to run **in parallel** with your existing platforms. Keep 100% of your YouTube, Twitch, and Patreon income, mirror your videos to LocalPeer (via 1-click Google Takeout `.zip` import or your local masters folder), and paste your `localpeer:@yourhandle#tag` Lifeboat link in your bio.
 
+### Q: How does LocalPeer relate to PeerTube, Mastodon (Fediverse), Bluesky, and Nostr? Is it a rival?
+**Not a rival — a bridge!** Each open network shines at something different:
+- **PeerTube & the Fediverse (`ActivityPub`)** excel at community-moderated federated web apps (~1M+ MAU). LocalPeer complements them by removing server "landlord" risk and VPS/PostgreSQL ops (your channel is an Ed25519 key + single desktop/seedbox binary), while exposing standard **WebFinger** (`/.well-known/webfinger`), **ActivityPub** (`/ap/actor.json`, `/ap/outbox.json`), and **RSS 2.0** so Mastodon & PeerTube users can discover and boost LocalPeer channels directly—and LocalPeer's RSS poller follows PeerTube channels with zero login.
+- **Bluesky (`ATProto`)** excels as a fast-moving public text town square (~15M+ MAU). LocalPeer's `--public-web` and \$0 Static Channel Sites emit full OpenGraph (`og:image`) cards that render crisp video previews in Bluesky/X/Discord posts and play instantly in mobile browsers or `localpeer://` P2P.
+- **Nostr & Blossom** excel at key-native notes and Lightning Zaps. LocalPeer natively supports NIP-71 (`kind: 21/22`) export, 1-click Cloudflare R2 / Blossom auto-mirroring, and `BOLT 12` tipping—adding multi-peer 4K `iroh 1.5` swarming, 0%-cut multi-sponsors, and 100% local Whisper/`tantivy` AI underneath.
+
 ### Q: Does LocalPeer cost anything? Do I need an account or credit card?
 **\$0 forever.** No account signup, no email required, no credit card, and zero platform fees. Download the app from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) and you're live in 60 seconds.
 

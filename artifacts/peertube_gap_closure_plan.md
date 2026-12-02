@@ -1,7 +1,8 @@
-# Closing the Gap with PeerTube — Zero-Central-Server Engineering Plan
+# Bridging & Closing the Gap With PeerTube — Zero-Central-Server Engineering Plan
 
 > Last updated: December 2026 · Target Milestones: `v0.5.0` – `v0.6.0`
-> Strictly preserves all LocalPeer invariants (`AGENTS.md`): **`MIT OR Apache-2.0`**, **zero central LocalPeer servers**, **zero global ban lists**, and **100% creator key sovereignty**.
+> **Positioning:** *Bridge, Not Rival.* LocalPeer respects PeerTube & the Fediverse as an allied open-web discovery funnel while keeping 100% of LocalPeer's serverless invariants (`AGENTS.md`): **`MIT OR Apache-2.0`**, **zero central LocalPeer servers**, **zero server landlords**, **zero global ban lists**, and **100% Ed25519 key sovereignty**.
+> See also: [`fediverse_and_wot_search_plan.md`](./fediverse_and_wot_search_plan.md).
 
 ---
 
@@ -69,5 +70,5 @@
 - [x] **Phase A (Priority 1 — Privacy Mode):** `NodeConfig.relay_only` (`iroh` `clear_ip_transports()`), `network_settings.json`, `--relay-only` CLI flags, Studio toggle, and offline test
 - [x] **Phase B (Priority 2 — Instant Browser Playback):** `docs/index.html` instant mirror `<video>` player + `localpeerd --public-web` read-only channel/watch/media/RSS/OpenGraph server + offline tests
 - [x] **Phase C (Priority 3 — 24/7 Zero-Cost Mirroring):** 1-click Cloudflare R2 / S3 SigV4 & Blossom auto-mirror uploader (`crates/localpeer-bridge/src/mirror_upload.rs`, `localpeerd mirror-sync`, Studio auto-mirror on publish + catalog backfill), 1-click **Help Co-Seed Channel** button in Watch UI, multi-arch `ghcr.io/ricafort/localpeerd` (`amd64` + `arm64`) Docker workflow, and updated Umbrel/CasaOS manifests
-- [x] **Phase D (Priority 4 — Free SEO & Static Export):** 1-click Static Channel Site export (`index.html`, `watch/<slug>.html`, `og:image`, Whisper transcripts, `sitemap.xml`, `rss.xml`, `.nojekyll`, `.well-known/localpeer.json` + `.zip` download & `localpeerd export-site` CLI)
-- [ ] **Phase E (Priority 5 — Packaging & Mobile):** Installable Mobile PWA (`manifest.webmanifest`, `icon.svg`, range-safe `sw.js`) **done** on both `--public-web` and Static Channel Export; remaining: Homebrew tap, `winget`, Umbrel/CasaOS App Store PRs, native Tauri Mobile viewer
+- [x] **Phase D (Priority 4 — Free SEO, Static Export & Fediverse Bridge):** 1-click Static Channel Site export (`index.html`, `watch/<slug>.html`, `og:image`, Whisper transcripts, `sitemap.xml`, `rss.xml`, `.nojekyll`, `.well-known/localpeer.json` + `.zip` download & `localpeerd export-site` CLI) + clean-room read-only **WebFinger & ActivityPub discovery bridge** (`/.well-known/webfinger`, `/ap/actor.json`, `/ap/outbox.json` on both `--public-web` and Static Site Export)
+- [ ] **Phase E (Priority 5 — Packaging, Creator QA & Mobile):** Installable Mobile PWA (`manifest.webmanifest`, `icon.svg`, range-safe `sw.js`) **done** on both `--public-web` and Static Channel Export; next: **1-Click In-Place Video Replacement**, **256 KiB Citation Show Notes**, **Outbound Mastodon/Bluesky Announcer**, Homebrew tap, `winget`, Umbrel/CasaOS App Store PRs, and native Tauri Mobile viewer

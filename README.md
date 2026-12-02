@@ -4,9 +4,28 @@
 
 `LocalPeer` is a 100% open-source (`MIT OR Apache-2.0`), zero-server peer-to-peer platform built in Rust on **`iroh 1.5`**, **`iroh-blobs 0.105`**, **`iroh-gossip 0.103`**, **`irpc 1.0`**, **`pkarr 9.0`**, and **`tantivy 0.27`**.
 
-Creators run LocalPeer **alongside YouTube, Twitch, Patreon, Gumroad, and Meta today** as free **Universal Creator Insurance**: publish unlimited 4K VODs (no Twitch 100-hour purge or expiration), OBS live streams, Markdown devlogs, signed asset drops, and 0%-cut encrypted memberships directly from your own hardware—with zero central servers, zero cloud hosting bills, and zero automated AI account bans.
+Creators run LocalPeer **alongside YouTube, Twitch, PeerTube/Mastodon, Bluesky, Nostr, Patreon, and Gumroad today** as their **sovereign media vault, pre-YouTube Creator Studio, and free Universal Creator Insurance**: publish unlimited 4K VODs (no Twitch 100-hour purge or expiration), OBS live streams, Markdown devlogs, signed asset drops, and 0%-cut encrypted memberships directly from your own hardware—with zero central platform servers, zero server landlords, zero cloud hosting bills, and zero automated AI account bans.
 
-> **Documentation:** [Ultimate User Manual (`docs/USER_MANUAL.md`)](./docs/USER_MANUAL.md) · [Channel Security & Domain Verification](./docs/CHANNEL_SECURITY_GUIDE.md) · [24/7 Hardware & Seedbox Guide](./docs/HARDWARE_GUIDE.md) · [Protocol Spec (`SPEC.md`)](./SPEC.md)
+> **Documentation:** [Ultimate User Manual (`docs/USER_MANUAL.md`)](./docs/USER_MANUAL.md) · [Channel Security & Domain Verification](./docs/CHANNEL_SECURITY_GUIDE.md) · [24/7 Hardware & Seedbox Guide](./docs/HARDWARE_GUIDE.md) · [FAQ (`docs/FAQ.md`)](./docs/FAQ.md) · [Protocol Spec (`SPEC.md`)](./SPEC.md)
+
+---
+
+## LocalPeer's Role in the Open Ecosystem (Bridge, Not Rival)
+
+LocalPeer is **not** asking creators to abandon their existing audiences or pick sides in protocol wars. Instead, LocalPeer serves as **the sovereign, zero-landlord media vault and Creator Studio underneath every network**:
+
+| Ecosystem | What It Excels At | How LocalPeer Works *With* It (While Keeping Your Independence) |
+| :--- | :--- | :--- |
+| **YouTube & Twitch** | Mass discovery & ad reach | **Creator Insurance & Pre-YouTube QA Studio:** Import Google Takeout `.zip` archives, add your `localpeer:@handle#tag` Lifeboat Link, publish early cuts to LocalPeer first *(with in-place video replacement & unlimited citation show notes on the `v0.5.x` roadmap)*, and recover banned channels via the MV3 Companion. |
+| **PeerTube & the Fediverse** *(Mastodon, Lemmy, Pixelfed)* | Community-moderated multi-app federation (~1M+ MAU) | **Free Discovery Funnel (Zero Server Landlord):** `localpeerd --public-web` and 1-Click Static Channel Site Export serve standard **WebFinger** (`/.well-known/webfinger`), **ActivityPub** (`/ap/actor.json`, `/ap/outbox.json`), and **RSS 2.0** so Mastodon & PeerTube users can discover and share LocalPeer channels—while LocalPeer's unauthenticated Atom RSS poller follows PeerTube channels natively. |
+| **Bluesky (ATProto)** | Fast-moving public text town square (~15M+ MAU) | **Rich Social Preview Cards:** Static Channel Sites and `--public-web` watch pages emit full OpenGraph (`og:image`, `twitter:card`) cards that render crisp video previews in Bluesky/X/Discord posts and play instantly in mobile browsers or `localpeer://` P2P. |
+| **Nostr & Blossom** | Key-native social graph & Lightning Zaps | **Native Interop:** Built-in NIP-71 (`kind: 21/22`) video export, 1-click Cloudflare R2 / Blossom auto-mirroring, and non-custodial `BOLT 12` Bitcoin Lightning tips. |
+
+### What LocalPeer Aims to Achieve for Everyone
+- **For Creators (YouTube, Twitch, Indie & Research):** Permanent Ed25519 channel ownership (`LP1-...`), zero-cost 4K local-GPU publishing, **0%-cut monetization from Video #1 & Subscriber #1** (unlimited sponsors, `XChaCha20` supporter passes, verified SuperChats), and 24/7 availability via fan co-seeding, home seedboxes, or your own free-tier Cloudflare R2 bucket.
+- **For Fediverse, Bluesky & Nostr Communities:** Keep your favorite text town squares while plugging in a **zero-ops, zero-landlord 4K P2P video engine** backed by `iroh 1.5` QUIC swarming and 100% on-device AI (Whisper `.vtt` captions, local `tantivy` transcript search, and 9 MCP tools).
+- **For Viewers & Families:** Zero-login instant playback, optional **Privacy Mode (`--relay-only`)** to hide your home IP, 1-click **Help Co-Seed Channel** support, installable **Mobile PWA** watch portals, and strictly client-side safety & filtering with zero tracking.
+- **For Studios, Teams & Universities:** Permissive dual license (`MIT OR Apache-2.0`), LAN-speed gigabit co-seeding for internal training vaults, verified `@company.com` badges, and zero cloud AI data leaks.
 
 ---
 
@@ -165,8 +184,10 @@ cargo test --workspace
 - **[docs/FAQ.md](./docs/FAQ.md)** — Plain-English Q&A covering 0-sub-minimum monetization, multi-sponsors, offline availability, multi-device sync, safety, and media companies.
 - **[docs/CHANNEL_SECURITY_GUIDE.md](./docs/CHANNEL_SECURITY_GUIDE.md)** — 2-minute guide to 1-click `LP1-...` Recovery Key backups and Free GitHub Pages / DNS Domain Verification.
 - **[docs/HARDWARE_GUIDE.md](./docs/HARDWARE_GUIDE.md)** — Recommended 24/7 low-wattage seedboxes & Mini AI PCs (Mac mini M4, Intel N100/N150, UGREEN NASync, AMD Strix Halo) + 1-click Umbrel & CasaOS/ZimaOS manifests in [`deploy/`](./deploy/).
-- **[VISION_AND_PRD.md](./VISION_AND_PRD.md)** — Product vision, personas, non-ban philosophy, monetization, and reference hardware.
+- **[VISION_AND_PRD.md](./VISION_AND_PRD.md)** — Product vision, ecosystem positioning, personas, non-ban philosophy, monetization, and reference hardware.
 - **[SPEC.md](./SPEC.md)** — Canonical Rust wire schemas, ALPN protocols, Studio architecture, and roadmap.
+- **[artifacts/scale_and_roadmap.md](./artifacts/scale_and_roadmap.md)** — `iroh 1.5` traffic scalability blueprint and master roadmap (`v0.5.0` → `v1.0`).
+- **[artifacts/fediverse_and_wot_search_plan.md](./artifacts/fediverse_and_wot_search_plan.md)** — "Bridge, Not Rival" Fediverse/PeerTube ActivityPub discovery bridge & `v0.6.0` Web-of-Trust Search / BLAKE3 Knowledge Packs architecture.
 - **[AGENTS.md](./AGENTS.md)** — Engineering invariants, dependency baseline, and workspace guardrails.
 
 ---

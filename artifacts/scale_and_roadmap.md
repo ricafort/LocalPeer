@@ -94,22 +94,27 @@
 - [ ] **Post `v0.4.3` Showcase to `iroh` (`n0`) Discord `#showcase`** + `r/selfhosted`, `r/LocalLLaMA`, `r/rust`, and Hacker News (`Show HN`).
 - [ ] **Verify GitHub Sponsors Profile** is live & linked cleanly to `.github/FUNDING.yml` (`ricafort`).
 
-### Phase 2 — Scale Foundations, Multi-Device Sync & Multi-Platform (`v0.5.0`)
+### Phase 2 — Scale Foundations, Ecosystem Bridges & Multi-Platform (`v0.5.0` — Shipped + `v0.5.x` Polish)
 - [x] **Disk-Backed Live VOD Finalization (`live.rs`):** Eliminated in-memory `Vec<u8>` segment buffering (`BTreeMap<u64, iroh_blobs::Hash>` + streaming on-disk concatenation so multi-hour 4K livestreams use near-zero RAM).
-- [x] **Multi-Peer Swarm Fetching + Blossom/R2 Mirror Fallback (`gateway.rs` & `node.rs`):** Fetches missing 2 MiB Bao windows from co-seeding fans/seedboxes first (offloading creator's upload pipe and failing over seamlessly if the creator goes offline), falling back to BLAKE3-verified passive HTTP `blossom_mirrors` (proven by 3-node swarm & tamper-rejection offline tests).
+- [x] **Multi-Peer Swarm Fetching, Pooled QUIC & Stall-Aware Streaming (`gateway.rs` & `node.rs`):** Persistent per-peer QUIC connection pooling, progress-aware stall watchdog (`6s` dial / `12s` stall / `45s` cap), immediate prefetched prefix serving, 512 KiB progressive windows from co-seeding fans/seedboxes first, falling back to BLAKE3-verified passive HTTP `blossom_mirrors`.
 - [x] **Custom `iroh-relay` Settings UI + `deploy/iroh-relay/docker-compose.yml`:** Persisted `network_settings.json`, `--relay-url` CLI flag, Studio Network Scale UI (`GET/POST /api/network/settings`), live Blossom/R2 mirrors, and 1-click stateless TLS `iroh-relay` Docker Compose.
 - [x] **Sharded `#topic` Gossip & Sharded BEP-44 DHT Discovery (`discovery.rs` / `dht_directory.rs` / `node.rs`):** Per-hashtag `tag_topic_id("#topic")` gossip rooms (`join_topic_mesh`, `POST /api/network/topics/join`, auto-fan-out on tagged publish) + rotating 7-day BEP-44 topic shards (`topic:<tag>:d<0..6>`), verified offline.
-- [ ] **PeerTube Gap-Closure Suite (see [`peertube_gap_closure_plan.md`](./peertube_gap_closure_plan.md)):**
-  - [x] **Privacy Mode (`--relay-only` / `clear_ip_transports`):** 1-click IP-hiding relay-only mode in Studio & `localpeerd` (hides home IP from connected peers).
-  - [x] **Instant Browser & iPhone Playback (`docs/index.html` + `localpeerd --public-web`):** Zero-install `<video>` playback via creator R2/Blossom mirrors or self-hosted read-only `localpeerd --public-web` (with OpenGraph `og:image` social cards & `/rss.xml`).
-  - [x] **1-Click Static Channel Site Export (`localpeerd export-site` + Studio `.zip` download):** \$0/month GitHub/Cloudflare Pages site with OpenGraph `og:image` social cards, Google-indexable Whisper transcripts, `sitemap.xml`, `rss.xml`, and `.well-known/localpeer.json`.
-  - [ ] **1-Click Free R2 / Blossom Auto-Mirror:** Automatic S3/Blossom upload on publish for \$0-egress 24/7 uptime.
+- [x] **PeerTube & Fediverse Bridge Suite (see [`peertube_gap_closure_plan.md`](./peertube_gap_closure_plan.md) & [`fediverse_and_wot_search_plan.md`](./fediverse_and_wot_search_plan.md)):**
+  - [x] **Privacy Mode (`--relay-only` / `clear_ip_transports`):** 1-click IP-hiding relay-only mode in Studio & `localpeerd`.
+  - [x] **Instant Browser & Installable Mobile PWA Playback (`docs/index.html` + `localpeerd --public-web`):** Zero-install `<video>` playback, OpenGraph `og:image` social cards, `/rss.xml`, and installable Mobile PWA (`manifest.webmanifest`, `icon.svg`, range-safe `sw.js`).
+  - [x] **1-Click Static Channel Site Export (`localpeerd export-site` + Studio `.zip` download):** \$0/month GitHub/Cloudflare Pages site with OpenGraph cards, Whisper transcripts, `sitemap.xml`, `rss.xml`, `.well-known/localpeer.json`, and Mobile PWA files.
+  - [x] **1-Click Free Cloudflare R2 / S3 SigV4 & Blossom Auto-Mirror:** Pure-Rust SigV4 streaming uploader (`localpeer-bridge`), `localpeerd mirror-sync` CLI, Studio auto-mirror on publish + catalog backfill, and 1-click **Help Co-Seed Channel** button.
+  - [x] **Read-Only Fediverse / ActivityPub Discovery Bridge:** `/.well-known/webfinger`, `/ap/actor.json`, and `/ap/outbox.json` on both `--public-web` and Static Channel Site Export.
+- [x] **macOS (Apple Silicon M1–M4), Windows & Linux (`x86_64`) Automated Releases + Multi-Arch Docker (`ghcr.io/ricafort/localpeerd`):** Cross-OS GitHub Actions release pipeline + `linux/amd64` & `linux/arm64` seedbox container builds + updated Umbrel & CasaOS manifests.
+- [ ] **Creator Companion Workflow Upgrades (`v0.5.1` — Next):**
+  - [ ] **1-Click In-Place Video Replacement (`replace_creation_media`):** Swap a fixed v2 video file in-place while keeping permanent `slug`, comments, likes, share links, and sponsor targets 100% intact (pre-YouTube Early-Cut QA workflow).
+  - [ ] **256 KiB Citation-Grade Markdown Show Notes:** Raise `MAX_DESC_BYTES` from `32 KiB` → `256 KiB` (50× YouTube's 5,000-char limit) with full Markdown bibliography/table/code rendering.
+  - [ ] **Optional Outbound Fediverse / Mastodon & Bluesky Announcer (`localpeer-bridge`):** 1-click post to creator's Mastodon instance (`POST /api/v1/statuses` via personal token) + zero-token Bluesky/Mastodon/X share intents.
 - [ ] **Zero-Server Encrypted Multi-Device Sync (Subscriptions, Passes, Playlists & Watch History):** 1-click `.lpsync` export/import + 60-second ephemeral QR/code P2P device pairing with 4-digit visual verification, revocable Viewer Sub-Keys (keeps root `LP1-...` key off phones), and optional encrypted seedbox sync.
 - [ ] **Zero-Server Safety Suite (Family PIN Mode, Composable Safety Labelers & `✓ Channel Owner` Badge):** PIN-protected allowlist-only Family/Kids Mode (disables global search, comments, and external links locally), opt-in client-side Safety Labeler subscriptions (Safe Mode NSFW default, scam/phishing domain/channel lists, and client-side illegal BLAKE3/`pHash` refusal lists), Web-of-Trust default discovery ranking, and cryptographic `✓ Channel Owner` comment verification badges.
-- [ ] **macOS (Apple Silicon M1–M4) & Linux (`x86_64` + `arm64`) Release Builds:** Unlock Mac Mini 24/7 seedboxes and Raspberry Pi / Linux Mini PC adopters (now free via public GitHub Actions runners!).
-- [ ] **Publish Multi-Arch Docker Image (`ghcr.io/ricafort/localpeerd:latest`):** Required before submitting official PRs to Umbrel App Store & CasaOS/ZimaOS BigBear store.
 
-### Phase 3 — Ecosystem Distribution & Viral Live Scale (`v0.6.0` – `v1.0`)
+### Phase 3 — Web-of-Trust Discovery, Ecosystem Distribution & Viral Live Scale (`v0.6.0` – `v1.0`)
+- [ ] **Web-of-Trust Curated Links & Swarm-Seeded BLAKE3 `tantivy` Search Packs** (see [`fediverse_and_wot_search_plan.md`](./fediverse_and_wot_search_plan.md)): Signed human link endorsements (`CuratedLinkEntry`) ranked by 1-hop/2-hop follow graph + downloadable offline BLAKE3 `tantivy` Knowledge Packs (`SearchPackManifest`)—zero residential web crawling.
 - [ ] **Submit Official 1-Click App Store PRs** to **Umbrel (`getumbrel/umbrel-apps`)** and **CasaOS / ZimaOS (`IceWhaleTech/CasaOS-AppStore`)** using the manifests already staged in `deploy/`.
 - [ ] **Upgrade Live Streaming to `MoqIrohLive` (`iroh-live` MoQ)** behind `LiveTransport` for sub-second latency & 10,000+ viewer tree fan-out.
 - [ ] **Browser Companion Extension (Chrome/Firefox/Brave):** Auto-detect `localpeer:@handle#tag` in YouTube channel descriptions & redirect terminated/404 YouTube videos directly to LocalPeer.
