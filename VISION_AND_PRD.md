@@ -31,6 +31,11 @@ Independent creators on centralized platforms like YouTube operate as disposable
 
 ### 1.3 Ecosystem Positioning: "Bridge, Not Rival" (The Sovereign Media Vault Underneath Every Network)
 
+> **Unified Elevator Pitch:** *LocalPeer does for creator publishing and hosting what OBS Studio did for broadcasting and Git did for source code: your machine owns the master copy, every platform becomes an optional output, and nobody can deplatform your work.*
+
+- **For Creators & General Industry (*"The OBS Studio Pitch"*):** LocalPeer is like OBS Studio for your entire channel catalog, publishing, and monetization—100% free and open-source (`MIT OR Apache-2.0`), running locally on your own hardware with zero platform fees or lock-in. Keep publishing to YouTube, Twitch, PeerTube, Mastodon, Bluesky, and Nostr as usual, while your subscribers automatically co-seed a sovereign, unbannable backup of your work.
+- **For Developers & Technical Leadership (*"The Git Pitch"*):** Like Git's distributed origin and remotes model—rebuilt on `iroh` for multi-gigabyte media and P2P social graphs. Your local hardware holds the canonical Ed25519-signed, BLAKE3-addressed repository, swarms bandwidth directly across subscribed peers without central servers, and pushes outward to YouTube or open protocols as replaceable remotes—without needing a centralized "GitHub" in the middle.
+
 Rather than competing head-to-head with text-first social networks or forcing creators off YouTube overnight, `LocalPeer` is positioned as **the neutral, zero-landlord media vault and Creator Studio that plugs cleanly into every ecosystem**:
 
 1. **YouTube & Twitch Companion + Pre-YouTube QA Studio:** Active creators adopt LocalPeer *before* any ban happens because it improves daily production today—supporting **in-place video file replacement** (`slug`, comments, likes, share URLs, and sponsor targets stay intact when fixing a render glitch on an early cut), **uncapped Markdown show notes & citation vaults** (escaping YouTube's 5,000-character limit), Google Takeout `.zip` backup, and 0%-cut monetization from Video #1.
