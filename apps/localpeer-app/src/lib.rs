@@ -403,7 +403,10 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/seedbox/pair", post(api_seedbox_pair))
         .route("/api/export/nip71/{slug}", get(api_export_nip71))
         .route("/api/export/static-site", post(api_export_static_site))
-        .route("/api/export/static-site.zip", get(api_export_static_site_zip))
+        .route(
+            "/api/export/static-site.zip",
+            get(api_export_static_site_zip).post(api_export_static_site_zip_post),
+        )
         .route("/api/posts/publish", post(api_publish_post))
         .route("/api/article/{creator}/{blob}", get(api_article_body))
         .route("/api/download/{creator}/{blob}/{filename}", get(api_download_asset))
@@ -7569,6 +7572,10 @@ struct StaticSiteExportReq {
     public_base_url: Option<String>,
     #[serde(default)]
     bundle_media_max_mb: u64,
+    #[serde(default)]
+    ads_txt: Option<String>,
+    #[serde(default)]
+    web_banner_html: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -7604,6 +7611,8 @@ async fn api_export_static_site(
             output_dir: out_dir,
             public_base_url: clean_base,
             bundle_media_max_mb: capped_mb,
+            ads_txt: req.ads_txt,
+            web_banner_html: req.web_banner_html,
         },
     )
     .await
@@ -7619,11 +7628,44 @@ async fn api_export_static_site_zip(
     State(state): State<Arc<UiState>>,
     Query(q): Query<StaticSiteZipQuery>,
 ) -> impl IntoResponse {
+    export_static_site_zip_inner(
+        state,
+        q.public_base_url,
+        q.bundle_media_max_mb,
+        None,
+        None,
+    )
+    .await
+}
+
+/// POST variant supporting optional creator-supplied `ads.txt` and `web_banner_html` without
+/// leaking multi-line snippets into URL query parameters.
+async fn api_export_static_site_zip_post(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<StaticSiteExportReq>,
+) -> impl IntoResponse {
+    export_static_site_zip_inner(
+        state,
+        req.public_base_url,
+        req.bundle_media_max_mb,
+        req.ads_txt,
+        req.web_banner_html,
+    )
+    .await
+}
+
+async fn export_static_site_zip_inner(
+    state: Arc<UiState>,
+    public_base_url: Option<String>,
+    bundle_media_max_mb: u64,
+    ads_txt: Option<String>,
+    web_banner_html: Option<String>,
+) -> Response {
     let node = state.daemon.node();
     let stage_dir = node.data_dir().join("static-site-export");
     let _ = tokio::fs::remove_dir_all(&stage_dir).await;
-    let clean_base = normalize_optional_https_base(q.public_base_url.as_deref());
-    let capped_mb = q.bundle_media_max_mb.min(100);
+    let clean_base = normalize_optional_https_base(public_base_url.as_deref());
+    let capped_mb = bundle_media_max_mb.min(100);
 
     if let Err(e) = localpeerd::static_export::export_static_channel_site(
         node,
@@ -7631,6 +7673,8 @@ async fn api_export_static_site_zip(
             output_dir: stage_dir.clone(),
             public_base_url: clean_base,
             bundle_media_max_mb: capped_mb,
+            ads_txt,
+            web_banner_html,
         },
     )
     .await

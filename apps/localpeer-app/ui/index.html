@@ -1701,6 +1701,17 @@
               Bundle small videos (≤ 25 MB) for instant web playback
             </label>
           </div>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;font-size:12.5px;color:var(--muted)">Optional: Bring-Your-Own Web Portal <code>ads.txt</code> &amp; Banner Slot (For Your Own Custom Domain Only — Never Shown in Desktop App)</summary>
+            <div class="field" style="margin-top:8px">
+              <label style="font-size:12px">Optional <code>ads.txt</code> (written to website root if provided)</label>
+              <textarea id="static-export-ads-txt" rows="2" class="mono" placeholder="e.g. google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0"></textarea>
+            </div>
+            <div class="field" style="margin-top:6px">
+              <label style="font-size:12px">Optional Custom Website Banner HTML (EthicalAds, Carbon Ads, or BYO display slot — exported static site only)</label>
+              <textarea id="static-export-banner-html" rows="2" class="mono" placeholder="Optional HTML snippet placed cleanly above your exported website footer..."></textarea>
+            </div>
+          </details>
           <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
             <button class="btn sm" id="btn-download-static-zip">Download Ready-to-Host .zip</button>
             <button class="btn secondary sm" id="btn-export-static-folder">Export to Vault Folder</button>
@@ -7012,23 +7023,51 @@
     });
 
     // === 1-Click Static Channel Website Export (Google SEO, OpenGraph X/Discord Cards, RSS) ===
-    document.getElementById("btn-download-static-zip")?.addEventListener("click", () => {
+    document.getElementById("btn-download-static-zip")?.addEventListener("click", async () => {
       const base = (document.getElementById("static-export-base-url")?.value || "").trim();
       const bundleMb = document.getElementById("static-export-bundle-small")?.checked ? 25 : 0;
+      const adsTxt = (document.getElementById("static-export-ads-txt")?.value || "").trim();
+      const bannerHtml = (document.getElementById("static-export-banner-html")?.value || "").trim();
       const out = document.getElementById("static-export-status");
-      const params = new URLSearchParams();
-      if (base) params.set("public_base_url", base);
-      if (bundleMb > 0) params.set("bundle_media_max_mb", String(bundleMb));
       if (out) {
         out.style.color = "var(--emerald)";
         out.textContent = "Generating localpeer-channel-site.zip (extract to docs/ for GitHub Pages or drag onto Cloudflare Pages)…";
       }
-      window.location.href = `/api/export/static-site.zip?${params.toString()}`;
+      if (!adsTxt && !bannerHtml) {
+        const params = new URLSearchParams();
+        if (base) params.set("public_base_url", base);
+        if (bundleMb > 0) params.set("bundle_media_max_mb", String(bundleMb));
+        window.location.href = `/api/export/static-site.zip?${params.toString()}`;
+        return;
+      }
+      try {
+        const res = await fetch("/api/export/static-site.zip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            public_base_url: base || null,
+            bundle_media_max_mb: bundleMb,
+            ads_txt: adsTxt || null,
+            web_banner_html: bannerHtml || null,
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const blob = await res.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "localpeer-channel-site.zip";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      } catch (e) {
+        if (out) { out.style.color = "#f59e0b"; out.textContent = "Download failed: " + e.message; }
+      }
     });
 
     document.getElementById("btn-export-static-folder")?.addEventListener("click", async () => {
       const base = (document.getElementById("static-export-base-url")?.value || "").trim();
       const bundleMb = document.getElementById("static-export-bundle-small")?.checked ? 25 : 0;
+      const adsTxt = (document.getElementById("static-export-ads-txt")?.value || "").trim();
+      const bannerHtml = (document.getElementById("static-export-banner-html")?.value || "").trim();
       const out = document.getElementById("static-export-status");
       if (out) {
         out.style.color = "var(--muted)";
@@ -7041,6 +7080,8 @@
           body: JSON.stringify({
             public_base_url: base || null,
             bundle_media_max_mb: bundleMb,
+            ads_txt: adsTxt || null,
+            web_banner_html: bannerHtml || null,
           }),
         });
         if (!res.ok) throw new Error(await res.text());

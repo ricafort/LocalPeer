@@ -58,6 +58,18 @@ LocalPeer uses **Two-Sided Zero-Surveillance Attribution**:
 1. **The Brand / Ad Company owns click & conversion truth (100% fraud-proof):** LocalPeer automatically appends clean UTM tags (`?utm_source=localpeer&utm_medium=creator&utm_campaign=...`) and shows your **Unique Promo Code**. The brand's own analytics & checkout server verifies every real click and sale — with **zero viewer spyware** and **zero fake clicks**.
 2. **Your Local LLM owns pricing, pitching & ROI reports (100% private on your GPU):** Click **Copy Brand Media Kit (Markdown)** or **Copy Local-LLM Pitch & Pricing Prompt** in **Studio → 5. Earn** (or connect Ollama/Claude via LocalPeer's 9 MCP tools) to price sponsor packages, match back-catalog `#topics` to brands, and analyze brand sales CSVs offline.
 
+### Q: Can I use Google AdSense, EthicalAds, or Carbon Ads with LocalPeer? How do I earn passive income?
+It depends on **which surface** your viewers are watching on — and LocalPeer keeps the boundary crystal-clear:
+
+1. **Inside the Native Desktop / P2P App (`localpeer-app` on `127.0.0.1`) → 100% AdSense-Free & Spyware-Free:**
+   - Google AdSense strictly forbids running inside `localhost` (`127.0.0.1`), desktop apps, or raw P2P protocols (it requires a public `https://` website with `ads.txt`), and passive "pay-per-1,000-views" (CPM) ad networks cannot work in a zero-server P2P app without inviting bot fraud and centralized "advertiser-friendly" censorship.
+   - Instead, for **set-and-forget passive income** inside LocalPeer, paste **1 evergreen affiliate / CPA offer** (e.g., gear, software, hosting, Amazon kit) in **Studio → 5. Earn** across your `Entire Back Catalog` or by `#topic` (`#homelab`, `#rust`, `#local-ai`). Because brands pay on verified clicks/sales (UTM + promo code), it is **100% immune to P2P view-bot fraud**, **0% LocalPeer cut**, and often pays **5×–10× more than AdSense** at the same audience size.
+2. **On Your OWN Public Website (`1-Click Static Channel Site Export` on your own custom domain like `https://videos.mychannel.com`) → Optional Bring-Your-Own (BYO) `ads.txt` & Web Banner Slot:**
+   - Just like WordPress or Hugo, if you export your LocalPeer channel to your **own** custom domain on Cloudflare Pages / GitHub Pages and want display banners from **EthicalAds**, **Carbon Ads**, or your own **Google AdSense** publisher account around your `<video>` player, expand **Optional: Bring-Your-Own Web Portal `ads.txt` & Banner Slot** in **Studio → 6. Customization** (or pass `--ads-txt-file` / `--web-banner-file` to `localpeerd export-site`).
+   - LocalPeer never ships any Google keys, never runs an ad server, and takes **0% cut** — and if an ad network ever demonetizes your website, your P2P channel, subscribers, Sponsor Slots, and 0%-cut Memberships remain 100% untouched.
+3. **Keep YouTube AdSense Running Alongside LocalPeer:**
+   - You never have to quit YouTube! Keep earning YouTube AdSense on YouTube for mass reach while stacking **0%-cut memberships, direct sponsors, SuperChats, and ban-proof backups** on LocalPeer.
+
 ---
 
 ## 3. How P2P Streaming & Availability Work
@@ -92,7 +104,7 @@ In **Studio → 1. Dashboard**, back up your **`LP1-...` Recovery Key** once (ta
 
 ### Q: Are my subscriptions tied to one device?
 - **Identity & Paid Passes:** Restore your `LP1-...` key on another computer to keep the same identity and unlock all your `LP_PASS1` passes.
-- **Subscriptions & Watch History:** Currently stored locally per device (or access your home PC's LocalPeer over LAN/Tailscale to share the exact same subscriptions from your phone/laptop!). **Zero-server encrypted multi-device sync** (60-second QR pairing + revocable Viewer Sub-Keys) is planned for **`v0.5.0`** (see [`artifacts/scale_and_roadmap.md`](../artifacts/scale_and_roadmap.md)).
+- **Zero-Server Encrypted Multi-Device Sync (Live in `v0.5.2+`):** Sync subscriptions, playlists, watch-later, watch history, supporter passes, and safety labelers across your desktop, laptop, and seedbox using **1-click encrypted `.lpsync` bundles** (`XChaCha20-Poly1305`), **60-second ephemeral P2P pairing** (`LPPAIR1-...` + 4-digit visual verification), and **revocable Viewer Sub-Keys** — without ever putting your root `LP1-...` key on secondary devices!
 
 ### Q: How do viewers find my channel if YouTube bans me tomorrow?
 Paste `localpeer:@yourhandle#tag` in your YouTube/Twitch/X bio **before** any ban happens. Viewers using LocalPeer or the MV3 Browser Companion link straight to your cryptographic `ChannelId` permanently.
@@ -110,7 +122,7 @@ Just like a web browser, BitTorrent, OBS Studio, or Email, no zero-server open-s
 3. **Zero Free Algorithmic Reach ("Empty Room" Deterrent):** Anonymous burner accounts do not get pushed into innocent people's home feeds.
 4. **3-Layer Anti-Impersonation & Anti-Scam Shield (Already Built):** Cryptographic `@handle#TAG`, free **`✓ Verified @domain`**, **`⚠ Unverified Lookalike`** warnings, first-seen **`pHash`** rip detection, and **BLAKE3 Micro-PoW** to stop comment scam bots.
 5. **Safe Auto-Pinning (You Never Accidentally Host Bad Files):** Your computer ONLY co-seeds channels you explicitly subscribed to — never random strangers. Plus, direct P2P QUIC is **not** Tor anonymity against law enforcement.
-6. **On-Device Advisory AI + Creator Moderation + `v0.5.0` Safety Upgrades:** Built-in local Advisory Spam/NSFW Shield, 1-click creator comment hiding (`HideCommentList`), and **`v0.5.0`** PIN-protected **Family/Kids Mode** + **Opt-In Composable Safety Labelers** (NSFW Safe Mode default, scam lists, and client-side illegal hash refusal lists).
+6. **On-Device Advisory AI + Creator Moderation + Zero-Server Safety Suite (Live in `v0.5.2+`):** Built-in local Advisory Spam/NSFW Shield, cryptographic **`✓ Channel Owner`** comment badges, 1-click creator comment hiding (`HideCommentList`), salted-BLAKE3 PIN-protected **Family/Kids Mode**, and **Opt-In Composable Safety Labelers** (NSFW Safe Mode blur default, scam lists, and client-side BLAKE3/`pHash` refusal lists that block playback and auto-pin co-seeding).
 
 ### Q: Can users upload copyrighted movies, TV shows, or commercial music? Is LocalPeer liable if someone does?
 **No — users may NOT legally upload pirated movies, TV shows, sports streams, or copyrighted music they don't have rights to, and LocalPeer is NOT liable for third-party misuse:**

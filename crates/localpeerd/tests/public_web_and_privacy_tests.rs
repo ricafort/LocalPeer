@@ -289,10 +289,24 @@ async fn static_channel_site_export_generates_seo_opengraph_rss_sitemap_zip_and_
             output_dir: export_dir.clone(),
             public_base_url: Some("https://ricafort.github.io/LocalPeer".to_string()),
             bundle_media_max_mb: 10,
+            ads_txt: Some("example-network.test, pub-12345, DIRECT".to_string()),
+            web_banner_html: Some("<div class=\"ethical-slot\">Creator BYO Web Slot</div>".to_string()),
         },
     )
     .await
     .expect("export static site");
+
+    assert!(export_dir.join("ads.txt").exists());
+    assert!(
+        std::fs::read_to_string(export_dir.join("ads.txt"))
+            .unwrap()
+            .contains("example-network.test, pub-12345, DIRECT")
+    );
+    assert!(
+        std::fs::read_to_string(export_dir.join("index.html"))
+            .unwrap()
+            .contains("Creator BYO Web Slot")
+    );
 
     assert_eq!(report.pages_written, 2); // index.html + watch/static-seo-ep.html
     assert_eq!(report.thumbs_written, 1);

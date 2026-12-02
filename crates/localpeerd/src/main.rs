@@ -107,6 +107,13 @@ enum Command {
         /// Optional max file size (MiB) for bundling small videos directly into `media/` (`0` = off).
         #[arg(long, default_value_t = 0)]
         bundle_media_max_mb: u64,
+        /// Optional path to a creator-supplied `ads.txt` file for custom-domain static hosting.
+        #[arg(long)]
+        ads_txt_file: Option<PathBuf>,
+        /// Optional path to a creator-supplied HTML banner snippet (e.g. EthicalAds / Carbon Ads)
+        /// rendered ONLY on exported static pages.
+        #[arg(long)]
+        web_banner_file: Option<PathBuf>,
     },
     /// Sync all public videos, thumbnails, and captions in this vault to your own Cloudflare R2 /
     /// S3-compatible or Blossom HTTP mirror (using saved `mirror_upload.json` or CLI flags).
@@ -653,7 +660,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             out,
             public_base_url,
             bundle_media_max_mb,
+            ads_txt_file,
+            web_banner_file,
         } => {
+            let ads_txt = match ads_txt_file {
+                Some(p) => Some(std::fs::read_to_string(p)?),
+                None => None,
+            };
+            let web_banner_html = match web_banner_file {
+                Some(p) => Some(std::fs::read_to_string(p)?),
+                None => None,
+            };
             let cfg = NodeConfig {
                 data_dir: cli.vault,
                 relay: RelaySetting::Disabled,
@@ -668,6 +685,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     output_dir: out,
                     public_base_url,
                     bundle_media_max_mb,
+                    ads_txt,
+                    web_banner_html,
                 },
             )
             .await?;

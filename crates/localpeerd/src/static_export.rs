@@ -36,6 +36,15 @@ pub struct StaticSiteExportOptions {
     /// small clips play instantly on GitHub/Cloudflare Pages without an external R2/Blossom bucket.
     /// `0` disables local media bundling (default — uses creator's R2/Blossom mirror or P2P links).
     pub bundle_media_max_mb: u64,
+    /// Optional creator-supplied `ads.txt` contents written ONLY to the exported static website
+    /// root for creators hosting on their own custom domain (e.g., EthicalAds, Carbon Ads, or BYO
+    /// AdSense). Never used in the native LocalPeer desktop app (`VISION_AND_PRD.md` §3.6).
+    #[serde(default)]
+    pub ads_txt: Option<String>,
+    /// Optional creator-supplied HTML banner snippet (e.g., EthicalAds/Carbon Ads/sponsor block)
+    /// rendered inside `<aside class="box byo-web-slot">` on exported static pages ONLY.
+    #[serde(default)]
+    pub web_banner_html: Option<String>,
 }
 
 /// Summary returned after exporting a static channel website.
@@ -106,6 +115,16 @@ pub async fn export_static_channel_site(
         .as_deref()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
+
+    // Optional Bring-Your-Own static website banner slot (ONLY rendered on the creator's own
+    // exported public website; native P2P desktop app remains 100% ad-free & spyware-free).
+    let byo_banner_block = opts
+        .web_banner_html
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| format!("<aside class=\"box byo-web-slot\" aria-label=\"Creator Web Slot\">{raw}</aside>"))
+        .unwrap_or_default();
 
     let self_ch = node.channel_id();
     let ch_hex = self_ch.to_hex();
@@ -422,6 +441,7 @@ pub async fn export_static_channel_site(
   {tip_buttons_html}
   {transcript_html}
 </div>
+{byo_banner_block}
 <footer>
   <span>Published with LocalPeer (MIT / Apache-2.0 · 0% platform cut)</span>
   <a href="{launcher_esc}">Open in LocalPeer Web Launcher</a>
@@ -496,6 +516,7 @@ pub async fn export_static_channel_site(
 <p class="muted" style="margin-bottom:18px">{bio_esc}</p>
 {tip_buttons_html}
 <div class="grid" style="margin-top:16px">{home_cards_html}</div>
+{byo_banner_block}
 <footer>
   <span>Permanent ChannelId: <code>{ch_hex}</code></span>
   <span>Verify: <a href=".well-known/localpeer.json">/.well-known/localpeer.json</a> · <a href="sitemap.xml">sitemap.xml</a></span>
@@ -526,6 +547,15 @@ pub async fn export_static_channel_site(
         .await
         .map_err(|e| NodeError::Storage(format!("write sitemap.xml: {e}")))?;
     files_written.push("sitemap.xml".to_string());
+
+    // Optional creator-supplied `ads.txt` for custom-domain static hosting (omitted by default).
+    if let Some(raw_ads_txt) = opts.ads_txt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let content = format!("{raw_ads_txt}\n");
+        tokio::fs::write(out.join("ads.txt"), content)
+            .await
+            .map_err(|e| NodeError::Storage(format!("write ads.txt: {e}")))?;
+        files_written.push("ads.txt".to_string());
+    }
 
     // Emit installable Mobile PWA files (`manifest.webmanifest`, `icon.svg`, `sw.js`) so iPhone
     // and Android viewers can "Add to Home Screen" directly from GitHub/Cloudflare Pages.
