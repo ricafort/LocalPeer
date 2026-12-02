@@ -1581,8 +1581,10 @@ struct UpdateProfileBody {
     avatar_path: Option<String>,
     #[serde(default)]
     banner_path: Option<String>,
+    /// Optional so partial updates (e.g. saving `vanity_domain` during verification) preserve
+    /// existing saved Ko-fi / Lightning tip links instead of wiping them to empty.
     #[serde(default)]
-    payment_links: Vec<PaymentLinkDto>,
+    payment_links: Option<Vec<PaymentLinkDto>>,
 }
 
 async fn api_update_profile(
@@ -1597,33 +1599,49 @@ async fn api_update_profile(
         return (StatusCode::BAD_REQUEST, "bio exceeds 2 KiB limit").into_response();
     }
 
-    let mut validated_payments = Vec::new();
-    for item in body.payment_links.into_iter().take(6) {
-        let val = item.value.trim().to_string();
-        if val.is_empty() {
-            continue;
-        }
-        match item.kind.trim().to_ascii_lowercase().as_str() {
-            "fiat" => {
-                if !is_safe_external_url(&val) {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        "support link URL must start with https:// or http://",
-                    )
-                        .into_response();
-                }
-                let label = if item.label.trim().is_empty() {
-                    "Support Creator".to_string()
-                } else {
-                    item.label.trim().chars().take(48).collect()
-                };
-                validated_payments.push(PaymentMethod::FiatLink { label, url: val });
+    let validated_payments = if let Some(raw_links) = body.payment_links {
+        let mut parsed = Vec::new();
+        for item in raw_links.into_iter().take(6) {
+            let val = item.value.trim().to_string();
+            if val.is_empty() {
+                continue;
             }
-            "bolt12" => validated_payments.push(PaymentMethod::Bolt12Offer { offer: val }),
-            "monero" => validated_payments.push(PaymentMethod::Monero { address: val }),
-            _ => {}
+            match item.kind.trim().to_ascii_lowercase().as_str() {
+                "fiat" => {
+                    if !is_safe_external_url(&val) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            "support link URL must start with https:// or http://",
+                        )
+                            .into_response();
+                    }
+                    let label = if item.label.trim().is_empty() {
+                        "Support Creator".to_string()
+                    } else {
+                        item.label.trim().chars().take(48).collect()
+                    };
+                    parsed.push(PaymentMethod::FiatLink { label, url: val });
+                }
+                "bolt12" => parsed.push(PaymentMethod::Bolt12Offer { offer: val }),
+                "monero" => parsed.push(PaymentMethod::Monero { address: val }),
+                _ => {}
+            }
         }
-    }
+        parsed
+    } else {
+        // Omitted `payment_links`: preserve any existing saved tip/support links.
+        let self_ch = state.daemon.node().channel_id();
+        state
+            .daemon
+            .node()
+            .store()
+            .get_channel_profile(&self_ch)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.payload.payment_links)
+            .unwrap_or_default()
+    };
 
     let avatar_buf = body
         .avatar_path

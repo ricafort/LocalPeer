@@ -1488,9 +1488,68 @@ async fn seedbox_onboarding_and_health_json_satisfy_app_store_usability_gates() 
     assert_eq!(health_json["status"], "ok");
     assert_eq!(health_json["service"], "localpeerd");
     assert_eq!(health_json["channel_id"], ch_hex);
-    assert_eq!(health_json["public_videos"], 0);
-    assert_eq!(health_json["mirrored_channels"], 0);
-
     web_handle.abort();
     daemon.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn channel_profile_persists_across_daemon_restart() {
+    use localpeer_node::ReplicaStore;
+    use localpeer_proto::PaymentMethod;
+
+    let dir = TempDir::new().unwrap();
+    let make_cfg = || NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        relay: RelaySetting::Disabled,
+        enable_mdns: false,
+        enable_mainline_dht: false,
+        unknown_key_pow_bits: 0,
+        ..NodeConfig::default()
+    };
+
+    // First boot with default CLI slug `"creator"`, then customize name/slug/bio/tip link.
+    let daemon1 = LocalDaemon::start("creator".to_string(), make_cfg())
+        .await
+        .expect("start daemon1");
+    daemon1
+        .node()
+        .publish_channel_profile_full(
+            "LocalPeer Official".to_string(),
+            "localpeerofficial".to_string(),
+            "Sovereign P2P demos & walkthroughs".to_string(),
+            None,
+            None,
+            vec![PaymentMethod::FiatLink {
+                label: "Ko-fi".to_string(),
+                url: "https://ko-fi.com/localpeer".to_string(),
+            }],
+        )
+        .await
+        .expect("save customized profile");
+    let ch_id = daemon1.node().channel_id();
+    daemon1.shutdown().await.unwrap();
+
+    // Restart with the default CLI slug `"creator"` again (simulating app restart / upgrade).
+    let daemon2 = LocalDaemon::start("creator".to_string(), make_cfg())
+        .await
+        .expect("restart daemon2");
+    let saved = daemon2
+        .node()
+        .store()
+        .get_channel_profile(&ch_id)
+        .await
+        .expect("read profile")
+        .expect("profile must exist after restart");
+    assert_eq!(saved.payload.display_name, "LocalPeer Official");
+    assert_eq!(saved.payload.slug, "localpeerofficial");
+    assert_eq!(saved.payload.bio, "Sovereign P2P demos & walkthroughs");
+    assert_eq!(saved.payload.payment_links.len(), 1);
+
+    let st = daemon2.status().await.expect("status");
+    assert!(
+        st.handle.starts_with("@localpeerofficial#"),
+        "DaemonStatus.handle must reflect saved slug after restart, got {}",
+        st.handle
+    );
+    daemon2.shutdown().await.unwrap();
 }

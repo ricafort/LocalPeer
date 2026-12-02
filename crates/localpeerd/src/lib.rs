@@ -138,14 +138,26 @@ impl LocalDaemon {
         let pin_budget_bytes = config.auto_pin_budget_bytes;
         let pow_bits = config.unknown_key_pow_bits;
         let node = LocalPeerNode::start(identity, config).await?;
-        // Ensure every started node publishes its signed `ChannelProfile` so remote peers
-        // discovered over LAN mDNS or internet Mainline DHT immediately see its @handle#tag.
-        let _ = node
-            .publish_channel_profile(slug.clone(), slug.clone(), String::new())
-            .await;
+        // Only publish an initial default `ChannelProfile` on a brand-new vault.
+        // Why: unconditionally calling `publish_channel_profile(slug, slug, "")` on every
+        // restart would overwrite the creator's saved display name, handle slug, and bio!
+        let existing_profile = node
+            .store()
+            .get_channel_profile(&node.channel_id())
+            .await
+            .ok()
+            .flatten();
+        let effective_slug = if let Some(existing) = existing_profile {
+            existing.payload.slug
+        } else {
+            let _ = node
+                .publish_channel_profile(slug.clone(), slug.clone(), String::new())
+                .await;
+            slug
+        };
         Ok(Self {
             node,
-            slug,
+            slug: effective_slug,
             pin_budget_bytes,
             pow_bits,
         })
@@ -165,7 +177,18 @@ impl LocalDaemon {
 impl DaemonRpc for LocalDaemon {
     async fn status(&self) -> Result<DaemonStatus, NodeError> {
         let channel_id = self.node.channel_id();
-        let handle = format_handle(&self.slug, &channel_id)?;
+        // Prefer the persisted ChannelProfile slug so handle renames in Studio survive restarts.
+        let active_slug = self
+            .node
+            .store()
+            .get_channel_profile(&channel_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.payload.slug)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.slug.clone());
+        let handle = format_handle(&active_slug, &channel_id)?;
         Ok(DaemonStatus {
             channel_id,
             handle,
