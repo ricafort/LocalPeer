@@ -72,6 +72,9 @@ pub async fn serve_public_web(
         .route("/watch/{slug}", get(page_watch_video))
         .route("/media/{blob_hex}", get(route_public_media))
         .route("/rss.xml", get(route_rss_feed))
+        .route("/.well-known/webfinger", get(route_webfinger))
+        .route("/ap/actor.json", get(route_ap_actor))
+        .route("/ap/outbox.json", get(route_ap_outbox))
         .route("/manifest.webmanifest", get(route_pwa_manifest))
         .route("/icon.svg", get(route_pwa_icon))
         .route("/sw.js", get(route_pwa_sw))
@@ -627,5 +630,113 @@ async fn route_pwa_sw() -> Response {
         .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from(PWA_SERVICE_WORKER_JS))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// RFC 7033 WebFinger endpoint (`GET /.well-known/webfinger`) so Mastodon, PeerTube, and
+/// Fediverse clients can discover this LocalPeer channel via `@slug@domain`.
+async fn route_webfinger(State(state): State<PublicWebState>) -> Response {
+    let profile = state
+        .store
+        .get_channel_profile(&state.channel_id)
+        .await
+        .ok()
+        .flatten();
+    let slug = profile
+        .as_ref()
+        .map(|p| p.payload.slug.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("creator");
+    let jrd = crate::activitypub::build_webfinger_jrd(slug, state.public_base_url.as_deref());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/jrd+json; charset=utf-8")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
+        .body(Body::from(jrd.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// W3C ActivityPub `Person` actor document (`GET /ap/actor.json`).
+async fn route_ap_actor(State(state): State<PublicWebState>) -> Response {
+    let profile = state
+        .store
+        .get_channel_profile(&state.channel_id)
+        .await
+        .ok()
+        .flatten();
+    let icon_url = profile
+        .as_ref()
+        .and_then(|p| p.payload.avatar_blob)
+        .map(|av| abs_url(state.public_base_url.as_deref(), &format!("/media/{}", av.to_hex())));
+    let actor = crate::activitypub::build_actor_json(
+        &state.channel_id,
+        profile.as_ref(),
+        state.public_base_url.as_deref(),
+        icon_url.as_deref(),
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "application/activity+json; charset=utf-8",
+        )
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
+        .body(Body::from(actor.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// W3C ActivityPub `OrderedCollection` outbox (`GET /ap/outbox.json`) of public creations.
+async fn route_ap_outbox(State(state): State<PublicWebState>) -> Response {
+    let items = collect_public_creations(&state).await;
+    let ap_items: Vec<crate::activitypub::ApOutboxItem> = items
+        .iter()
+        .filter_map(|(ch, _prof, env)| {
+            let watch_url = abs_url(
+                state.public_base_url.as_deref(),
+                &format!("/watch/{}", env.payload.slug),
+            );
+            let thumb_url = env.payload.thumbnail_blob.map(|tb| {
+                abs_url(
+                    state.public_base_url.as_deref(),
+                    &format!("/media/{}", tb.to_hex()),
+                )
+            });
+            let media_url = env.payload.renditions.first().map(|r| {
+                abs_url(
+                    state.public_base_url.as_deref(),
+                    &format!("/media/{}", r.blob.to_hex()),
+                )
+            });
+            crate::activitypub::outbox_item_from_creation(
+                ch,
+                &env.payload,
+                watch_url,
+                thumb_url,
+                media_url,
+            )
+        })
+        .collect();
+
+    let outbox = crate::activitypub::build_outbox_json(state.public_base_url.as_deref(), &ap_items);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "application/activity+json; charset=utf-8",
+        )
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
+        .body(Body::from(outbox.to_string()))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

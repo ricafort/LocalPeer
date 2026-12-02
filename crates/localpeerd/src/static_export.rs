@@ -564,6 +564,73 @@ pub async fn export_static_channel_site(
         .map_err(|e| NodeError::Storage(format!("write sw.js: {e}")))?;
     files_written.push("sw.js".to_string());
 
+    // Emit static read-only Fediverse / PeerTube / Mastodon discovery documents
+    // (`.well-known/webfinger`, `ap/actor.json`, `ap/outbox.json`) so Fediverse users
+    // can discover and share this static channel without any central backend server.
+    let ap_dir = out.join("ap");
+    tokio::fs::create_dir_all(&ap_dir)
+        .await
+        .map_err(|e| NodeError::Storage(format!("create ap export dir: {e}")))?;
+    let profile_env = node.store().get_channel_profile(&self_ch).await?;
+    let webfinger_jrd =
+        crate::activitypub::build_webfinger_jrd(&channel_slug, clean_base.as_deref());
+    tokio::fs::write(
+        wk_dir.join("webfinger"),
+        serde_json::to_string_pretty(&webfinger_jrd).unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| NodeError::Storage(format!("write .well-known/webfinger: {e}")))?;
+    files_written.push(".well-known/webfinger".to_string());
+
+    let actor_json = crate::activitypub::build_actor_json(
+        &self_ch,
+        profile_env.as_ref(),
+        clean_base.as_deref(),
+        None,
+    );
+    tokio::fs::write(
+        ap_dir.join("actor.json"),
+        serde_json::to_string_pretty(&actor_json).unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| NodeError::Storage(format!("write ap/actor.json: {e}")))?;
+    files_written.push("ap/actor.json".to_string());
+
+    let ap_primary_mirror = profile_env
+        .as_ref()
+        .and_then(|p| p.payload.blossom_mirrors.first())
+        .map(|m| m.trim().trim_end_matches('/').to_string())
+        .filter(|m| m.starts_with("https://") || m.starts_with("http://"));
+
+    let ap_items: Vec<crate::activitypub::ApOutboxItem> = creations
+        .iter()
+        .filter_map(|env| {
+            let safe_slug = sanitize_filename_slug(&env.payload.slug);
+            let watch_url = abs_url(clean_base.as_deref(), &format!("/watch/{safe_slug}.html"));
+            let media_url = ap_primary_mirror.as_deref().and_then(|m| {
+                env.payload
+                    .renditions
+                    .first()
+                    .map(|r| format!("{m}/{}", r.blob.to_hex()))
+            });
+            crate::activitypub::outbox_item_from_creation(
+                &self_ch,
+                &env.payload,
+                watch_url,
+                None,
+                media_url,
+            )
+        })
+        .collect();
+    let outbox_json = crate::activitypub::build_outbox_json(clean_base.as_deref(), &ap_items);
+    tokio::fs::write(
+        ap_dir.join("outbox.json"),
+        serde_json::to_string_pretty(&outbox_json).unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| NodeError::Storage(format!("write ap/outbox.json: {e}")))?;
+    files_written.push("ap/outbox.json".to_string());
+
     Ok(StaticSiteExportReport {
         output_dir: out.to_string_lossy().into_owned(),
         public_base_url: clean_base,

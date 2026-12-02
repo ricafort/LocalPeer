@@ -173,6 +173,46 @@ async fn public_web_serves_watch_page_opengraph_http206_rss_and_hides_member_blo
     assert!(rss_xml.contains("https://videos.example.org/watch/instant-web-watch"));
     assert!(!rss_xml.contains("Supporters Only Secret"));
 
+    // 7. Read-only Fediverse / PeerTube discovery bridge (`/.well-known/webfinger`,
+    //    `/ap/actor.json`, `/ap/outbox.json`) serves public items and hides members-only videos.
+    let wf = client
+        .get(format!("{base}/.well-known/webfinger"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wf.status(), reqwest::StatusCode::OK);
+    let wf_json: serde_json::Value = wf.json().await.unwrap();
+    assert_eq!(wf_json["subject"], "acct:webcreator@videos.example.org");
+    assert_eq!(
+        wf_json["links"][0]["href"],
+        "https://videos.example.org/ap/actor.json"
+    );
+
+    let actor = client
+        .get(format!("{base}/ap/actor.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(actor.status(), reqwest::StatusCode::OK);
+    let actor_json: serde_json::Value = actor.json().await.unwrap();
+    assert_eq!(actor_json["type"], "Person");
+    assert_eq!(actor_json["preferredUsername"], "webcreator");
+    assert_eq!(
+        actor_json["outbox"],
+        "https://videos.example.org/ap/outbox.json"
+    );
+
+    let outbox = client
+        .get(format!("{base}/ap/outbox.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(outbox.status(), reqwest::StatusCode::OK);
+    let outbox_text = outbox.text().await.unwrap();
+    assert!(outbox_text.contains("\"OrderedCollection\""));
+    assert!(outbox_text.contains("Instant Web Watch Demo"));
+    assert!(!outbox_text.contains("Supporters Only Secret"));
+
     web_handle.abort();
     daemon.shutdown().await.unwrap();
 }
@@ -290,6 +330,14 @@ async fn static_channel_site_export_generates_seo_opengraph_rss_sitemap_zip_and_
     assert!(manifest_raw.contains("\"display\": \"standalone\""));
     assert!(index_html.contains("rel=\"manifest\" href=\"manifest.webmanifest\""));
     assert!(watch_html.contains("rel=\"manifest\" href=\"../manifest.webmanifest\""));
+
+    // Verify static Fediverse / ActivityPub discovery files are emitted without leaking VIP items.
+    assert!(export_dir.join(".well-known/webfinger").exists());
+    assert!(export_dir.join("ap/actor.json").exists());
+    assert!(export_dir.join("ap/outbox.json").exists());
+    let ap_outbox = std::fs::read_to_string(export_dir.join("ap/outbox.json")).unwrap();
+    assert!(ap_outbox.contains("Static SEO Episode"));
+    assert!(!ap_outbox.contains("VIP Secret Episode"));
 
     daemon.shutdown().await.unwrap();
 }

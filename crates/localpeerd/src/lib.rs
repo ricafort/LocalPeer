@@ -5,6 +5,7 @@
 //! action is defined as a typed RPC request here before `apps/localpeer-app` renders
 //! any UI controls.
 
+pub mod activitypub;
 pub mod mcp;
 pub mod mirror_sync;
 pub mod public_web;
