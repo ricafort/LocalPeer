@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Multi-stage Dockerfile for 24/7 headless `localpeerd` creator seedbox, channel mirror,
 # and optional read-only `--public-web` browser watch server (amd64 + arm64).
 # License: MIT OR Apache-2.0
@@ -11,7 +12,16 @@ RUN apt-get update \
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY apps ./apps
-RUN cargo build --release -p localpeerd
+# Why BuildKit cache mounts: keeps Cargo's registry and compiled dependency artifacts
+# across releases per architecture (`amd64`/`arm64`) so heavy crates (`iroh`, `aws-lc-sys`,
+# `rusqlite`, `tantivy`) don't recompile from scratch. Copy the built binary out of the
+# mounted `/src/target` before the RUN layer finishes so the runtime stage can COPY it.
+ARG TARGETARCH
+RUN --mount=type=cache,id=cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
+    cargo build --release -p localpeerd \
+    && cp /src/target/release/localpeerd /usr/local/bin/localpeerd
 
 FROM debian:bookworm-slim
 # Why UID/GID 1000: matches Umbrel (`user: "1000:1000"`), CasaOS/ZimaOS, and standard Linux hosts
@@ -20,7 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && groupadd -g 1000 localpeer \
     && useradd -m -u 1000 -g 1000 localpeer \
     && mkdir -p /data && chown localpeer:localpeer /data
-COPY --from=builder /src/target/release/localpeerd /usr/local/bin/localpeerd
+COPY --from=builder /usr/local/bin/localpeerd /usr/local/bin/localpeerd
 USER 1000:1000
 VOLUME ["/data"]
 # Read-only public web watch portal & seedbox status/health page (`--public-web 0.0.0.0:4780`).
