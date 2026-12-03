@@ -3,6 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Privacy & Defense-in-Depth: never leak page origin via Referer to external mirrors,
+       and strictly lock script/media/connect origins via CSP. -->
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' https: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>LocalPeer — Insure Your Channel Before an AI Bot Wipes It Out</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%2310b981'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='%230f0f12' stroke='url(%23g)' stroke-width='2'/%3E%3Cpolygon points='13,9 24,16 13,23' fill='url(%23g)'/%3E%3Ccircle cx='9' cy='10' r='2.2' fill='%2322d3ee'/%3E%3Ccircle cx='9' cy='22' r='2.2' fill='%2310b981'/%3E%3C/svg%3E" />
   <meta name="description" content="100% open-source, zero-server peer-to-peer creator media app, local-GPU Studio, Live Streaming control room, and 24/7 home seedbox built in Rust on iroh 1.5." />
@@ -318,7 +322,9 @@
       <strong id="watch-box-heading">Detected LocalPeer P2P Creation Link (Private Browser Fragment)</strong>
       <div id="watch-hash" class="hash"></div>
       <div id="web-player-wrap" style="display:none; margin:12px 0 14px;">
-        <video id="web-instant-player" controls playsinline preload="metadata" crossorigin="anonymous"
+        <!-- Why preload="none": prevents untrusted `?m=` URLs in shared fragments from auto-pinging
+             third-party servers or leaking viewer IP before the user explicitly clicks Play. -->
+        <video id="web-instant-player" controls playsinline preload="none" crossorigin="anonymous"
           style="width:100%; max-height:520px; aspect-ratio:16/9; background:#000; border-radius:12px; border:1px solid var(--border); display:block;"></video>
         <div id="web-player-note" style="font-size:12px; color:var(--emerald); margin-top:6px;"></div>
       </div>
@@ -391,7 +397,7 @@
           <thead>
             <tr>
               <th>Capability</th>
-              <th>LocalPeer (v0.4)</th>
+              <th>LocalPeer</th>
               <th>YouTube</th>
               <th>Patreon / Gumroad</th>
             </tr>
@@ -520,14 +526,66 @@
       badge.textContent = av1Supported ? "AV1 Hardware/MSE Ready" : "H.264 Fallback Ready";
       if (av1Supported) badge.classList.add("ok");
 
-      // Parse privacy-preserving `#watch/<creator_hex>/<blake3_hex>[?m=<https_mirror>]` or legacy `#watch/<blake3_hex>`.
-      const rawHash = window.location.hash || "";
-      const [hashPath, hashQuery] = rawHash.split("?");
-      const fragParams = new URLSearchParams(hashQuery || "");
-      const fullMatch = hashPath.match(/^#watch\/([0-9a-fA-F]{64})\/([0-9a-fA-F]{64})$/);
-      const legacyMatch = hashPath.match(/^#watch\/([0-9a-fA-F]{64})$/);
+      // Strictly validate optional `?m=` passive mirror base URL via `new URL(...)`.
+      // Why not `.startsWith("http://127.0.0.1:")`: userinfo URLs like `http://127.0.0.1:@evil.com`
+      // bypass naive prefix checks. Reject credentials, queries, and fragments unconditionally.
+      function validateMirrorBaseUrl(raw) {
+        const trimmed = (raw || "").trim().replace(/\/+$/, "");
+        if (!trimmed) return "";
+        let parsed;
+        try {
+          parsed = new URL(trimmed);
+        } catch {
+          return "";
+        }
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) return "";
+        const isHttps = parsed.protocol === "https:";
+        const isLoopbackHttp =
+          parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port !== "";
+        if (!isHttps && !isLoopbackHttp) return "";
+        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+      }
 
-      if (fullMatch || legacyMatch) {
+      // Monotonic counter cancels stale loopback probes if the user navigates between #watch links.
+      let watchRenderGen = 0;
+
+      // Parse privacy-preserving `#watch/<creator_hex>/<blake3_hex>[?m=<https_mirror>]` or legacy `#watch/<blake3_hex>`.
+      function renderWatchFromHash() {
+        const gen = ++watchRenderGen;
+        const box = document.getElementById("watch-box");
+        const headingEl = document.getElementById("watch-box-heading");
+        const hashEl = document.getElementById("watch-hash");
+        const statusEl = document.getElementById("local-node-status");
+        const openLocalBtn = document.getElementById("open-local-btn");
+        const openNativeBtn = document.getElementById("open-native-btn");
+        const copyBtn = document.getElementById("copy-hash-btn");
+        const wrap = document.getElementById("web-player-wrap");
+        const player = document.getElementById("web-instant-player");
+        const note = document.getElementById("web-player-note");
+
+        // Split on the FIRST `?` only so any secondary `?` inside query values is preserved.
+        const rawHash = window.location.hash || "";
+        const qIdx = rawHash.indexOf("?");
+        const hashPath = qIdx === -1 ? rawHash : rawHash.slice(0, qIdx);
+        const hashQuery = qIdx === -1 ? "" : rawHash.slice(qIdx + 1);
+        const fragParams = new URLSearchParams(hashQuery);
+        const fullMatch = hashPath.match(/^#watch\/([0-9a-fA-F]{64})\/([0-9a-fA-F]{64})$/);
+        const legacyMatch = hashPath.match(/^#watch\/([0-9a-fA-F]{64})$/);
+
+        // Reset instant player state cleanly before updating or hiding.
+        if (wrap && player && note) {
+          player.pause();
+          player.removeAttribute("src");
+          player.load();
+          wrap.style.display = "none";
+          note.textContent = "";
+        }
+
+        if (!fullMatch && !legacyMatch) {
+          box.classList.remove("active");
+          return;
+        }
+
         const blobHex = fullMatch ? fullMatch[2].toLowerCase() : legacyMatch[1].toLowerCase();
         const target = fullMatch
           ? `${fullMatch[1].toLowerCase()}/${blobHex}`
@@ -536,70 +594,73 @@
           ? `Creator: ${fullMatch[1].toLowerCase().slice(0, 16)}… · BLAKE3: ${blobHex}`
           : `BLAKE3: ${blobHex}`;
 
-        const box = document.getElementById("watch-box");
-        const headingEl = document.getElementById("watch-box-heading");
-        const hashEl = document.getElementById("watch-hash");
-        const statusEl = document.getElementById("local-node-status");
-        const openLocalBtn = document.getElementById("open-local-btn");
-        const openNativeBtn = document.getElementById("open-native-btn");
-        const copyBtn = document.getElementById("copy-hash-btn");
-
         box.classList.add("active");
-        const titleParam = fragParams.get("title");
-        if (titleParam && headingEl) {
-          headingEl.textContent = titleParam;
+        const titleParam = (fragParams.get("title") || "").trim();
+        if (headingEl) {
+          headingEl.textContent = titleParam || "Detected LocalPeer P2P Creation Link (Private Browser Fragment)";
         }
         hashEl.textContent = displayLabel;
         openLocalBtn.href = `http://127.0.0.1:4780/?watch=${encodeURIComponent(target)}`;
+        openLocalBtn.textContent = "Open in Running LocalPeer";
         openNativeBtn.href = `localpeer://watch/${target}`;
+        statusEl.classList.remove("ready");
+        statusEl.textContent = "Checking for LocalPeer running on this device...";
 
-        // Instant zero-install browser/iPhone playback when the creator includes a passive
+        // Instant zero-install browser/iPhone playback when the creator includes a verified passive
         // HTTPS R2 / Blossom mirror (`?m=https://...`) in the private browser fragment.
-        const rawMirror = (fragParams.get("m") || "").trim().replace(/\/+$/, "");
-        const safeMirror =
-          rawMirror.startsWith("https://") || rawMirror.startsWith("http://127.0.0.1:")
-            ? rawMirror
-            : "";
-        if (safeMirror) {
-          const wrap = document.getElementById("web-player-wrap");
-          const player = document.getElementById("web-instant-player");
-          const note = document.getElementById("web-player-note");
-          if (wrap && player && note) {
-            player.src = `${safeMirror}/${blobHex}`;
-            wrap.style.display = "block";
-            note.textContent = `Instant web playback via creator's mirror (${safeMirror}) — open in LocalPeer below for P2P co-seeding, subscriptions & 0%-cut tipping.`;
-          }
+        const safeMirror = validateMirrorBaseUrl(fragParams.get("m") || "");
+        if (safeMirror && wrap && player && note) {
+          player.src = `${safeMirror}/${blobHex}`;
+          wrap.style.display = "block";
+          note.textContent = `Instant web playback via creator's mirror (${safeMirror}) — click Play to stream, or open in LocalPeer below for P2P co-seeding, subscriptions & 0%-cut tipping.`;
         }
 
-        copyBtn.addEventListener("click", () => {
+        copyBtn.onclick = () => {
           navigator.clipboard?.writeText(target);
           copyBtn.textContent = "Copied!";
-          setTimeout(() => (copyBtn.textContent = "Copy Share Target"), 1500);
-        });
+          setTimeout(() => {
+            if (copyBtn.textContent === "Copied!") copyBtn.textContent = "Copy Share Target";
+          }, 1500);
+        };
 
-        // Probe local loopback ports (4780..4785) read-only so users with LocalPeer open can jump in 1 click.
+        // Probe all 16 LocalPeer loopback ports (4780..=4795) concurrently and verify a genuine
+        // 64-hex LocalPeer `channel_id` so unrelated localhost services are never misidentified.
         (async function probeLocalNode() {
-          for (const port of [4780, 4781, 4782, 4783, 4784, 4785]) {
-            try {
+          const ports = Array.from({ length: 16 }, (_, idx) => 4780 + idx);
+          const results = await Promise.all(
+            ports.map(async (port) => {
               const ctrl = new AbortController();
               const timer = setTimeout(() => ctrl.abort(), 900);
-              const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: ctrl.signal });
-              clearTimeout(timer);
-              if (res.ok) {
+              try {
+                const res = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: ctrl.signal });
+                if (!res.ok) return null;
                 const info = await res.json();
-                openLocalBtn.href = `http://127.0.0.1:${port}/?watch=${encodeURIComponent(target)}`;
-                openLocalBtn.textContent = `Play Instantly in LocalPeer (:${port})`;
-                statusEl.textContent = `LocalPeer detected on this PC (${info.handle || "ready"}) — click to stream over P2P!`;
-                statusEl.classList.add("ready");
-                return;
+                if (!info || typeof info.channel_id !== "string" || !/^[0-9a-f]{64}$/i.test(info.channel_id)) {
+                  return null;
+                }
+                return { port, info };
+              } catch {
+                return null;
+              } finally {
+                clearTimeout(timer);
               }
-            } catch {
-              // Port not listening; try next port silently.
-            }
+            })
+          );
+          if (gen !== watchRenderGen) return;
+          const found = results.find((entry) => entry !== null);
+          if (found) {
+            openLocalBtn.href = `http://127.0.0.1:${found.port}/?watch=${encodeURIComponent(target)}`;
+            openLocalBtn.textContent = `Play Instantly in LocalPeer (:${found.port})`;
+            statusEl.textContent = `LocalPeer detected on this PC (${found.info.handle || "ready"}) — click to stream over P2P!`;
+            statusEl.classList.add("ready");
+            return;
           }
           statusEl.textContent = "Start LocalPeer on your PC, then click 'Open in Running LocalPeer' (or download below).";
         })();
       }
+
+      renderWatchFromHash();
+      window.addEventListener("hashchange", renderWatchFromHash);
     })();
   </script>
 </body>

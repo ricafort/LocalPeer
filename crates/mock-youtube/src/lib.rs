@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -113,9 +113,17 @@ impl MockYouTubeServer {
             ..Default::default()
         }));
 
+        // Why 64 MiB body limit on `/upload-session/{session_id}`:
+        // Axum defaults to a 2 MiB `Bytes` extractor cap, which rejects realistic offline media
+        // upload tests (`413 Payload Too Large`). 64 MiB accommodates large resumable chunks while
+        // keeping loopback test memory strictly bounded.
+        const MAX_MOCK_UPLOAD_CHUNK_BYTES: usize = 64 * 1024 * 1024;
         let app = Router::new()
             .route("/upload/youtube/v3/videos", post(init_resumable_upload))
-            .route("/upload-session/{session_id}", put(upload_session_chunk))
+            .route(
+                "/upload-session/{session_id}",
+                put(upload_session_chunk).layer(DefaultBodyLimit::max(MAX_MOCK_UPLOAD_CHUNK_BYTES)),
+            )
             .route("/feeds/videos.xml", get(serve_atom_feed))
             .with_state(state.clone());
 
@@ -263,8 +271,16 @@ async fn upload_session_chunk(
         .is_none_or(|exp| session.received_bytes >= exp);
 
     if !complete {
-        // RFC resumable intermediate chunk status (308 Resume Incomplete).
-        return StatusCode::PERMANENT_REDIRECT.into_response();
+        // RFC / Google Resumable Upload intermediate chunk status (`308 Resume Incomplete`)
+        // including `Range: bytes=0-<last_byte>` so clients can verify exact byte progress.
+        let mut builder = Response::builder().status(StatusCode::PERMANENT_REDIRECT);
+        if session.received_bytes > 0 {
+            let range_val = format!("bytes=0-{}", session.received_bytes - 1);
+            builder = builder.header(header::RANGE, range_val);
+        }
+        return builder
+            .body(axum::body::Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
     let finished = guard.sessions.remove(&session_id).expect("session existed");
@@ -339,4 +355,159 @@ fn escape_xml(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_loopback_bind_addresses() {
+        let non_loopback = MockYouTubeConfig {
+            bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
+        };
+        assert!(matches!(
+            validate_loopback(&non_loopback),
+            Err(MockYouTubeError::NonLoopbackBind(_))
+        ));
+
+        let lan_addr = MockYouTubeConfig {
+            bind_addr: SocketAddr::from(([192, 168, 1, 10], 8080)),
+        };
+        assert!(matches!(
+            validate_loopback(&lan_addr),
+            Err(MockYouTubeError::NonLoopbackBind(_))
+        ));
+
+        assert!(validate_loopback(&MockYouTubeConfig::default()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn supports_resumable_upload_larger_than_2mib() {
+        let server = MockYouTubeServer::spawn(MockYouTubeConfig::default())
+            .await
+            .expect("spawn mock youtube");
+        let client = reqwest::Client::new();
+
+        // 3 MiB payload exceeds Axum's default 2 MiB body cap.
+        let payload = vec![0xABu8; 3 * 1024 * 1024];
+        let init_res = client
+            .post(format!(
+                "{}/upload/youtube/v3/videos?uploadType=resumable&part=snippet",
+                server.base_url()
+            ))
+            .header("X-Upload-Content-Type", "video/mp4")
+            .header("X-Upload-Content-Length", payload.len().to_string())
+            .json(&serde_json::json!({ "snippet": { "title": "Large 3MiB Offline Video" } }))
+            .send()
+            .await
+            .expect("init upload");
+        assert_eq!(init_res.status(), StatusCode::OK);
+        let location = init_res
+            .headers()
+            .get(header::LOCATION)
+            .expect("location header")
+            .to_str()
+            .expect("utf8 location")
+            .to_string();
+
+        let put_res = client
+            .put(&location)
+            .body(payload.clone())
+            .send()
+            .await
+            .expect("put 3MiB body");
+        assert_eq!(put_res.status(), StatusCode::OK);
+
+        let uploads = server.uploads();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].title, "Large 3MiB Offline Video");
+        assert_eq!(uploads[0].bytes_received, payload.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn returns_308_with_range_header_for_chunked_resumable_upload() {
+        let server = MockYouTubeServer::spawn(MockYouTubeConfig::default())
+            .await
+            .expect("spawn mock youtube");
+        // Disable automatic redirects so we directly inspect the 308 Resume Incomplete response.
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client");
+
+        let init_res = client
+            .post(format!(
+                "{}/upload/youtube/v3/videos?uploadType=resumable",
+                server.base_url()
+            ))
+            .header("X-Upload-Content-Type", "video/mp4")
+            .header("X-Upload-Content-Length", "2048")
+            .json(&serde_json::json!({ "snippet": { "title": "Chunked Upload" } }))
+            .send()
+            .await
+            .expect("init");
+        let location = init_res
+            .headers()
+            .get(header::LOCATION)
+            .expect("location")
+            .to_str()
+            .expect("utf8")
+            .to_string();
+
+        let chunk1 = client
+            .put(&location)
+            .body(vec![1u8; 1024])
+            .send()
+            .await
+            .expect("chunk 1");
+        assert_eq!(chunk1.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(
+            chunk1
+                .headers()
+                .get(header::RANGE)
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes=0-1023")
+        );
+
+        let chunk2 = client
+            .put(&location)
+            .body(vec![2u8; 1024])
+            .send()
+            .await
+            .expect("chunk 2");
+        assert_eq!(chunk2.status(), StatusCode::OK);
+
+        let uploads = server.uploads();
+        assert_eq!(uploads.len(), 1);
+        assert_eq!(uploads[0].bytes_received, 2048);
+    }
+
+    #[tokio::test]
+    async fn serves_xml_escaped_atom_feed() {
+        let server = MockYouTubeServer::spawn(MockYouTubeConfig::default())
+            .await
+            .expect("spawn mock youtube");
+        server.add_feed_entries(
+            "UCtest123",
+            vec![MockFeedEntry {
+                video_id: "abc12345678".to_string(),
+                title: "Rust & <P2P> \"Escaping\" 'Test'".to_string(),
+                published_rfc3339: "2026-12-03T00:00:00Z".to_string(),
+            }],
+        );
+
+        let client = reqwest::Client::new();
+        let res = client
+            .get(format!(
+                "{}/feeds/videos.xml?channel_id=UCtest123",
+                server.base_url()
+            ))
+            .send()
+            .await
+            .expect("fetch atom feed");
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = res.text().await.expect("xml body");
+        assert!(body.contains("Rust &amp; &lt;P2P&gt; &quot;Escaping&quot; &apos;Test&apos;"));
+    }
 }

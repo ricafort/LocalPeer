@@ -6,14 +6,15 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Least-privilege default: individual jobs opt into write scopes only where required.
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   build-binaries:
     name: Package (${{ matrix.target }})
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +80,7 @@ jobs:
         if: matrix.archive == 'macos-bundle'
         shell: bash
         env:
+          MATRIX_TARGET: ${{ matrix.target }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
@@ -86,26 +88,38 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x scripts/build-macos-release.sh scripts/install-macos.sh scripts/uninstall-macos.sh
-          ./scripts/build-macos-release.sh --skip-build --target "${{ matrix.target }}"
+          ./scripts/build-macos-release.sh --skip-build --target "${MATRIX_TARGET}"
           mkdir -p release-assets
-          cp "dist/LocalPeer-${{ matrix.target }}.dmg" "dist/LocalPeer-${{ matrix.target }}.tar.gz" release-assets/
+          cp "dist/LocalPeer-${MATRIX_TARGET}.dmg" "dist/LocalPeer-${MATRIX_TARGET}.tar.gz" release-assets/
 
-      - name: Clean up temporary macOS signing keychain
-        if: always() && matrix.archive == 'macos-bundle' && env.KEYCHAIN_PATH != ''
+      - name: Clean up temporary macOS signing certificate and keychain
+        # Always run on macOS jobs (even if certificate import failed before KEYCHAIN_PATH was exported)
+        # so the decoded `.p12` private key is never left behind on the runner disk.
+        if: always() && matrix.archive == 'macos-bundle'
         shell: bash
         run: |
-          security delete-keychain "${KEYCHAIN_PATH}" || true
+          rm -f "${RUNNER_TEMP}/dev-id.p12"
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then
+            security delete-keychain "${KEYCHAIN_PATH}" || true
+          fi
 
       - name: Stage portable bundle + MV3 browser companion (Windows / Linux)
         if: matrix.archive != 'macos-bundle'
         shell: bash
+        env:
+          MATRIX_BUNDLE_NAME: ${{ matrix.bundle_name }}
+          MATRIX_EXT: ${{ matrix.ext }}
+          MATRIX_APP_NAME: ${{ matrix.app_name }}
+          MATRIX_DAEMON_NAME: ${{ matrix.daemon_name }}
+          MATRIX_ARCHIVE: ${{ matrix.archive }}
         run: |
-          BUNDLE="${{ matrix.bundle_name }}"
+          set -euo pipefail
+          BUNDLE="${MATRIX_BUNDLE_NAME}"
           STAGE="dist/${BUNDLE}"
           mkdir -p "${STAGE}/browser-companion"
-          cp "target/release/localpeer-app${{ matrix.ext }}" "${STAGE}/${{ matrix.app_name }}"
-          cp "target/release/localpeerd${{ matrix.ext }}" "${STAGE}/${{ matrix.daemon_name }}"
-          if [ "${{ matrix.archive }}" = "zip" ]; then
+          cp "target/release/localpeer-app${MATRIX_EXT}" "${STAGE}/${MATRIX_APP_NAME}"
+          cp "target/release/localpeerd${MATRIX_EXT}" "${STAGE}/${MATRIX_DAEMON_NAME}"
+          if [ "${MATRIX_ARCHIVE}" = "zip" ]; then
             cp scripts/install-localpeer.ps1 "${STAGE}/Install-LocalPeer.ps1"
             cp scripts/uninstall-localpeer.ps1 "${STAGE}/Uninstall-LocalPeer.ps1"
           fi
@@ -123,7 +137,7 @@ jobs:
           EOF
 
           mkdir -p release-assets
-          if [ "${{ matrix.archive }}" = "zip" ]; then
+          if [ "${MATRIX_ARCHIVE}" = "zip" ]; then
             powershell -Command "Compress-Archive -Path '${STAGE}/*' -DestinationPath 'release-assets/${BUNDLE}.zip' -Force"
           else
             tar -czf "release-assets/${BUNDLE}.tar.gz" -C dist "${BUNDLE}"
@@ -139,6 +153,8 @@ jobs:
     needs: build-binaries
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -167,7 +183,7 @@ jobs:
           # only lists merged PRs and omits direct pushes to `main`).
           if [ -f "docs/releases/${TAG}.md" ]; then
             cp "docs/releases/${TAG}.md" "${NOTES_FILE}"
-            EXTRACTED_TITLE="$(grep -m1 '^## ' "${NOTES_FILE}" | sed -E 's/^## //; s/`//g' || true)"
+            EXTRACTED_TITLE="$(grep -m1 -E '^#{1,2} ' "${NOTES_FILE}" | sed -E 's/^#{1,2}[[:space:]]+//; s/`//g' || true)"
             if [ -n "${EXTRACTED_TITLE}" ]; then
               TITLE="${EXTRACTED_TITLE}"
             fi
@@ -181,7 +197,9 @@ jobs:
               } >> "${NOTES_FILE}"
             fi
           else
-            PREV_TAG="$(git tag --sort=-v:refname | grep -E '^v[0-9]' | grep -vx "${TAG}" | head -n1 || true)"
+            # Find the closest reachable ancestor tag before `${TAG}` so rebuilding an older tag
+            # never generates a backwards diff against a newer release tag.
+            PREV_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)"
             {
               echo "## LocalPeer \`${TAG}\` — Cross-OS Release (Windows, macOS Apple Silicon & Linux)"
               echo ""
@@ -227,8 +245,13 @@ jobs:
     name: Deploy docs/index.html to GitHub Pages
     # Why guard to main: GitHub Pages environment deployment rules allow `main` but reject
     # `refs/tags/v*` pushes, which previously caused tag-triggered release runs to show a red X.
+    # Automatic pushes to `docs/**` on `main` are handled by `.github/workflows/pages.yml`.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -7,9 +7,10 @@ services:
       APP_PORT: 4780
 
   server:
-    # NOTE: Pin the exact multi-arch @sha256:<digest> from `ghcr.io/ricafort/localpeerd:0.6.3`
-    # immediately after the v0.6.3 Docker workflow completes before opening the Umbrel PR.
-    image: ghcr.io/ricafort/localpeerd:0.6.3
+    # NOTE: Before opening the `getumbrel/umbrel-apps` PR, pin the exact multi-arch `@sha256:<digest>`
+    # emitted by `docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.6.9` once the
+    # `v0.6.9` Docker workflow finishes publishing the manifest list to GHCR.
+    image: ghcr.io/ricafort/localpeerd:0.6.9
     user: "1000:1000"
     init: true
     restart: on-failure

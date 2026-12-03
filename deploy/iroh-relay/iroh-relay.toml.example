@@ -1,0 +1,30 @@
+# Verified `iroh-relay 1.5` configuration template for LocalPeer self-hosted relays.
+# Copy this file to `iroh-relay.toml`, set your DNS hostname + contact email, and run:
+#   docker compose up -d
+#
+# Schema verified against `iroh-relay 1.5.0` (`iroh-relay --config-path /etc/iroh-relay/config.toml`).
+
+# Enable stateless encrypted packet relaying for peers behind strict firewalls / symmetric NAT.
+enable_relay = true
+
+# HTTP listener for captive-portal / Let's Encrypt HTTP-01 challenge.
+http_bind_addr = "0.0.0.0:80"
+
+# Enable QUIC address discovery on UDP port 7842 ("QUIC" on a phone keypad; replaces legacy STUN 3478).
+enable_quic_addr_discovery = true
+
+# Local-only Prometheus metrics (mapped to 127.0.0.1:9090 in docker-compose.yml).
+enable_metrics = true
+metrics_bind_addr = "0.0.0.0:9090"
+
+[tls]
+# Automatic TLS via Let's Encrypt ("LetsEncrypt" | "Manual" | "Reloading").
+cert_mode = "LetsEncrypt"
+# Replace with the public DNS A/AAAA hostname pointing at this VPS:
+hostname = "relay.example.com"
+# Contact email for Let's Encrypt ACME registration notices:
+contact = "ops@example.com"
+prod_tls = true
+https_bind_addr = "0.0.0.0:443"
+quic_bind_addr = "0.0.0.0:7842"
+cert_dir = "/var/lib/iroh-relay/certs"

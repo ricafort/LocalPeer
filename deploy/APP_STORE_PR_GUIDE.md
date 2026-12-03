@@ -8,13 +8,13 @@
 
 ## 1. Umbrel App Store PR (`getumbrel/umbrel-apps`)
 
-### Step A — Fetch the exact multi-arch `@sha256:` digest for `v0.6.3`
-Umbrel CI requires every image to be pinned with both version tag AND multi-arch manifest-list digest (`ghcr.io/ricafort/localpeerd:0.6.3@sha256:<digest>`):
+### Step A — Fetch the exact multi-arch `@sha256:` digest for `v0.6.9`
+Umbrel CI requires every image to be pinned with both version tag AND multi-arch manifest-list digest (`ghcr.io/ricafort/localpeerd:0.6.9@sha256:<digest>`):
 
 ```bash
-docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.6.3
+docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.6.9
 ```
-Copy the top-level `Digest: sha256:...` into `localpeer/docker-compose.yml` (`image: ghcr.io/ricafort/localpeerd:0.6.3@sha256:<digest>`).
+Copy the top-level `Digest: sha256:...` into `localpeer/docker-compose.yml` (`image: ghcr.io/ricafort/localpeerd:0.6.9@sha256:<digest>`).
 
 ### Step B — Copy package & run Umbrel's official linter
 ```bash

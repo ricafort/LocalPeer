@@ -25,8 +25,28 @@ if (-not (Test-Path $exeSource)) {
     }
 }
 
+if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA) -or [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+    throw "LOCALAPPDATA and APPDATA environment variables must be set."
+}
+
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\LocalPeer"
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+
+# Stop any running LocalPeer (or installed localpeerd) processes cleanly before replacing
+# binaries so in-place upgrades never fail with Windows file-lock errors.
+$running = Get-Process -Name "LocalPeer" -ErrorAction SilentlyContinue
+if ($running) {
+    Write-Host "Stopping running LocalPeer instance before upgrade..." -ForegroundColor Yellow
+    foreach ($proc in $running) {
+        try { $null = $proc.CloseMainWindow() } catch {}
+    }
+    Start-Sleep -Milliseconds 700
+    Get-Process -Name "LocalPeer" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+}
+Get-Process -Name "localpeerd" -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and $_.Path.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase)
+} | Stop-Process -Force -ErrorAction SilentlyContinue
 
 Write-Host "Installing LocalPeer into $installDir ..." -ForegroundColor Cyan
 Copy-Item $exeSource (Join-Path $installDir "LocalPeer.exe") -Force
@@ -47,6 +67,7 @@ if (-not (Test-Path $companionSource)) {
 }
 if (Test-Path $companionSource) {
     $companionDest = Join-Path $installDir "browser-companion"
+    if (Test-Path $companionDest) { Remove-Item -Recurse -Force $companionDest }
     New-Item -ItemType Directory -Path $companionDest -Force | Out-Null
     Copy-Item (Join-Path $companionSource "*") $companionDest -Recurse -Force
 }
@@ -96,12 +117,31 @@ Set-ItemProperty -Path $protoKey -Name "(default)" -Value "URL:LocalPeer P2P Pro
 Set-ItemProperty -Path $protoKey -Name "URL Protocol" -Value ""
 Set-ItemProperty -Path "$protoKey\shell\open\command" -Name "(default)" -Value "`"$installedExe`" `"%1`""
 
+# Derive DisplayVersion dynamically from the binary or companion manifest / Cargo.toml
+# so Windows Settings -> Installed Apps never shows a stale hardcoded version string.
+$displayVersion = (Get-Item $installedExe).VersionInfo.ProductVersion
+if ([string]::IsNullOrWhiteSpace($displayVersion)) {
+    $manifestPath = Join-Path $installDir "browser-companion\manifest.json"
+    if (Test-Path $manifestPath) {
+        try { $displayVersion = (Get-Content $manifestPath -Raw | ConvertFrom-Json).version } catch {}
+    }
+}
+if ([string]::IsNullOrWhiteSpace($displayVersion)) {
+    $cargoToml = Join-Path $sourceDir "..\Cargo.toml"
+    if (Test-Path $cargoToml) {
+        $m = Select-String -Path $cargoToml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($m) { $displayVersion = $m.Matches[0].Groups[1].Value }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($displayVersion)) { $displayVersion = "0.6.9" }
+
 # Register clean per-user entry in Windows Settings -> Installed Apps.
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalPeer"
 New-Item -Path $uninstallKey -Force | Out-Null
 $uninstallScript = Join-Path $installDir "Uninstall-LocalPeer.ps1"
 Set-ItemProperty -Path $uninstallKey -Name "DisplayName" -Value "LocalPeer"
-Set-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "0.4.1"
+Set-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value $displayVersion
+Set-ItemProperty -Path $uninstallKey -Name "DisplayIcon" -Value "$installedExe,0"
 Set-ItemProperty -Path $uninstallKey -Name "Publisher" -Value "LocalPeer Open-Source Project"
 Set-ItemProperty -Path $uninstallKey -Name "InstallLocation" -Value $installDir
 Set-ItemProperty -Path $uninstallKey -Name "URLInfoAbout" -Value "https://ricafort.github.io/LocalPeer"

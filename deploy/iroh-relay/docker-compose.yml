@@ -1,37 +1,37 @@
-# Self-Hosted LocalPeer `iroh-relay` Server (1-Click Stateless NAT-Fallback Relay)
+# Self-Hosted LocalPeer `iroh-relay 1.5` Server (Stateless NAT-Fallback Relay)
 #
 # Why run your own `iroh-relay`:
 # ~85-90% of LocalPeer peers connect directly peer-to-peer over UDP/QUIC. The remaining
-# ~10-15% behind strict corporate firewalls or symmetric CGNAT route encrypted packets
-# through a stateless `iroh-relay`. Hosting your own relay on a $10-$20/mo Hetzner/OVH
-# box gives your community or company dedicated bandwidth without ever relying on n0's
-# rate-limited public test relays.
+# ~10-15% behind strict corporate firewalls or symmetric CGNAT route end-to-end encrypted
+# packets through a stateless `iroh-relay`. Hosting your own relay on a $5-$20/mo VPS gives
+# your community dedicated bandwidth without relying on public test relays.
 #
 # Quick start:
-#   RELAY_DOMAIN=relay.yourcompany.com docker compose up -d
-# Then paste `https://relay.yourcompany.com` into LocalPeer Studio -> 6. Customization ->
-# Network Scale (Custom iroh-relay), or pass `--relay-url https://relay.yourcompany.com`.
+#   1. cp iroh-relay.toml.example iroh-relay.toml
+#   2. Edit `hostname` and `contact` in `iroh-relay.toml` (ensure ports 80/tcp, 443/tcp, 7842/udp are open).
+#   3. docker compose up -d
+#   4. Paste `https://relay.yourcompany.com` into LocalPeer Studio -> 6. Customization ->
+#      Network Scale (Custom iroh-relay), or pass `--relay-url https://relay.yourcompany.com`.
 
 services:
   iroh-relay:
-    image: n0computer/iroh-relay:latest
+    # Pin to the verified `iroh-relay 1.5` release matching LocalPeer's `iroh 1.5` workspace baseline.
+    image: n0computer/iroh-relay:v1.5.0
     container_name: localpeer-iroh-relay
+    init: true
+    stop_grace_period: 15s
     restart: unless-stopped
+    command:
+      - "--config-path"
+      - "/etc/iroh-relay/config.toml"
     ports:
-      - "80:80"
-      - "443:443"
-      - "3478:3478/udp"
-      - "127.0.0.1:9090:9090"
-    environment:
-      - IROH_RELAY_ENABLE_RELAY=true
-      - IROH_RELAY_ENABLE_QUIC_ADDR_DISCOVERY=true
-      - IROH_RELAY_HTTP_BIND_ADDR=0.0.0.0:80
-      - IROH_RELAY_HTTPS_BIND_ADDR=0.0.0.0:443
-      - IROH_RELAY_QUIC_BIND_ADDR=0.0.0.0:3478
-      - IROH_RELAY_TLS_CERT_MODE=lets_encrypt
-      - IROH_RELAY_TLS_HOSTNAME=${RELAY_DOMAIN:?Set RELAY_DOMAIN=relay.yourdomain.com}
-      - IROH_RELAY_METRICS_ADDR=0.0.0.0:9090
+      - "80:80/tcp"
+      - "443:443/tcp"
+      # `iroh-relay 1.5` QUIC address discovery port (7842/udp; replaces legacy STUN 3478/udp).
+      - "7842:7842/udp"
+      - "127.0.0.1:9090:9090/tcp"
     volumes:
+      - ./iroh-relay.toml:/etc/iroh-relay/config.toml:ro
       - iroh_relay_certs:/var/lib/iroh-relay/certs
 
 volumes:

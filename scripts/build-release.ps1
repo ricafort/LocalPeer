@@ -1,30 +1,33 @@
 # Builds optimized Windows release binaries and packages a zero-terminal portable bundle
 # including LocalPeer.exe, localpeerd.exe, the MV3 YouTube Lifeboat Browser Companion,
-# and SHA256SUMS.txt verification checksums.
+# and BOM-free SHA256SUMS.txt verification checksums.
 # Usage: .\scripts\build-release.ps1
 $ErrorActionPreference = "Stop"
 
-Write-Host "Building optimized release binaries (localpeer-app + localpeerd)..." -ForegroundColor Cyan
-cargo build --release -p localpeer-app -p localpeerd
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Push-Location $repoRoot
+try {
+    Write-Host "Building optimized release binaries (localpeer-app + localpeerd)..." -ForegroundColor Cyan
+    cargo build --release -p localpeer-app -p localpeerd
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$stage = Join-Path $PSScriptRoot "..\dist\LocalPeer-windows-x86_64"
-$zipPath = Join-Path $PSScriptRoot "..\dist\LocalPeer-windows-x86_64.zip"
-$checksumPath = Join-Path $PSScriptRoot "..\dist\SHA256SUMS.txt"
+    $stage = Join-Path $repoRoot "dist\LocalPeer-windows-x86_64"
+    $zipPath = Join-Path $repoRoot "dist\LocalPeer-windows-x86_64.zip"
+    $checksumPath = Join-Path $repoRoot "dist\SHA256SUMS.txt"
 
-if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Path $stage -Force | Out-Null
-New-Item -ItemType Directory -Path (Join-Path $stage "browser-companion") -Force | Out-Null
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $stage "browser-companion") -Force | Out-Null
 
-Copy-Item "target\release\localpeer-app.exe" (Join-Path $stage "LocalPeer.exe")
-Copy-Item "target\release\localpeerd.exe" (Join-Path $stage "localpeerd.exe")
-Copy-Item "scripts\install-localpeer.ps1" (Join-Path $stage "Install-LocalPeer.ps1")
-Copy-Item "scripts\uninstall-localpeer.ps1" (Join-Path $stage "Uninstall-LocalPeer.ps1")
-Copy-Item "LICENSE-MIT" (Join-Path $stage "LICENSE-MIT")
-Copy-Item "LICENSE-APACHE" (Join-Path $stage "LICENSE-APACHE")
-Copy-Item "extensions\browser-companion\*" (Join-Path $stage "browser-companion") -Recurse
+    Copy-Item (Join-Path $repoRoot "target\release\localpeer-app.exe") (Join-Path $stage "LocalPeer.exe")
+    Copy-Item (Join-Path $repoRoot "target\release\localpeerd.exe") (Join-Path $stage "localpeerd.exe")
+    Copy-Item (Join-Path $repoRoot "scripts\install-localpeer.ps1") (Join-Path $stage "Install-LocalPeer.ps1")
+    Copy-Item (Join-Path $repoRoot "scripts\uninstall-localpeer.ps1") (Join-Path $stage "Uninstall-LocalPeer.ps1")
+    Copy-Item (Join-Path $repoRoot "LICENSE-MIT") (Join-Path $stage "LICENSE-MIT")
+    Copy-Item (Join-Path $repoRoot "LICENSE-APACHE") (Join-Path $stage "LICENSE-APACHE")
+    Copy-Item (Join-Path $repoRoot "extensions\browser-companion\*") (Join-Path $stage "browser-companion") -Recurse
 
-$readme = @'
+    $readme = @'
 LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable + 1-Click Installer)
 ========================================================================================
 
@@ -49,13 +52,19 @@ LocalPeer — Sovereign Peer-to-Peer Video & Studio (Windows Portable + 1-Click 
 4. Headless 24/7 Seedbox CLI:
    `localpeerd.exe --vault .\seedbox start --pin-budget-gb 50 --mirror <YOUR_CHANNEL_ID>`
 '@
-Set-Content -Path (Join-Path $stage "README-QUICKSTART.txt") -Value $readme -Encoding UTF8
+    # Why UTF8Encoding($false): Windows PowerShell 5.1's `Set-Content -Encoding UTF8` writes a
+    # UTF-8 BOM (`EF BB BF`) which breaks Linux/macOS `sha256sum -c` / `shasum -a 256` parsers.
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $stage "README-QUICKSTART.txt"), $readme, $utf8NoBom)
 
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path "$stage\*" -DestinationPath $zipPath
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    Compress-Archive -Path "$stage\*" -DestinationPath $zipPath
 
-$hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-Set-Content -Path $checksumPath -Value "$hash  LocalPeer-windows-x86_64.zip" -Encoding UTF8
+    $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText($checksumPath, "$hash  LocalPeer-windows-x86_64.zip`n", $utf8NoBom)
 
-Write-Host "Packaged portable release: $zipPath" -ForegroundColor Green
-Write-Host "SHA256: $hash" -ForegroundColor Cyan
+    Write-Host "Packaged portable release: $zipPath" -ForegroundColor Green
+    Write-Host "SHA256: $hash" -ForegroundColor Cyan
+} finally {
+    Pop-Location
+}

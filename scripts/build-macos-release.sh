@@ -59,11 +59,15 @@ fi
 if [ -z "${VERSION}" ]; then
   # Extract `[workspace.package] version = "..."` cleanly without external TOML tools.
   VERSION="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
-  VERSION="${VERSION:-0.4.4}"
+  VERSION="${VERSION:-0.6.9}"
 fi
 
-# Strip any leading "v" so Info.plist CFBundleShortVersionString stays valid semver.
+# Strip any leading "v" and validate semver so Info.plist XML stays strictly well-formed.
 PLIST_VERSION="${VERSION#v}"
+if ! printf '%s' "${PLIST_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
+  echo "Error: invalid version '${VERSION}' for Info.plist (expected semver like 0.6.9)." >&2
+  exit 1
+fi
 
 BIN_DIR="${REPO_ROOT}/target/release"
 if [ -f "${REPO_ROOT}/target/${TARGET}/release/localpeer-app" ]; then
@@ -72,8 +76,10 @@ fi
 
 if [ "${SKIP_BUILD}" -eq 0 ]; then
   echo "==> Building optimized macOS release binaries (${TARGET})..."
-  cargo build --release -p localpeer-app -p localpeerd
-  BIN_DIR="${REPO_ROOT}/target/release"
+  # Pass `--target` explicitly so cross-builds (e.g., x86_64 on Apple Silicon) never
+  # accidentally package a host-architecture binary under the wrong target archive name.
+  cargo build --release --target "${TARGET}" -p localpeer-app -p localpeerd
+  BIN_DIR="${REPO_ROOT}/target/${TARGET}/release"
 fi
 
 APP_BIN="${BIN_DIR}/localpeer-app"
@@ -101,7 +107,8 @@ mkdir -p \
 
 echo "==> Generating clean-room LocalPeer.icns macOS app icon..."
 ICON_WORK="$(mktemp -d)"
-trap 'rm -rf "${ICON_WORK}"' EXIT
+# Clean up temporary icon work and DMG staging directories even if signing/notarization fails mid-run.
+trap 'rm -rf "${ICON_WORK}" "${DMG_STAGE}"' EXIT
 
 # Pure-Python stdlib generator rendering LocalPeer's Obsidian/Cyan/Emerald squircle emblem
 # (matching docs/favicon.svg) directly into an Apple `.icns` container with native PNG
@@ -388,7 +395,40 @@ else
 fi
 sign_binary "${STAGE_DIR}/localpeerd"
 
-# Build drag-to-Applications DMG using native macOS hdiutil.
+# Optional Apple notarization helper (runs automatically when Apple credentials are configured).
+notarize_artifact() {
+  local artifact="$1"
+  if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
+    xcrun notarytool submit "${artifact}" --keychain-profile "${APPLE_NOTARY_PROFILE}" --wait
+  else
+    xcrun notarytool submit "${artifact}" \
+      --apple-id "${APPLE_ID}" \
+      --password "${APPLE_APP_SPECIFIC_PASSWORD}" \
+      --team-id "${APPLE_TEAM_ID}" \
+      --wait
+  fi
+}
+
+WILL_NOTARIZE=0
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && {
+  [ -n "${APPLE_NOTARY_PROFILE:-}" ] || {
+    [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]
+  }
+}; then
+  WILL_NOTARIZE=1
+fi
+
+# Notarize and staple `LocalPeer.app` BEFORE building the `.dmg` so the `.app` embedded inside
+# the disk image carries its stapled Apple notarization ticket for offline Gatekeeper checks.
+if [ "${WILL_NOTARIZE}" -eq 1 ]; then
+  echo "==> Submitting LocalPeer.app for Apple notarization..."
+  APP_NOTARY_ZIP="${ICON_WORK}/LocalPeer-app-notary.zip"
+  ditto -c -k --keepParent "${APP_BUNDLE}" "${APP_NOTARY_ZIP}"
+  notarize_artifact "${APP_NOTARY_ZIP}"
+  xcrun stapler staple "${APP_BUNDLE}"
+fi
+
+# Build drag-to-Applications DMG using native macOS hdiutil (from the signed/stapled bundle).
 echo "==> Creating macOS disk image (${DMG_PATH})..."
 mkdir -p "${DMG_STAGE}"
 cp -R "${APP_BUNDLE}" "${DMG_STAGE}/LocalPeer.app"
@@ -407,31 +447,8 @@ if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
   codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${DMG_PATH}"
 fi
 
-# Optional Apple notarization (runs automatically when Apple credentials are configured in CI/env).
-notarize_artifact() {
-  local artifact="$1"
-  if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
-    xcrun notarytool submit "${artifact}" --keychain-profile "${APPLE_NOTARY_PROFILE}" --wait
-  else
-    xcrun notarytool submit "${artifact}" \
-      --apple-id "${APPLE_ID}" \
-      --password "${APPLE_APP_SPECIFIC_PASSWORD}" \
-      --team-id "${APPLE_TEAM_ID}" \
-      --wait
-  fi
-}
-
-if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && {
-  [ -n "${APPLE_NOTARY_PROFILE:-}" ] || {
-    [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]
-  }
-}; then
-  echo "==> Submitting macOS artifacts for Apple notarization..."
-  APP_NOTARY_ZIP="${ICON_WORK}/LocalPeer-app-notary.zip"
-  ditto -c -k --keepParent "${APP_BUNDLE}" "${APP_NOTARY_ZIP}"
-  notarize_artifact "${APP_NOTARY_ZIP}"
-  xcrun stapler staple "${APP_BUNDLE}"
-
+if [ "${WILL_NOTARIZE}" -eq 1 ]; then
+  echo "==> Submitting macOS .dmg for Apple notarization..."
   notarize_artifact "${DMG_PATH}"
   xcrun stapler staple "${DMG_PATH}"
 else

@@ -5,6 +5,9 @@ services:
   localpeerd:
     build: .
     container_name: localpeer-seedbox
+    # Run tiny init PID 1 so SIGTERM forwards cleanly to `localpeerd` and reaps zombie processes.
+    init: true
+    stop_grace_period: 30s
     restart: unless-stopped
     volumes:
       - localpeer_vault:/data

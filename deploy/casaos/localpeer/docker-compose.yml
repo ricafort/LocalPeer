@@ -1,9 +1,14 @@
 name: localpeer
 services:
   localpeer:
-    image: ghcr.io/ricafort/localpeerd:0.6.3
+    image: ghcr.io/ricafort/localpeerd:0.6.9
     container_name: localpeer-seedbox
-    user: "1000:1000"
+    # Why user 0:0 here: CasaOS auto-creates `/DATA/AppData/$AppID/vault` as root:root on first boot.
+    # Our `/usr/local/bin/docker-entrypoint.sh` fixes `/data` ownership to 1000:1000 and immediately
+    # drops privileges via `setpriv` before exec'ing `localpeerd` (so `localpeerd` never runs as root).
+    user: "0:0"
+    init: true
+    stop_grace_period: 30s
     restart: unless-stopped
     network_mode: bridge
     deploy:
@@ -81,11 +86,11 @@ x-casaos:
   port_map: "4780"
   scheme: http
   index: /
-  version: "0.6.3"
-  update_at: "2026-12-02"
+  version: "0.6.9"
+  update_at: "2026-12-03"
   release_notes:
     en_US: |-
-      - Initial official CasaOS / ZimaOS release (`v0.6.3`, multi-arch `amd64` + `arm64`).
+      - Hardened CasaOS / ZimaOS release (`v0.6.9`, multi-arch `amd64` + `arm64`) with automatic first-boot `/data` permissions handling + immediate non-root privilege drop (`UID 1000`).
       - Zero-SSH environment variable configuration (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`).
       - Built-in read-only HTML5 watch portal, seedbox onboarding page, `/health` JSON endpoint, `/rss.xml`, ActivityPub discovery, and Honest 3-Tier privacy-preserving view analytics.
   website: "https://ricafort.github.io/LocalPeer/"

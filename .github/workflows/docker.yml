@@ -34,8 +34,10 @@ jobs:
 
       - name: Compute lowercase image name
         id: image
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          IMAGE=$(echo "ghcr.io/${{ github.repository_owner }}/localpeerd" | tr '[:upper:]' '[:lower:]')
+          IMAGE=$(printf 'ghcr.io/%s/localpeerd' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')
           echo "name=${IMAGE}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -53,10 +55,12 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ steps.image.outputs.name }}
+          # Only advance `:latest` on stable `v*` release tags (never prereleases or branch dispatches).
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+            type=sha,prefix=sha-,enable=${{ !startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push platform image by digest
         id: build
@@ -70,10 +74,11 @@ jobs:
           cache-to: type=gha,mode=max,scope=localpeerd-${{ matrix.arch }}
 
       - name: Export platform image digest
+        env:
+          BUILD_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${BUILD_DIGEST#sha256:}"
 
       - name: Upload platform image digest
         uses: actions/upload-artifact@v4
@@ -91,8 +96,10 @@ jobs:
     steps:
       - name: Compute lowercase image name
         id: image
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          IMAGE=$(echo "ghcr.io/${{ github.repository_owner }}/localpeerd" | tr '[:upper:]' '[:lower:]')
+          IMAGE=$(printf 'ghcr.io/%s/localpeerd' "${REPO_OWNER}" | tr '[:upper:]' '[:lower:]')
           echo "name=${IMAGE}" >> "$GITHUB_OUTPUT"
 
       - name: Download platform image digests
@@ -117,10 +124,12 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ steps.image.outputs.name }}
+          # Only advance `:latest` on stable `v*` release tags (never prereleases or branch dispatches).
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+            type=sha,prefix=sha-,enable=${{ !startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Create and push multi-arch manifest
         env:

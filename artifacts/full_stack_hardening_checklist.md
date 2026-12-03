@@ -123,21 +123,21 @@
 
 ---
 
-## Wave 5 — Web Launcher, Installers, CI/CD, Docker & Deploy Manifests
+## Wave 5 — Web Launcher, Installers, CI/CD, Docker & Deploy Manifests — **COMPLETE (`v0.6.9`, 88/88 offline tests)**
 
 ### P0 — Critical Security
-- [ ] **W5-P0-1 · Fail-Closed SHA-256 Verification & `--version` Validation in `scripts/install-macos.sh`** — `scripts/install-macos.sh:25-126`.
-- [ ] **W5-P0-2 · Fix `?m=` URL Allowlist Bypass (`http://127.0.0.1:@evil`) + `preload="none"` + CSP & `no-referrer` in `docs/index.html`** — `docs/index.html:1-9, 321, 558-571`.
-- [ ] **W5-P0-3 · Scope Minimal Per-Job `GITHUB_TOKEN` Permissions, Eliminate `${{ }}` Shell Injection & Always Delete `dev-id.p12`** — `.github/workflows/{ci,release,docker}.yml`.
+- [x] **W5-P0-1 · Fail-Closed SHA-256 Verification & `--version` Validation in `scripts/install-macos.sh`** — `scripts/install-macos.sh`.
+- [x] **W5-P0-2 · Fix `?m=` URL Allowlist Bypass (`http://127.0.0.1:@evil`) + `preload="none"` + CSP & `no-referrer` in `docs/index.html`** — `docs/index.html`.
+- [x] **W5-P0-3 · Scope Minimal Per-Job `GITHUB_TOKEN` Permissions, Eliminate `${{ }}` Shell Injection & Always Delete `dev-id.p12`** — `.github/workflows/{ci,release,docker}.yml`.
 
 ### P1 — Functional Bugs in CI, Docker, Installers & Deploy
-- [ ] **W5-P1-1 · Fix `sync-release-notes.yml` Wiping `SHA256SUMS.txt` From Every Published Release** — `.github/workflows/sync-release-notes.yml:25-37`.
-- [ ] **W5-P1-2 · Rewrite `deploy/iroh-relay/docker-compose.yml` for Actual `iroh-relay 1.5` TOML Config & Port `7842/udp`** — `deploy/iroh-relay/`.
-- [ ] **W5-P1-3 · Add `.dockerignore`, Fix CasaOS `/data` First-Boot Permissions, Add `init: true`, Guard `:latest` Tag & Update App Store Manifests (`@sha256:` Pin)** — `Dockerfile`, `docker-compose.yml`, `.github/workflows/docker.yml`, `deploy/{umbrel,casaos}/`.
-- [ ] **W5-P1-4 · Fix Windows & macOS Installers, Uninstaller & Release Builder Bugs** — `scripts/{install-localpeer.ps1,uninstall-localpeer.ps1,install-macos.sh,uninstall-macos.sh,build-macos-release.sh,build-release.ps1,package-extension.ps1}`.
-- [ ] **W5-P1-5 · Fix `docs/index.html` `hashchange`, Second `?` Parsing, Concurrent Port Probe, `channel_id` Check & Stale `v0.4` Label** — `docs/index.html:394-601`.
-- [ ] **W5-P1-6 · Dedicated `pages.yml` Trigger + Fix `PREV_TAG` Calculation in `release.yml`** — `.github/workflows/release.yml:184-242`.
-- [ ] **W5-P1-7 · Harden `crates/mock-youtube` (Remove 2 MiB Body Limit, Add `Range:` on 308, Add Unit Tests)** — `crates/mock-youtube/src/lib.rs`.
+- [x] **W5-P1-1 · Fix `sync-release-notes.yml` Wiping `SHA256SUMS.txt` From Every Published Release** — `.github/workflows/sync-release-notes.yml`.
+- [x] **W5-P1-2 · Rewrite `deploy/iroh-relay/docker-compose.yml` for Actual `iroh-relay 1.5` TOML Config & Port `7842/udp`** — `deploy/iroh-relay/{docker-compose.yml,iroh-relay.toml.example}`.
+- [x] **W5-P1-3 · Add `.dockerignore`, Fix CasaOS `/data` First-Boot Permissions, Add `init: true`, Guard `:latest` Tag & Update App Store Manifests (`@sha256:` Pin)** — `.dockerignore`, `Dockerfile`, `docker-compose.yml`, `.github/workflows/docker.yml`, `deploy/{umbrel,casaos}/`.
+- [x] **W5-P1-4 · Fix Windows & macOS Installers, Uninstaller & Release Builder Bugs** — `scripts/{install-localpeer.ps1,uninstall-localpeer.ps1,install-macos.sh,uninstall-macos.sh,build-macos-release.sh,build-release.ps1,package-extension.ps1}`.
+- [x] **W5-P1-5 · Fix `docs/index.html` `hashchange`, Second `?` Parsing, Concurrent Port Probe, `channel_id` Check & Stale `v0.4` Label** — `docs/index.html`.
+- [x] **W5-P1-6 · Dedicated `pages.yml` Trigger + Fix `PREV_TAG` Calculation in `release.yml`** — `.github/workflows/{pages.yml,release.yml}`.
+- [x] **W5-P1-7 · Harden `crates/mock-youtube` (Remove 2 MiB Body Limit, Add `Range:` on 308, Add Unit Tests)** — `crates/mock-youtube/src/lib.rs`.
 
 ---
 

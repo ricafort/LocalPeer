@@ -30,9 +30,14 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "Error: scripts/uninstall-macos.sh is for macOS (Darwin) only." >&2
+  exit 1
+fi
+
 echo "Uninstalling LocalPeer..."
 
-# Stop running LocalPeer instance cleanly.
+# Stop running LocalPeer app instance cleanly before removing the bundle.
 pkill -x "LocalPeer" 2>/dev/null || true
 sleep 0.3 || true
 
@@ -46,6 +51,10 @@ fi
 # Remove installed LocalPeer.app bundle(s).
 for app_path in "/Applications/LocalPeer.app" "${HOME}/Applications/LocalPeer.app"; do
   if [ -d "${app_path}" ]; then
+    if [ ! -w "$(dirname "${app_path}")" ]; then
+      echo "Warning: cannot remove ${app_path} without write permission (re-run with sudo or drag to Trash)." >&2
+      continue
+    fi
     echo "Removing ${app_path}..."
     rm -rf "${app_path}"
   fi

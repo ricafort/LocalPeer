@@ -11,7 +11,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh
-#   ./scripts/install-macos.sh [--version v0.4.4] [--dir ~/Applications] [--no-launch]
+#   ./scripts/install-macos.sh [--version v0.6.9] [--dir ~/Applications] [--no-launch]
 
 set -eu
 
@@ -23,7 +23,7 @@ LAUNCH_AFTER=1
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      VERSION="${2:?--version requires a tag such as v0.4.4}"
+      VERSION="${2:?--version requires a tag such as v0.6.9}"
       shift 2
       ;;
     --dir)
@@ -44,6 +44,15 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+# Validate `--version` strictly against semver tag format so crafted input cannot inject
+# path traversal (`../`) or query parameters into the GitHub Releases download URL.
+if [ -n "${VERSION}" ]; then
+  if ! printf '%s' "${VERSION}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
+    echo "Error: invalid --version '${VERSION}' (expected tag like v0.6.9)." >&2
+    exit 1
+  fi
+fi
 
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "Error: scripts/install-macos.sh is for macOS (Darwin) only." >&2
@@ -67,6 +76,11 @@ if [ -z "${INSTALL_DIR}" ]; then
     INSTALL_DIR="${HOME}/Applications"
     mkdir -p "${INSTALL_DIR}"
   fi
+elif [ "${INSTALL_DIR}" = "/" ]; then
+  echo "Error: refusing to install directly into '/'." >&2
+  exit 1
+else
+  mkdir -p "${INSTALL_DIR}"
 fi
 
 WORK_DIR="$(mktemp -d)"
@@ -110,20 +124,27 @@ if [ -z "${SOURCE_APP}" ]; then
     exit 1
   fi
 
-  # Verify SHA-256 checksum when SHA256SUMS.txt is present on the release.
-  if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${WORK_DIR}/SHA256SUMS.txt" 2>/dev/null; then
-    EXPECTED_SHA="$(awk -v f="${ASSET}" '$2 == f || $2 == "*"f { print $1; exit }' "${WORK_DIR}/SHA256SUMS.txt")"
-    if [ -n "${EXPECTED_SHA}" ]; then
-      ACTUAL_SHA="$(shasum -a 256 "${WORK_DIR}/${ASSET}" | awk '{ print $1 }')"
-      if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
-        echo "Error: SHA-256 mismatch for ${ASSET}!" >&2
-        echo "  Expected: ${EXPECTED_SHA}" >&2
-        echo "  Actual  : ${ACTUAL_SHA}" >&2
-        exit 1
-      fi
-      echo "Verified SHA-256: ${ACTUAL_SHA}"
-    fi
+  # Fail-closed SHA-256 verification: never install an unverified remote tarball.
+  # Strip any CR (`\r`) bytes so Windows-generated checksum files parse identically on macOS.
+  echo "Verifying SHA-256 checksum against ${BASE_URL}/SHA256SUMS.txt..."
+  if ! curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${WORK_DIR}/SHA256SUMS.raw"; then
+    echo "Error: failed to download SHA256SUMS.txt from ${BASE_URL}. Refusing unverified install." >&2
+    exit 1
   fi
+  tr -d '\r' < "${WORK_DIR}/SHA256SUMS.raw" > "${WORK_DIR}/SHA256SUMS.txt"
+  EXPECTED_SHA="$(awk -v f="${ASSET}" '$2 == f || $2 == "*"f { print tolower($1); exit }' "${WORK_DIR}/SHA256SUMS.txt")"
+  if ! printf '%s' "${EXPECTED_SHA}" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "Error: SHA256SUMS.txt did not contain a valid 64-hex SHA-256 entry for ${ASSET}. Refusing unverified install." >&2
+    exit 1
+  fi
+  ACTUAL_SHA="$(shasum -a 256 "${WORK_DIR}/${ASSET}" | awk '{ print tolower($1) }')"
+  if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+    echo "Error: SHA-256 mismatch for ${ASSET}!" >&2
+    echo "  Expected: ${EXPECTED_SHA}" >&2
+    echo "  Actual  : ${ACTUAL_SHA}" >&2
+    exit 1
+  fi
+  echo "Verified SHA-256: ${ACTUAL_SHA}"
 
   tar -xzf "${WORK_DIR}/${ASSET}" -C "${WORK_DIR}"
   EXTRACTED="${WORK_DIR}/LocalPeer-${TARGET}"
@@ -181,8 +202,20 @@ pkill -x "LocalPeer" 2>/dev/null || true
 sleep 0.3 || true
 
 echo "Installing LocalPeer.app into ${APP_DEST}..."
+# Stage alongside target before swapping so an interrupted copy never wipes an existing install.
+APP_STAGE="${INSTALL_DIR}/.LocalPeer.app.installing.$$"
+rm -rf "${APP_STAGE}"
+cp -R "${SOURCE_APP}" "${APP_STAGE}"
 rm -rf "${APP_DEST}"
-cp -R "${SOURCE_APP}" "${APP_DEST}"
+mv "${APP_STAGE}" "${APP_DEST}"
+
+# Bundle `localpeerd` BEFORE clearing xattrs and verifying/signing `LocalPeer.app` so adding
+# the daemon binary never invalidates the bundle's sealed macOS code signature.
+BUNDLED_DAEMON="${APP_DEST}/Contents/MacOS/localpeerd"
+if [ ! -x "${BUNDLED_DAEMON}" ] && [ -n "${SOURCE_DAEMON}" ] && [ -x "${SOURCE_DAEMON}" ]; then
+  cp "${SOURCE_DAEMON}" "${BUNDLED_DAEMON}"
+  chmod +x "${BUNDLED_DAEMON}"
+fi
 
 # Clear any browser-inherited quarantine flags so Gatekeeper never blocks a verified install.
 xattr -cr "${APP_DEST}" 2>/dev/null || true
@@ -199,13 +232,6 @@ if [ -x "${LSREGISTER}" ]; then
 fi
 
 # Expose `localpeerd` CLI for 24/7 headless seedboxes.
-BUNDLED_DAEMON="${APP_DEST}/Contents/MacOS/localpeerd"
-if [ ! -x "${BUNDLED_DAEMON}" ] && [ -n "${SOURCE_DAEMON}" ] && [ -x "${SOURCE_DAEMON}" ]; then
-  cp "${SOURCE_DAEMON}" "${BUNDLED_DAEMON}"
-  chmod +x "${BUNDLED_DAEMON}"
-  xattr -cr "${BUNDLED_DAEMON}" 2>/dev/null || true
-fi
-
 CLI_LINK=""
 if [ -x "${BUNDLED_DAEMON}" ]; then
   if [ -d "/usr/local/bin" ] && [ -w "/usr/local/bin" ]; then
@@ -224,6 +250,7 @@ if [ -z "${SOURCE_COMPANION}" ] && [ -d "${APP_DEST}/Contents/Resources/browser-
   SOURCE_COMPANION="${APP_DEST}/Contents/Resources/browser-companion"
 fi
 if [ -n "${SOURCE_COMPANION}" ] && [ -d "${SOURCE_COMPANION}" ]; then
+  rm -rf "${DATA_DIR}/browser-companion"
   mkdir -p "${DATA_DIR}/browser-companion"
   cp -R "${SOURCE_COMPANION}/." "${DATA_DIR}/browser-companion/"
 fi

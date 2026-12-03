@@ -22,16 +22,37 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
           for f in docs/releases/v*.md; do
             [ -f "$f" ] || continue
             TAG="$(basename "$f" .md)"
             # Only update releases that already exist on GitHub; new tags are created by release.yml.
             if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-              TITLE="$(grep -m1 '^## ' "$f" | sed -E 's/^## //; s/`//g' || true)"
+              TITLE="$(grep -m1 -E '^#{1,2} ' "$f" | sed -E 's/^#{1,2}[[:space:]]+//; s/`//g' || true)"
+              NOTES_OUT="${WORK_DIR}/${TAG}-notes.md"
+              cp "$f" "${NOTES_OUT}"
+
+              # Preserve `SHA256SUMS.txt` checksums on synced releases so editing prose notes
+              # never wipes the cryptographic asset hashes attached by `release.yml`.
+              if ! grep -q "SHA256SUMS.txt" "${NOTES_OUT}"; then
+                SUMS_FILE="${WORK_DIR}/${TAG}-SHA256SUMS.txt"
+                rm -f "${SUMS_FILE}"
+                if gh release download "$TAG" --repo "${GITHUB_REPOSITORY}" -p "SHA256SUMS.txt" -O "${SUMS_FILE}" 2>/dev/null && [ -s "${SUMS_FILE}" ]; then
+                  {
+                    echo ""
+                    echo "### Verification Checksums (\`SHA256SUMS.txt\`)"
+                    echo '```text'
+                    cat "${SUMS_FILE}"
+                    echo '```'
+                  } >> "${NOTES_OUT}"
+                fi
+              fi
+
               if [ -n "$TITLE" ]; then
-                gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --notes-file "$f"
+                gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --notes-file "${NOTES_OUT}"
               else
-                gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" --notes-file "$f"
+                gh release edit "$TAG" --repo "${GITHUB_REPOSITORY}" --notes-file "${NOTES_OUT}"
               fi
               echo "Synced release notes for ${TAG}"
             fi

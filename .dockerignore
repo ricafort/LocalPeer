@@ -1,0 +1,19 @@
+# Keep Docker build context lean and avoid sending local build caches, VCS history,
+# release bundles, or docs into the Rust builder stage.
+.git
+.gitignore
+.github
+.agents
+target
+apps/localpeer-app/target
+dist
+artifacts
+docs
+extensions
+scripts
+deploy
+*.zip
+*.dmg
+*.tar.gz
+*.xpi
+*.log
