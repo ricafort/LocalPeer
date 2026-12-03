@@ -96,8 +96,8 @@ pub const STUDIO_APP_JS: &str = include_str!("../ui/assets/app.js");
 /// Public privacy-preserving GitHub Pages deep-link launcher base URL.
 pub(crate) const SHARE_LINK_BASE: &str = "https://ricafort.github.io/LocalPeer/#watch/";
 
-/// Maximum image upload/fetch size (5 MiB) for thumbnails, avatars, and channel banners.
-pub(crate) const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum image upload/fetch size (10 MiB) for thumbnails, avatars, and channel banners.
+pub(crate) const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Maximum `.vtt` caption upload/fetch size (2 MiB).
 pub(crate) const MAX_CAPTION_BYTES: usize = 2 * 1024 * 1024;

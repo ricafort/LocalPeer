@@ -1026,6 +1026,47 @@
       setUploadStep(1);
     });
 
+    // Automatically downscale & re-encode oversized thumbnails/avatars/banners (e.g. 4K PNGs > 3.5 MB)
+    // to crisp JPEG before uploading so creators never hit the server's 10 MB image cap and P2P viewers
+    // fetch lightweight ~200 KB cover cards instead of multi-megabyte raw PNGs.
+    async function prepareImageForUpload(blob, opts = {}) {
+      if (!blob) return blob;
+      const maxWidth = opts.maxWidth || 1920;
+      const maxHeight = opts.maxHeight || 1080;
+      const maxBytes = opts.maxBytes || (3.5 * 1024 * 1024);
+      if (blob.size <= maxBytes) return blob;
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("Could not decode image for optimization"));
+          el.src = objectUrl;
+        });
+        const scale = Math.min(1, maxWidth / (img.naturalWidth || 1), maxHeight / (img.naturalHeight || 1));
+        const w = Math.max(1, Math.round((img.naturalWidth || maxWidth) * scale));
+        const h = Math.max(1, Math.round((img.naturalHeight || maxHeight) * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return blob;
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        for (const q of [0.9, 0.82, 0.72]) {
+          const encoded = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", q));
+          if (encoded && encoded.size <= maxBytes) return encoded;
+          if (encoded && q === 0.72) return encoded;
+        }
+        return blob;
+      } catch (_) {
+        return blob;
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
+
     function uploadBinaryWithProgress(url, blob, onProgress) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
@@ -1073,18 +1114,25 @@
             }
           );
           serverFilePath = up.path;
+          // Remember staged path so retrying after any downstream error does not duplicate the video upload.
+          manualFilePath = up.path;
+          selectedFile = null;
         }
 
         let serverThumbPath = null;
         if (selectedThumbBlob) {
           fill.style.width = "80%";
-          const tRes = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=thumb.jpg`, selectedThumbBlob);
+          out.textContent = "Uploading thumbnail...";
+          const optimizedThumb = await prepareImageForUpload(selectedThumbBlob, { maxWidth: 1920, maxHeight: 1080 });
+          const thumbName = optimizedThumb.type === "image/png" ? "thumb.png" : "thumb.jpg";
+          const tRes = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${thumbName}`, optimizedThumb);
           serverThumbPath = tRes.path;
         }
 
         let serverVttPath = generatedVttPath;
         if (vttFile) {
           fill.style.width = "86%";
+          out.textContent = "Uploading captions...";
           const vRes = await uploadBinaryWithProgress(`/api/upload-caption?filename=${encodeURIComponent(vttFile.name)}`, vttFile);
           serverVttPath = vRes.path;
         }
@@ -1205,7 +1253,8 @@
       try {
         let thumbnail_path = null;
         if (thumbFile) {
-          const up = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(thumbFile.name)}`, thumbFile);
+          const optThumb = await prepareImageForUpload(thumbFile, { maxWidth: 1920, maxHeight: 1080 });
+          const up = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(thumbFile.name)}`, optThumb);
           thumbnail_path = up.path;
         }
         const res = await fetch("/api/creations/update", {
@@ -2031,11 +2080,13 @@
       try {
         let avatar_path = null, banner_path = null;
         if (avatarFile) {
-          const r = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(avatarFile.name)}`, avatarFile);
+          const optAvatar = await prepareImageForUpload(avatarFile, { maxWidth: 512, maxHeight: 512 });
+          const r = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(avatarFile.name)}`, optAvatar);
           avatar_path = r.path;
         }
         if (bannerFile) {
-          const r = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(bannerFile.name)}`, bannerFile);
+          const optBanner = await prepareImageForUpload(bannerFile, { maxWidth: 2560, maxHeight: 1024 });
+          const r = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(bannerFile.name)}`, optBanner);
           banner_path = r.path;
         }
         // Preserve non-fiat / non-bolt12 payment methods (e.g., Monero or additional crypto links)

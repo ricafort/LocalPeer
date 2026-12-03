@@ -711,7 +711,22 @@ pub(crate) async fn save_bounded_upload(
                 if total_bytes > max_bytes {
                     drop(file);
                     let _ = tokio::fs::remove_file(&dest).await;
-                    return (StatusCode::PAYLOAD_TOO_LARGE, "uploaded file exceeds size limit")
+                    // Drain a bounded tail of the incoming HTTP/1.1 body before replying 413 so
+                    // Hyper does not tear down the loopback socket with TCP RST mid-upload (which
+                    // makes browsers fire `xhr.onerror` / "Upload network error" and hide the 413).
+                    let mut drained = total_bytes;
+                    let drain_cap = max_bytes.saturating_add(32 * 1024 * 1024);
+                    while drained < drain_cap {
+                        match stream.next().await {
+                            Some(Ok(extra)) => drained = drained.saturating_add(extra.len()),
+                            _ => break,
+                        }
+                    }
+                    let limit_mb = (max_bytes / (1024 * 1024)).max(1);
+                    return (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!("uploaded file exceeds the {limit_mb} MB size limit"),
+                    )
                         .into_response();
                 }
                 if let Err(e) = file.write_all(&bytes).await {

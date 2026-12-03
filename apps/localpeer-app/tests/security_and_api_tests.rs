@@ -1604,6 +1604,21 @@ async fn wave3_p0_security_xss_dns_rebinding_csrf_pna_family_pin_lan_and_gracefu
     );
 
     // 8. W3-P1-2 + W3-P0-6: Imported subscriptions persist across graceful shutdown & restart!
+    // Also verify oversized thumbnail uploads drain cleanly and return HTTP 413 (not TCP RST).
+    let oversized_thumb = vec![0x42u8; (10 * 1024 * 1024) + 65_536];
+    let oversized_resp = client
+        .post(format!("{base}/api/upload-thumbnail?filename=huge.png"))
+        .body(oversized_thumb)
+        .send()
+        .await
+        .expect("oversized thumbnail must receive clean HTTP 413 instead of TCP reset");
+    assert_eq!(oversized_resp.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    let oversized_msg = oversized_resp.text().await.unwrap();
+    assert!(
+        oversized_msg.contains("10 MB"),
+        "413 body should explain the 10 MB image cap: {oversized_msg}"
+    );
+
     let imp = client
         .post(format!("{base}/api/import-subscriptions"))
         .json(&serde_json::json!({
@@ -1694,6 +1709,8 @@ fn wave4_ui_navigation_persistence_and_firefox_mv3_companion_invariants() {
     // W4-P1-8: loadCreation race guard & livePollInFlight overlap guard.
     assert!(ui_js.contains("const mySeq = ++loadCreationSeq;"));
     assert!(ui_js.contains("if (!watchingLive || livePollInFlight) return;"));
+    // Auto-optimize oversized thumbnails/avatars/banners before upload so 4K PNGs never hit 413.
+    assert!(ui_js.contains("async function prepareImageForUpload("));
 
     // W4-P1-2: Firefox MV3 Promise API, 4780..4795 scan, channel_id verification, and dynamic timestamp.
     let bg_js = include_str!("../../../extensions/browser-companion/background.js");
