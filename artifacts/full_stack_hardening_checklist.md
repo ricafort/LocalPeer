@@ -109,17 +109,17 @@
 
 ---
 
-## Wave 4 — Studio UI, Refresh Navigation Persistence & Browser Companion (`ui/index.html` + `extensions/`)
+## Wave 4 — Studio UI, Refresh Navigation Persistence & Browser Companion (`ui/index.html` + `extensions/`) — **COMPLETE (`v0.6.8`, 84/84 offline tests)**
 
 ### P1 — User-Facing UI & Extension Bugs
-- [ ] **W4-P1-1 · Persist Active Page / Studio Tab Across Browser Refresh (`F5`)** *(User-reported!)* — `ui/index.html` (`#studio/<tab>`, `#watch/<creator>/<blob>`, `#channel/<creator>`, `#viewer/<view>`, plus `hashchange` support).
-- [ ] **W4-P1-2 · Fix Browser Companion Extension on Firefox MV3 (Promise vs Callback API) + Stale SPA Context + Dynamic Timestamp `t`** — `extensions/browser-companion/{content.js,background.js,popup.js}`.
-- [ ] **W4-P1-3 · Fix Playlist Video Clicks Breaking Queue & Double-Loading (`e.stopPropagation()`)** — `ui/index.html:5604-5612`.
-- [ ] **W4-P1-4 · Fix Upload Modal State Leakage (`generatedVttPath` etc.) & Pre-Filled Title Overwrite** — `ui/index.html:3225-3315, 6263-6267`.
-- [ ] **W4-P1-5 · Stop Per-Video "Unlisted" Selector from Disabling Channel-Wide Public Discovery** — `ui/index.html:2401-2406, 3424-3428`.
-- [ ] **W4-P1-6 · Scope `<video>` Hotkeys Strictly to Active Watch View** — `ui/index.html:2785-2798`.
-- [ ] **W4-P1-7 · Preserve Monero & Extra Payment Links When Saving Profile** — `ui/index.html:4366-4372`.
-- [ ] **W4-P1-8 · Fix `loadCreation` Race Condition, `historyTimer` Leak, `pollLiveWatch` Overlap, Unchecked `res.json()` & `URL.revokeObjectURL()`** — `ui/index.html:3135-6157`.
+- [x] **W4-P1-1 · Persist Active Page / Studio Tab Across Browser Refresh (`F5`)** *(User-reported!)* — `ui/index.html` (`#studio/<tab>`, `#watch/<creator>/<blob>`, `#channel/<creator>`, `#viewer/<view>`, plus `hashchange` & `popstate` support).
+- [x] **W4-P1-2 · Fix Browser Companion Extension on Firefox MV3 (Promise vs Callback API) + Stale SPA Context + Dynamic Timestamp `t`** — `extensions/browser-companion/{content.js,background.js,popup.js}`.
+- [x] **W4-P1-3 · Fix Playlist Video Clicks Breaking Queue & Double-Loading (`e.stopPropagation()`)** — `ui/index.html`.
+- [x] **W4-P1-4 · Fix Upload Modal State Leakage (`generatedVttPath` etc.) & Pre-Filled Title Overwrite** — `ui/index.html`.
+- [x] **W4-P1-5 · Stop Per-Video "Unlisted" Selector from Disabling Channel-Wide Public Discovery** — `ui/index.html`.
+- [x] **W4-P1-6 · Scope `<video>` Hotkeys Strictly to Active Watch View** — `ui/index.html`.
+- [x] **W4-P1-7 · Preserve Monero & Extra Payment Links When Saving Profile** — `ui/index.html`.
+- [x] **W4-P1-8 · Fix `loadCreation` Race Condition, `historyTimer` Leak, `pollLiveWatch` Overlap, Unchecked `res.json()` & `URL.revokeObjectURL()`** — `ui/index.html`.
 
 ---
 

@@ -1,13 +1,14 @@
 // LocalPeer Companion — MV3 Background Service Worker (Chrome / Brave / Edge / Firefox)
 // Routes strictly read-only probes to the user's loopback LocalPeer desktop node
-// (ports 4780..4783) with zero central servers, zero YouTube API calls, and zero telemetry.
+// (ports 4780..4795) with zero central servers, zero YouTube API calls, and zero telemetry.
 
-const CANDIDATE_PORTS = [4780, 4781, 4782, 4783];
+const CANDIDATE_PORTS = Array.from({ length: 16 }, (_, i) => 4780 + i);
 let cachedPort = 4780;
 
-const extApi = typeof browser !== "undefined" ? browser : chrome;
+const isFirefoxPromiseApi = typeof browser !== "undefined" && Boolean(browser?.runtime?.onMessage);
+const extApi = isFirefoxPromiseApi ? browser : chrome;
 
-async function fetchJsonWithTimeout(url, timeoutMs = 1200) {
+async function fetchJsonWithTimeout(url, timeoutMs = 1000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -34,7 +35,8 @@ async function queryLoopbackResolve(port, params) {
   const data = await fetchJsonWithTimeout(
     `http://127.0.0.1:${port}/api/resolve-youtube?${qs.toString()}`
   );
-  if (!data) return null;
+  // Require expected LocalPeer response shape so unrelated local servers on 478x are skipped.
+  if (!data || typeof data.matched !== "boolean") return null;
   cachedPort = port;
   return { port, ...data };
 }
@@ -52,7 +54,13 @@ async function probeLocalPeerHealth() {
   const ordered = [cachedPort, ...CANDIDATE_PORTS.filter((p) => p !== cachedPort)];
   for (const port of ordered) {
     const data = await fetchJsonWithTimeout(`http://127.0.0.1:${port}/api/health`);
-    if (data && data.ok !== false) {
+    // Verify `channel_id` (64-char hex) so unrelated services returning HTTP 200 are never misidentified.
+    if (
+      data &&
+      data.ok !== false &&
+      typeof data.channel_id === "string" &&
+      /^[a-f0-9]{64}$/i.test(data.channel_id)
+    ) {
       cachedPort = port;
       return { online: true, port, app_url: `http://127.0.0.1:${port}/`, ...data };
     }
@@ -60,14 +68,22 @@ async function probeLocalPeerHealth() {
   return { online: false, app_url: "http://127.0.0.1:4780/" };
 }
 
+// Dual-compatible MV3 message handler: returns a Promise directly on Firefox (`browser.*`),
+// and uses `sendResponse` + `return true` on Chromium (`chrome.*`).
 extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  let promise = null;
   if (msg?.type === "LOCALPEER_RESOLVE_YOUTUBE") {
-    resolveOnLocalPeer(msg.payload || {}).then(sendResponse);
-    return true;
+    promise = resolveOnLocalPeer(msg.payload || {});
+  } else if (msg?.type === "LOCALPEER_HEALTH") {
+    promise = probeLocalPeerHealth();
   }
-  if (msg?.type === "LOCALPEER_HEALTH") {
-    probeLocalPeerHealth().then(sendResponse);
-    return true;
+  if (!promise) return false;
+
+  if (isFirefoxPromiseApi) {
+    return promise;
   }
-  return false;
+  promise
+    .then(sendResponse)
+    .catch(() => sendResponse({ offline: true, online: false }));
+  return true;
 });

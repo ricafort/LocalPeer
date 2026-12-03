@@ -2398,10 +2398,10 @@
               <!-- Step 3 -->
               <div id="upload-step-3" style="display:none">
                 <div class="field">
-                  <label>Visibility</label>
+                  <label>Channel Discovery Note</label>
                   <select id="pub-visibility">
-                    <option value="public" selected>Public — Searchable by title, @handle &amp; #topics on LocalPeer</option>
-                    <option value="unlisted">Unlisted — Only people with your link can watch</option>
+                    <option value="public" selected>Standard — Respects your channel's Discovery setting (Studio → Customization)</option>
+                    <option value="unlisted">Direct Link Only — Keep your channel setting unchanged; share link directly</option>
                   </select>
                 </div>
                 <div class="field">
@@ -2473,23 +2473,81 @@
     let detectedDurationMs = null;
     let editorTags = [];
     let historyTimer = null;
+    let loadCreationSeq = 0;
+    let livePollInFlight = false;
+    let previewVideoObjectUrl = null;
+    let thumbPreviewObjectUrl = null;
+    let isRestoringRoute = false;
 
-    function setMode(studio) {
+    const STUDIO_TABS = new Set(["dashboard", "content", "live-studio", "analytics", "community", "earn", "settings"]);
+    const VIEWER_TABS = new Set(["discover", "subscriptions", "history", "watchlater", "liked", "playlists"]);
+
+    function setRouteHash(nextHash, replace = false) {
+      if (isRestoringRoute || !nextHash) return;
+      const normalized = nextHash.startsWith("#") ? nextHash : "#" + nextHash;
+      if (window.location.hash === normalized) return;
+      // Preserve clean URL path without stale `?watch=` / `?channel=` query params when user navigates away.
+      const basePath = window.location.pathname || "/";
+      try {
+        if (replace) history.replaceState(null, "", basePath + normalized);
+        else history.pushState(null, "", basePath + normalized);
+      } catch (_) {
+        window.location.hash = normalized;
+      }
+    }
+
+    function applyModeChrome(studio) {
       isStudioMode = studio;
       document.getElementById("nav-viewer-mode").style.display = studio ? "none" : "block";
       document.getElementById("nav-studio-mode").style.display = studio ? "block" : "none";
       document.getElementById("mode-badge").style.display = studio ? "inline-block" : "none";
       document.getElementById("btn-mode-toggle").textContent = studio ? "Back to Viewer" : "Studio";
-      switchTab(studio ? "dashboard" : "discover");
     }
 
-    function switchTab(tab) {
+    function setMode(studio, targetTab = null, opts = {}) {
+      applyModeChrome(studio);
+      switchTab(targetTab || (studio ? "dashboard" : "discover"), opts);
+    }
+
+    function switchTab(tab, opts = {}) {
+      // Keep sidebar chrome aligned with the active tab even when jumped via URL hash or button.
+      if (STUDIO_TABS.has(tab) && !isStudioMode) applyModeChrome(true);
+      else if ((VIEWER_TABS.has(tab) || tab === "viewer" || tab === "channel" || tab === "live-watch") && isStudioMode) {
+        applyModeChrome(false);
+      }
+
+      // Stop watch-history polling cleanly whenever leaving the Watch panel (`W4-P1-8`).
+      if (tab !== "viewer" && historyTimer) {
+        clearInterval(historyTimer);
+        historyTimer = null;
+      }
+
       document.querySelectorAll(".nav-btn").forEach((b) => {
         const matchesTab = b.dataset.tab === tab;
         const matchesKind = !b.dataset.kind || b.dataset.kind === activeKind;
         b.classList.toggle("active", matchesTab && matchesKind);
       });
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
+
+      if (!opts.skipHash) {
+        if (STUDIO_TABS.has(tab)) {
+          const hashTab = tab === "settings" ? "customization" : tab;
+          setRouteHash(`#studio/${hashTab}`, !!opts.replaceHash);
+        } else if (VIEWER_TABS.has(tab)) {
+          const kindSuffix = (tab === "discover" && activeKind && activeKind !== "all")
+            ? `/${encodeURIComponent(activeKind)}`
+            : "";
+          setRouteHash(`#viewer/${tab}${kindSuffix}`, !!opts.replaceHash);
+        } else if (tab === "channel" && currentChannelId) {
+          setRouteHash(`#channel/${encodeURIComponent(currentChannelId)}`, !!opts.replaceHash);
+        } else if (tab === "viewer" && currentCreation?.creator && currentCreation?.blob) {
+          setRouteHash(
+            `#watch/${encodeURIComponent(currentCreation.creator)}/${encodeURIComponent(currentCreation.blob)}`,
+            !!opts.replaceHash
+          );
+        }
+      }
+
       if (tab === "dashboard") loadDashboard();
       if (tab === "analytics") loadAnalytics();
       if (tab === "community") { loadSubscribers(); loadInbox(); loadDisputes(); }
@@ -2504,6 +2562,8 @@
         if (btn.dataset.kind) {
           activeKind = btn.dataset.kind;
           refreshDiscover(false);
+        } else if (btn.dataset.tab === "discover") {
+          activeKind = "all";
         }
         switchTab(btn.dataset.tab);
       });
@@ -2512,8 +2572,7 @@
     document.getElementById("btn-exit-studio").addEventListener("click", () => setMode(false));
     document.getElementById("btn-mode-toggle").addEventListener("click", () => setMode(!isStudioMode));
     document.getElementById("btn-go-live").addEventListener("click", () => {
-      if (!isStudioMode) setMode(true);
-      switchTab("live-studio");
+      setMode(true, "live-studio");
     });
     document.getElementById("btn-my-channel").addEventListener("click", () => {
       if (statusData?.channel_id) openChannelPage(statusData.channel_id);
@@ -2794,6 +2853,11 @@
     });
     window.addEventListener("keydown", (e) => {
       if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+      if (document.activeElement?.isContentEditable) return;
+      // Scope `<video>` hotkeys strictly to the active Watch panel when no modal is open (`W4-P1-6`).
+      if (!document.getElementById("tab-viewer")?.classList.contains("active")) return;
+      if (document.querySelector(".modal-backdrop.open")) return;
+      if (!video || video.style.display === "none") return;
       const k = e.key.toLowerCase();
       if (k === "j") video.currentTime = Math.max(0, video.currentTime - 10);
       else if (k === "l") video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
@@ -2907,13 +2971,14 @@
       for (const item of lib.liked || []) lGrid.appendChild(buildVideoCard(item));
     }
 
-    async function openChannelPage(channelId) {
+    async function openChannelPage(channelId, opts = {}) {
       currentChannelId = channelId;
-      if (isStudioMode) setMode(false);
-      switchTab("channel");
+      if (isStudioMode) applyModeChrome(false);
+      switchTab("channel", opts);
       const res = await fetch(`/api/channel/${encodeURIComponent(channelId)}`);
       if (!res.ok) return;
       const ch = await res.json();
+      if (currentChannelId !== channelId) return;
 
       const bannerEl = document.getElementById("ch-banner-art");
       bannerEl.style.backgroundImage = ch.banner_url ? `url("${ch.banner_url}")` : "";
@@ -3143,6 +3208,7 @@
 
       const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}&scope=${encodeURIComponent(activeScope)}&kind=${encodeURIComponent(activeKind)}&internet=${searchInternet ? "true" : "false"}`;
       const res = await fetch(url);
+      if (!res.ok) return;
       const data = await res.json();
       allKnownItems = data.items || [];
       if (searchInternet) {
@@ -3232,17 +3298,59 @@
     document.getElementById("btn-step-prev").addEventListener("click", () => setUploadStep(Math.max(1, uploadStep - 1)));
     document.getElementById("btn-step-next").addEventListener("click", () => setUploadStep(Math.min(3, uploadStep + 1)));
 
+    function setPreviewVideoBlobUrl(fileOrBlob) {
+      if (previewVideoObjectUrl) {
+        URL.revokeObjectURL(previewVideoObjectUrl);
+        previewVideoObjectUrl = null;
+      }
+      if (fileOrBlob) {
+        previewVideoObjectUrl = URL.createObjectURL(fileOrBlob);
+        previewVideo.src = previewVideoObjectUrl;
+      } else {
+        previewVideo.removeAttribute("src");
+        previewVideo.load();
+      }
+    }
+
+    function setThumbPreviewBlobUrl(blob) {
+      if (thumbPreviewObjectUrl) {
+        URL.revokeObjectURL(thumbPreviewObjectUrl);
+        thumbPreviewObjectUrl = null;
+      }
+      if (blob) {
+        thumbPreviewObjectUrl = URL.createObjectURL(blob);
+        thumbPreview.src = thumbPreviewObjectUrl;
+      } else {
+        thumbPreview.removeAttribute("src");
+      }
+    }
+
     function resetUploadModal() {
       selectedFile = null;
       manualFilePath = null;
       selectedThumbBlob = null;
+      generatedVttPath = null;
       detectedDurationMs = null;
       editorTags = [];
       renderEditorTags();
       filePicker.value = "";
-      document.getElementById("pub-vtt-file").value = "";
-      document.getElementById("pub-chapters").value = "";
-      previewVideo.removeAttribute("src");
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      setVal("pub-title", "");
+      setVal("pub-desc", "");
+      setVal("pub-vtt-file", "");
+      setVal("pub-chapters", "");
+      setVal("pub-yt-id", "");
+      setVal("pub-member-tier", "");
+      setVal("pub-remix-ref", "");
+      setVal("pub-path-manual", "");
+      setVal("thumb-picker", "");
+      setVal("pub-visibility", "public");
+      setTxt("ai-caption-status", "");
+      setTxt("pub-status", "");
+      setTxt("file-summary", "");
+      setPreviewVideoBlobUrl(null);
+      setThumbPreviewBlobUrl(null);
       document.getElementById("upload-progress-track").style.display = "none";
       document.getElementById("studio-editor").style.display = "none";
       dropzone.style.display = "block";
@@ -3312,19 +3420,23 @@
       canvas.toBlob((blob) => {
         if (!blob) return;
         selectedThumbBlob = blob;
-        thumbPreview.src = URL.createObjectURL(blob);
+        setThumbPreviewBlobUrl(blob);
       }, "image/jpeg", 0.85);
     }
 
     function openStudioEditorForFile(file) {
       selectedFile = file; manualFilePath = null; selectedThumbBlob = null; detectedDurationMs = null;
       const cleanTitle = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
-      document.getElementById("pub-title").value = cleanTitle || "Untitled Video";
+      // Preserve a pre-filled title (e.g. from YouTube Sync "Upload Local Copy & Link") (`W4-P1-4`).
+      const titleEl = document.getElementById("pub-title");
+      if (!titleEl.value.trim()) {
+        titleEl.value = cleanTitle || "Untitled Video";
+      }
       document.getElementById("pub-desc").value = "";
       document.getElementById("pub-status").textContent = "";
       document.getElementById("file-summary").textContent = `${file.name} · ${fmtBytes(file.size)}`;
-      thumbPreview.removeAttribute("src");
-      previewVideo.src = URL.createObjectURL(file);
+      setThumbPreviewBlobUrl(null);
+      setPreviewVideoBlobUrl(file);
       previewVideo.onloadedmetadata = () => {
         if (Number.isFinite(previewVideo.duration) && previewVideo.duration > 0) {
           detectedDurationMs = Math.round(previewVideo.duration * 1000);
@@ -3354,14 +3466,17 @@
       const img = e.target.files?.[0];
       if (!img) return;
       selectedThumbBlob = img;
-      thumbPreview.src = URL.createObjectURL(img);
+      setThumbPreviewBlobUrl(img);
     });
     document.getElementById("btn-use-manual-path").addEventListener("click", () => {
       const p = document.getElementById("pub-path-manual").value.trim();
       if (!p) return;
       selectedFile = null; manualFilePath = p;
       const base = p.split(/[\\/]/).pop() || "Video";
-      document.getElementById("pub-title").value = base.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
+      const titleEl = document.getElementById("pub-title");
+      if (!titleEl.value.trim()) {
+        titleEl.value = base.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
+      }
       document.getElementById("file-summary").textContent = "Local path: " + p;
       dropzone.style.display = "none";
       document.getElementById("studio-editor").style.display = "block";
@@ -3431,12 +3546,8 @@
           serverVttPath = vRes.path;
         }
 
-        await fetch("/api/discovery-settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ public_discovery: visibility === "public" }),
-        });
-
+        // Note (`W4-P1-5`): Do NOT mutate channel-wide `/api/discovery-settings` from per-video
+        // upload visibility so publishing one direct-link video never silently hides the entire channel.
         fill.style.width = "93%";
         out.textContent = "Hashing BLAKE3, signing & broadcasting to P2P network...";
       const rawRemix = (document.getElementById("pub-remix-ref")?.value || "").trim();
@@ -3791,6 +3902,7 @@
 
     async function refresh() {
       const res = await fetch("/api/status");
+      if (!res.ok) return;
       statusData = await res.json();
       const avHtml = avatarInnerHtml(statusData.avatar_url, statusData.handle);
       document.getElementById("top-avatar").innerHTML = avHtml;
@@ -4073,12 +4185,17 @@
       }
     }
 
-    async function loadCreation(c, resumeSec = 0, keepPlaylist = false) {
+    async function loadCreation(c, resumeSec = 0, keepPlaylist = false, opts = {}) {
+      const mySeq = ++loadCreationSeq;
+      if (historyTimer) {
+        clearInterval(historyTimer);
+        historyTimer = null;
+      }
       if (!keepPlaylist) activePlaylist = null;
       currentCreation = c;
       showHiddenComments = false;
       document.getElementById("member-lock-box").style.display = "none";
-      if (isStudioMode) setMode(false);
+      if (isStudioMode) applyModeChrome(false);
       document.getElementById("social-sync-note").textContent = "";
       document.getElementById("tip-drawer").style.display = "none";
       document.getElementById("now-playing-title").textContent = c.title;
@@ -4154,7 +4271,7 @@
       qualitySel.style.display = "none";
       qualitySel.innerHTML = "";
 
-      switchTab("viewer");
+      switchTab("viewer", opts);
       renderUpNext();
 
       // Mode A: Native Markdown Community Post / Devlog reader (zero <video> required).
@@ -4166,8 +4283,10 @@
         articleBox.style.display = "block";
         articleBox.textContent = "Loading verified Markdown post from P2P vault...";
         const aRes = await fetch(`/api/article/${encodeURIComponent(c.creator)}/${encodeURIComponent(c.blob)}`);
+        if (mySeq !== loadCreationSeq) return;
         if (aRes.ok) {
           const aData = await aRes.json();
+          if (mySeq !== loadCreationSeq) return;
           articleBox.textContent = aData.body_md || c.description_md || "";
         } else {
           articleBox.textContent = c.description_md || "Could not load article body.";
@@ -4222,8 +4341,10 @@
           member_tier_key_id: c.member_tier_key_id || null,
         }),
       });
+      if (mySeq !== loadCreationSeq) return;
       if (res.status === 403) {
         const msg = await res.text();
+        if (mySeq !== loadCreationSeq) return;
         video.removeAttribute("src");
         video.load();
         document.getElementById("member-lock-box").style.display = "block";
@@ -4231,6 +4352,7 @@
         pStatus.textContent = "Locked Members-Only Video (import LP_PASS1 pass below)";
       } else if (res.ok) {
         const info = await res.json();
+        if (mySeq !== loadCreationSeq) return;
         if (retryStreamBtn) retryStreamBtn.style.display = "none";
         activePlayerReadyLabel = info.member_decrypted
           ? "Decrypted locally via XChaCha20-Poly1305 (0% Platform Cut)"
@@ -4373,7 +4495,11 @@
           const r = await uploadBinaryWithProgress(`/api/upload-thumbnail?filename=${encodeURIComponent(bannerFile.name)}`, bannerFile);
           banner_path = r.path;
         }
-        const payment_links = [];
+        // Preserve non-fiat / non-bolt12 payment methods (e.g., Monero or additional crypto links)
+        // when saving profile edits from the Customization form (`W4-P1-7`).
+        const preservedExtras = (statusData?.payment_links || [])
+          .filter((p) => p.kind !== "fiat" && p.kind !== "bolt12");
+        const payment_links = [...preservedExtras];
         if (fiatUrl) payment_links.push({ kind: "fiat", label: "Support Creator", value: fiatUrl });
         if (bolt12) payment_links.push({ kind: "bolt12", label: "Lightning", value: bolt12 });
         const res = await fetch("/api/profile", {
@@ -5336,11 +5462,15 @@
     });
 
     async function pollLiveWatch() {
-      if (!watchingLive) return;
+      if (!watchingLive || livePollInFlight) return;
+      livePollInFlight = true;
+      try {
+      const targetLive = watchingLive;
       const [segRes, socRes] = await Promise.all([
-        fetch(`/api/live/segments/${encodeURIComponent(watchingLive.creator)}/${encodeURIComponent(watchingLive.stream_slug)}`),
-        fetch(`/api/social/${encodeURIComponent(watchingLive.creator)}/${encodeURIComponent(watchingLive.stream_slug)}`),
+        fetch(`/api/live/segments/${encodeURIComponent(targetLive.creator)}/${encodeURIComponent(targetLive.stream_slug)}`),
+        fetch(`/api/social/${encodeURIComponent(targetLive.creator)}/${encodeURIComponent(targetLive.stream_slug)}`),
       ]);
+      if (!watchingLive || watchingLive.stream_slug !== targetLive.stream_slug) return;
       if (segRes.ok) {
         const data = await segRes.json();
         const segs = data.segments || [];
@@ -5439,6 +5569,9 @@
           }
         }
       }
+      } finally {
+        livePollInFlight = false;
+      }
     }
 
     function openLiveWatch(stream) {
@@ -5534,46 +5667,84 @@
       }
     });
 
-    // Auto-handle deep links from GitHub Pages `#watch/<creator>/<blob>` or MV3 Companion (`?watch=...&t=...` / `?channel=...`).
-    async function handleInitialDeepLink() {
-      const qs = new URLSearchParams(window.location.search);
-      const hashWatch = window.location.hash?.startsWith("#watch/")
-        ? window.location.hash.slice("#watch/".length)
-        : "";
-      const watchTarget = (qs.get("watch") || hashWatch || "").trim();
-      const channelTarget = (qs.get("channel") || "").trim();
-      const searchTarget = (qs.get("search") || "").trim();
-      const tSec = Math.max(0, parseInt(qs.get("t") || "0", 10) || 0);
+    // Persist & restore active view across F5 refreshes, browser Back/Forward, tray deep links,
+    // GitHub Pages `#watch/<creator>/<blob>`, and MV3 Companion (`?watch=...&t=...` / `?channel=...`) (`W4-P1-1`).
+    async function handleInitialDeepLink(fromHistoryEvent = false) {
+      isRestoringRoute = true;
+      try {
+        const qs = new URLSearchParams(window.location.search);
+        const rawHash = (window.location.hash || "").trim();
+        const hashWatch = rawHash.startsWith("#watch/")
+          ? rawHash.slice("#watch/".length)
+          : "";
+        const hashChannel = rawHash.startsWith("#channel/")
+          ? decodeURIComponent(rawHash.slice("#channel/".length))
+          : "";
+        const watchTarget = (fromHistoryEvent ? hashWatch : (qs.get("watch") || hashWatch || "")).trim();
+        const channelTarget = (fromHistoryEvent ? hashChannel : (qs.get("channel") || hashChannel || "")).trim();
+        const searchTarget = fromHistoryEvent ? "" : (qs.get("search") || "").trim();
+        const tSec = Math.max(0, parseInt(qs.get("t") || "0", 10) || 0);
 
-      if (watchTarget) {
-        try {
-          const res = await fetch(`/api/resolve-watch?target=${encodeURIComponent(watchTarget)}`);
-          if (res.ok) {
-            const dto = await res.json();
-            await loadCreation(dto, tSec);
-            return;
-          }
-        } catch {}
-      }
-      if (channelTarget) {
-        await openChannelPage(channelTarget);
-        return;
-      }
-      if (searchTarget) {
-        const inp = document.getElementById("global-search");
-        if (inp) {
-          inp.value = searchTarget;
-          await runGlobalSearch();
+        if (watchTarget) {
+          try {
+            const res = await fetch(`/api/resolve-watch?target=${encodeURIComponent(watchTarget)}`);
+            if (res.ok) {
+              const dto = await res.json();
+              await loadCreation(dto, tSec, false, { skipHash: true });
+              return "watch";
+            }
+          } catch {}
         }
-        return;
-      }
-      if (window.location.hash === "#studio") {
-        setMode(true);
-      } else if (window.location.hash === "#live") {
-        setMode(true);
-        switchTab("live-studio");
+        if (channelTarget) {
+          await openChannelPage(channelTarget, { skipHash: true });
+          return "channel";
+        }
+        if (searchTarget) {
+          const inp = document.getElementById("global-search");
+          if (inp) {
+            inp.value = searchTarget;
+            await runGlobalSearch();
+          }
+          return "search";
+        }
+        if (rawHash === "#studio" || rawHash === "#studio/") {
+          setMode(true, "dashboard", { skipHash: true });
+          return "studio";
+        }
+        if (rawHash === "#live") {
+          setMode(true, "live-studio", { skipHash: true });
+          return "studio";
+        }
+        if (rawHash.startsWith("#studio/")) {
+          const slug = rawHash.slice("#studio/".length).split("/")[0].toLowerCase();
+          const aliasMap = { customization: "settings", live: "live-studio" };
+          const resolved = aliasMap[slug] || slug;
+          setMode(true, STUDIO_TABS.has(resolved) ? resolved : "dashboard", { skipHash: true });
+          return "studio";
+        }
+        if (rawHash.startsWith("#viewer/")) {
+          const parts = rawHash.slice("#viewer/".length).split("/");
+          const tabSlug = (parts[0] || "discover").toLowerCase();
+          const aliasMap = { home: "discover", "watch-later": "watchlater" };
+          const resolved = aliasMap[tabSlug] || tabSlug;
+          if (resolved === "discover") {
+            const kindSlug = (parts[1] || "all").toLowerCase();
+            activeKind = ["all", "short", "article", "bundle"].includes(kindSlug) ? kindSlug : "all";
+          }
+          setMode(false, VIEWER_TABS.has(resolved) ? resolved : "discover", { skipHash: true });
+          return resolved === "discover" ? "discover" : "viewer-sub";
+        }
+        if (fromHistoryEvent) {
+          activeKind = "all";
+          setMode(false, "discover", { skipHash: true });
+        }
+        return "discover";
+      } finally {
+        isRestoringRoute = false;
       }
     }
+    window.addEventListener("hashchange", () => { handleInitialDeepLink(true); });
+    window.addEventListener("popstate", () => { handleInitialDeepLink(true); });
 
     // === Playlists, 0%-Cut Encrypted Memberships & Day-1 RSS Feed Handlers ===
     let cachedPlaylists = [];
@@ -5614,7 +5785,10 @@
         items.forEach((item, idx) => {
           const vc = buildVideoCard(item);
           vc.addEventListener("click", (e) => {
-            if (e.target.closest("button") || e.target.closest("[data-ch]")) return;
+            if (e.target.closest("button") || e.target.closest("[data-ch]") || e.target.closest("[data-safe-reveal]")) return;
+            // Stop propagation so `buildVideoCard`'s bubble listener does not wipe `activePlaylist`
+            // or fire a duplicate `/api/watch` request (`W4-P1-3`).
+            e.stopPropagation();
             activePlaylist = pl;
             activePlaylistIdx = idx;
             loadCreation(item, 0, true);
@@ -6163,10 +6337,12 @@
 
     document.getElementById("btn-download-wk-json").addEventListener("click", () => {
       if (!latestDomainKit) return;
+      const objUrl = URL.createObjectURL(new Blob([latestDomainKit.well_known_json], { type: "application/json" }));
       const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([latestDomainKit.well_known_json], { type: "application/json" }));
+      a.href = objUrl;
       a.download = "localpeer.json";
       a.click();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
     });
     document.getElementById("btn-copy-wk-json").addEventListener("click", (e) => {
       if (!latestDomainKit) return;
@@ -7259,8 +7435,10 @@
 
     refresh().then(async () => {
       await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus(), loadSyncConfig(), loadNetworkScaleSettings()]);
-      await handleInitialDeepLink();
-      refreshDiscover(true);
+      const landed = await handleInitialDeepLink(false);
+      // Only trigger internet discovery actively when landing on Discover; otherwise populate
+      // local catalog quietly in the background without disturbing the restored page/tab.
+      refreshDiscover(landed === "discover");
     });
     setInterval(() => {
       if (document.getElementById("tab-discover").classList.contains("active")) {

@@ -1633,3 +1633,43 @@ async fn wave3_p0_security_xss_dns_rebinding_csrf_pna_family_pin_lan_and_gracefu
     let _ = shutdown_tx2.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle2).await;
 }
+
+#[test]
+fn wave4_ui_navigation_persistence_and_firefox_mv3_companion_invariants() {
+    let ui_html = include_str!("../ui/index.html").replace("\r\n", "\n");
+    // W4-P1-1: F5 refresh navigation persistence + Back/Forward history listeners.
+    assert!(ui_html.contains("function setRouteHash("));
+    assert!(ui_html.contains("#studio/${hashTab}"));
+    assert!(ui_html.contains("#viewer/${tab}"));
+    assert!(ui_html.contains("window.addEventListener(\"hashchange\""));
+    assert!(ui_html.contains("window.addEventListener(\"popstate\""));
+    // W4-P1-3: Playlist capture listener calls stopPropagation().
+    assert!(ui_html.contains("e.stopPropagation();\n            activePlaylist = pl;"));
+    // W4-P1-4: Upload modal resets generatedVttPath and preserves pre-filled pub-title.
+    assert!(ui_html.contains("generatedVttPath = null;"));
+    assert!(ui_html.contains("if (!titleEl.value.trim())"));
+    // W4-P1-5: Per-video upload visibility never toggles channel-wide /api/discovery-settings.
+    assert!(
+        !ui_html.contains("public_discovery: visibility === \"public\""),
+        "per-video visibility dropdown must not overwrite channel-wide public_discovery"
+    );
+    // W4-P1-6: Video hotkeys scoped strictly to active #tab-viewer and closed modals.
+    assert!(ui_html.contains("if (!document.getElementById(\"tab-viewer\")?.classList.contains(\"active\")) return;"));
+    // W4-P1-7: Profile save preserves non-fiat/non-bolt12 payment links.
+    assert!(ui_html.contains("p.kind !== \"fiat\" && p.kind !== \"bolt12\""));
+    // W4-P1-8: loadCreation race guard & livePollInFlight overlap guard.
+    assert!(ui_html.contains("const mySeq = ++loadCreationSeq;"));
+    assert!(ui_html.contains("if (!watchingLive || livePollInFlight) return;"));
+
+    // W4-P1-2: Firefox MV3 Promise API, 4780..4795 scan, channel_id verification, and dynamic timestamp.
+    let bg_js = include_str!("../../../extensions/browser-companion/background.js");
+    let content_js = include_str!("../../../extensions/browser-companion/content.js");
+    let popup_js = include_str!("../../../extensions/browser-companion/popup.js");
+    assert!(bg_js.contains("Array.from({ length: 16 }, (_, i) => 4780 + i)"));
+    assert!(bg_js.contains("typeof data.channel_id === \"string\""));
+    assert!(bg_js.contains("if (isFirefoxPromiseApi)"));
+    assert!(content_js.contains("withDynamicTimestamp"));
+    assert!(content_js.contains("expectedGen !== navGeneration"));
+    assert!(content_js.contains("if (!hasSpaNavigated)"));
+    assert!(popup_js.contains("isFirefoxPromiseApi"));
+}

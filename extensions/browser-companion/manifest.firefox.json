@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LocalPeer Companion",
-  "version": "0.3.0",
+  "version": "0.6.8",
   "description": "Auto-detect localpeer:@handle#tag creator links, switch YouTube videos to native LocalPeer P2P swarms, and recover deleted or terminated channels locally.",
   "browser_specific_settings": {
     "gecko": {

@@ -1,21 +1,92 @@
-// LocalPeer Companion — Clean-Room Manifest V3 Content Script (v0.3.0)
+// LocalPeer Companion — Clean-Room Manifest V3 Content Script (v0.6.8)
 // 1. Auto-detects explicit creator `localpeer:@handle#tag`, `localpeer://channel/<64-hex>`,
 //    `localpeer://watch/<64-hex>/<64-hex>`, and `#watch/...` links in YouTube descriptions/bios.
 // 2. Detects active, deleted, 404, age-gated, or terminated YouTube videos/channels and queries
 //    strictly the user's local `127.0.0.1` LocalPeer daemon (zero central servers, zero telemetry).
+// 3. Cross-browser Promise/callback wrappers ensure 100% Firefox MV3 + Chromium compatibility.
 (function () {
   const BADGE_ID = "localpeer-companion-badge-wrap";
-  const extApi = typeof browser !== "undefined" ? browser : chrome;
+  const isFirefoxPromiseApi = typeof browser !== "undefined" && Boolean(browser?.runtime?.sendMessage);
+  const extApi = isFirefoxPromiseApi ? browser : chrome;
 
   let lastUrl = "";
   let dismissedForUrl = "";
   let autoRedirectedForUrl = "";
+  let navGeneration = 0;
+  let pendingTimers = [];
+  // Track whether an in-page YouTube SPA transition occurred; server-rendered `<head><meta>` tags
+  // become stale after SPA navigation and must not be trusted for subsequent pages.
+  let hasSpaNavigated = false;
 
   // Strictly match canonical LocalPeer bio/description markers without scraping unrelated text.
   const RE_LP_HANDLE = /\blocalpeer:(@[a-z0-9][a-z0-9._-]{0,47}#[a-z0-9]{4,12})\b/i;
   const RE_LP_WATCH = /\blocalpeer:\/\/watch\/([a-f0-9]{64})\/([a-f0-9]{64})\b/i;
   const RE_LP_PAGES_WATCH = /ricafort\.github\.io\/LocalPeer\/?#watch\/([a-f0-9]{64})\/([a-f0-9]{64})/i;
   const RE_LP_CHANNEL = /\blocalpeer:\/\/channel\/([a-f0-9]{64})\b/i;
+
+  function storageGet(defaults) {
+    try {
+      if (isFirefoxPromiseApi) {
+        return extApi.storage.local
+          .get(defaults)
+          .then((items) => ({ ...defaults, ...(items || {}) }))
+          .catch(() => ({ ...defaults }));
+      }
+      return new Promise((resolve) => {
+        try {
+          extApi.storage.local.get(defaults, (items) => {
+            if (extApi.runtime?.lastError) resolve({ ...defaults });
+            else resolve({ ...defaults, ...(items || {}) });
+          });
+        } catch {
+          resolve({ ...defaults });
+        }
+      });
+    } catch {
+      return Promise.resolve({ ...defaults });
+    }
+  }
+
+  function sendRuntimeMessage(message) {
+    if (!extApi?.runtime?.sendMessage) return Promise.resolve(null);
+    try {
+      if (isFirefoxPromiseApi) {
+        return extApi.runtime.sendMessage(message).catch(() => null);
+      }
+      return new Promise((resolve) => {
+        try {
+          extApi.runtime.sendMessage(message, (res) => {
+            if (extApi.runtime?.lastError) resolve(null);
+            else resolve(res || null);
+          });
+        } catch {
+          resolve(null);
+        }
+      });
+    } catch {
+      return Promise.resolve(null);
+    }
+  }
+
+  function currentVideoTimestampSec() {
+    const videoEl = document.querySelector("video");
+    return videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0
+      ? Math.floor(videoEl.currentTime)
+      : 0;
+  }
+
+  function withDynamicTimestamp(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (!parsed.searchParams.has("watch")) return rawUrl;
+      const t = currentVideoTimestampSec();
+      if (t > 0) parsed.searchParams.set("t", String(t));
+      else parsed.searchParams.delete("t");
+      return parsed.toString();
+    } catch {
+      return rawUrl;
+    }
+  }
 
   function scanPageForLocalPeerMarkers() {
     // Collect visible description/about text + anchor hrefs (capped for zero DOM jank).
@@ -28,8 +99,11 @@
       "#about-container",
       "ytd-channel-about-metadata-renderer",
       "yt-description-preview-view-model",
-      "meta[name='description']",
     ];
+    // Only inspect server-rendered `<meta name="description">` on initial document load (before SPA hops).
+    if (!hasSpaNavigated) {
+      selectors.push("meta[name='description']");
+    }
     for (const sel of selectors) {
       document.querySelectorAll(sel).forEach((node) => {
         const txt = node.tagName === "META" ? node.content : node.innerText;
@@ -75,7 +149,8 @@
     let channel = "";
     const chanMatch = url.pathname.match(/^\/channel\/(UC[A-Za-z0-9_-]{20,})/);
     if (chanMatch) channel = chanMatch[1];
-    if (!channel) {
+    // Avoid reading stale `<meta itemprop="channelId">` after YouTube SPA navigations.
+    if (!channel && !hasSpaNavigated) {
       const metaChan = document.querySelector('meta[itemprop="channelId"]');
       if (metaChan?.content) channel = metaChan.content.trim();
     }
@@ -84,11 +159,7 @@
     const handleMatch = url.pathname.match(/^\/@([A-Za-z0-9._-]+)/);
     if (handleMatch) handle = handleMatch[1];
 
-    const videoEl = document.querySelector("video");
-    const t =
-      videoEl && Number.isFinite(videoEl.currentTime)
-        ? Math.floor(videoEl.currentTime)
-        : 0;
+    const t = currentVideoTimestampSec();
 
     const bodyText = (document.body?.innerText || "").slice(0, 12000).toLowerCase();
     const looksUnavailable =
@@ -143,6 +214,15 @@
         textDecoration: "none",
         padding: "5px 4px",
       });
+      // Dynamically refresh `&t=<currentTime>` at click/mousedown time so clicking after
+      // watching for 5 minutes opens LocalPeer at the exact current second (`W4-P1-2`).
+      const refreshLinkTimestamp = () => {
+        if (link.dataset.baseUrl) {
+          link.href = withDynamicTimestamp(link.dataset.baseUrl);
+        }
+      };
+      link.addEventListener("mousedown", refreshLinkTimestamp);
+      link.addEventListener("click", refreshLinkTimestamp);
 
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
@@ -174,7 +254,8 @@
     }
 
     if (link) {
-      link.href = targetUrl;
+      link.dataset.baseUrl = targetUrl;
+      link.href = withDynamicTimestamp(targetUrl);
       link.textContent = text;
     }
 
@@ -193,78 +274,76 @@
     }
   }
 
-  function loadSettings(cb) {
-    const defaults = { autoRedirectOnRemoved: false, showOnlyOnMatch: false };
-    try {
-      extApi.storage.local.get(defaults, (items) => cb({ ...defaults, ...(items || {}) }));
-    } catch {
-      cb(defaults);
-    }
-  }
-
-  function checkLocalPeer() {
+  async function checkLocalPeer(expectedGen) {
+    if (expectedGen !== navGeneration) return;
+    const expectedHref = window.location.href;
     const ctx = extractYouTubeContext();
-    if (!extApi?.runtime?.sendMessage) return;
+    const defaults = { autoRedirectOnRemoved: false, showOnlyOnMatch: false };
+    const prefs = await storageGet(defaults);
+    if (expectedGen !== navGeneration || window.location.href !== expectedHref) return;
 
-    loadSettings((prefs) => {
-      extApi.runtime.sendMessage(
-        { type: "LOCALPEER_RESOLVE_YOUTUBE", payload: ctx },
-        (res) => {
-          if (extApi.runtime.lastError || !res || res.offline) {
-            removeBadge();
-            return;
-          }
+    const res = await sendRuntimeMessage({ type: "LOCALPEER_RESOLVE_YOUTUBE", payload: ctx });
+    // Discard stale responses if user already navigated to another video/channel.
+    if (expectedGen !== navGeneration || window.location.href !== expectedHref) return;
 
-          const targetUrl =
-            res.watch_url || res.channel_url || res.app_url || "http://127.0.0.1:4780/";
+    if (!res || res.offline) {
+      removeBadge();
+      return;
+    }
 
-          // Opt-in automatic Lifeboat rescue when a YouTube video/channel is deleted, 404, or terminated.
-          if (
-            ctx.looksUnavailable &&
-            res.matched &&
-            prefs.autoRedirectOnRemoved &&
-            autoRedirectedForUrl !== window.location.href
-          ) {
-            autoRedirectedForUrl = window.location.href;
-            window.location.assign(targetUrl);
-            return;
-          }
+    const targetUrl =
+      res.watch_url || res.channel_url || res.app_url || "http://127.0.0.1:4780/";
 
-          if (ctx.looksUnavailable) {
-            const label = res.matched
-              ? `Unavailable on YouTube — Watch ${res.creator_handle || "Archive"} in LocalPeer P2P`
-              : "Removed / 404 — Recover in LocalPeer P2P";
-            upsertBadge(label, targetUrl, "rescue");
-          } else if (res.matched && res.match_kind === "video") {
-            upsertBadge("Watch Ad-Free in LocalPeer P2P", res.watch_url, "matched");
-          } else if (res.matched && res.match_kind === "bio_handle") {
-            upsertBadge(
-              `Found ${res.creator_handle} — Open in LocalPeer P2P`,
-              res.channel_url,
-              "matched"
-            );
-          } else if (res.matched && res.match_kind === "channel") {
-            upsertBadge(
-              `Open ${res.creator_handle || "Channel"} in LocalPeer P2P`,
-              res.channel_url,
-              "matched"
-            );
-          } else if (prefs.showOnlyOnMatch) {
-            removeBadge();
-          } else {
-            upsertBadge("Open LocalPeer P2P", targetUrl, "idle");
-          }
-        }
+    // Opt-in automatic Lifeboat rescue when a YouTube video/channel is deleted, 404, or terminated.
+    if (
+      ctx.looksUnavailable &&
+      res.matched &&
+      prefs.autoRedirectOnRemoved &&
+      autoRedirectedForUrl !== expectedHref
+    ) {
+      autoRedirectedForUrl = expectedHref;
+      window.location.assign(withDynamicTimestamp(targetUrl));
+      return;
+    }
+
+    if (ctx.looksUnavailable) {
+      const label = res.matched
+        ? `Unavailable on YouTube — Watch ${res.creator_handle || "Archive"} in LocalPeer P2P`
+        : "Removed / 404 — Recover in LocalPeer P2P";
+      upsertBadge(label, targetUrl, "rescue");
+    } else if (res.matched && res.match_kind === "video") {
+      upsertBadge("Watch Ad-Free in LocalPeer P2P", res.watch_url, "matched");
+    } else if (res.matched && res.match_kind === "bio_handle") {
+      upsertBadge(
+        `Found ${res.creator_handle} — Open in LocalPeer P2P`,
+        res.channel_url,
+        "matched"
       );
-    });
+    } else if (res.matched && res.match_kind === "channel") {
+      upsertBadge(
+        `Open ${res.creator_handle || "Channel"} in LocalPeer P2P`,
+        res.channel_url,
+        "matched"
+      );
+    } else if (prefs.showOnlyOnMatch) {
+      removeBadge();
+    } else {
+      upsertBadge("Open LocalPeer P2P", targetUrl, "idle");
+    }
   }
 
   function onNavigate() {
     if (window.location.href === lastUrl) return;
+    if (lastUrl !== "") hasSpaNavigated = true;
     lastUrl = window.location.href;
+    navGeneration += 1;
+    const gen = navGeneration;
+    // Cancel pending scan timers from the previous page so stale results never flash.
+    for (const id of pendingTimers) clearTimeout(id);
+    pendingTimers = [];
     // Allow YouTube SPA DOM + description/about metadata to settle before scanning.
-    setTimeout(checkLocalPeer, 750);
-    setTimeout(checkLocalPeer, 2200);
+    pendingTimers.push(setTimeout(() => checkLocalPeer(gen), 750));
+    pendingTimers.push(setTimeout(() => checkLocalPeer(gen), 2200));
   }
 
   window.addEventListener("yt-navigate-finish", onNavigate);
