@@ -2565,7 +2565,17 @@
     }
     function safeHref(url) {
       const trimmed = (url || "").trim();
-      return /^https?:\/\//i.test(trimmed) ? trimmed : "#";
+      if (!/^https?:\/\//i.test(trimmed)) return "#";
+      // Reject quotes, angle brackets, backslashes, whitespace, and control chars, then
+      // HTML-attribute escape so untrusted remote P2P URLs can never break out of `href="..."`.
+      if (/[\s"'<>\\`]|[\u0000-\u001f\u007f]/.test(trimmed)) return "#";
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "#";
+        return escapeHtml(parsed.href);
+      } catch (_) {
+        return "#";
+      }
     }
     // Safely linkify MM:SS / H:MM:SS timestamps AFTER escaping HTML (prevents XSS).
     function renderTextWithTimestamps(raw) {

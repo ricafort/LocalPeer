@@ -1320,3 +1320,316 @@ async fn browser_companion_resolves_bio_handles_channel_ids_and_enforces_origin_
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn wave3_p0_security_xss_dns_rebinding_csrf_pna_family_pin_lan_and_graceful_shutdown() {
+    use localpeer_app::{
+        is_allowed_bound_host, is_allowed_bound_loopback_origin, serve_local_shell_with_shutdown,
+    };
+
+    // 1. W3-P0-1: `is_safe_external_url` blocks attribute-breakout & control-char XSS payloads.
+    assert!(!is_safe_external_url("https://x.test/\" onclick=\"alert(1)"));
+    assert!(!is_safe_external_url("https://x.test/' onmouseover='alert(1)"));
+    assert!(!is_safe_external_url("https://x.test/<script>alert(1)</script>"));
+    assert!(!is_safe_external_url("https://x.test/foo\\bar"));
+    assert!(!is_safe_external_url("https://x.test/foo bar"));
+    assert!(is_safe_external_url("https://example.org/donate?tier=1"));
+
+    // 2. W3-P0-5: Strict bound-port Host & Origin helpers reject DNS rebinding & cross-port CSRF.
+    assert!(is_allowed_bound_host("127.0.0.1:4780", Some(4780)));
+    assert!(is_allowed_bound_host("localhost:4780", Some(4780)));
+    assert!(!is_allowed_bound_host("localhost.evil.com:4780", Some(4780)));
+    assert!(!is_allowed_bound_host("127.0.0.1:4781", Some(4780)));
+    assert!(!is_allowed_bound_host("evil.example", Some(4780)));
+    assert!(is_allowed_bound_loopback_origin("http://127.0.0.1:4780", Some(4780)));
+    assert!(!is_allowed_bound_loopback_origin("http://127.0.0.1:9999", Some(4780)));
+
+    let dir = TempDir::new().expect("tempdir");
+    let daemon = LocalDaemon::start(
+        "wave3test".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+    let creator_hex = daemon.node().channel_id().to_hex();
+
+    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+    let (addr, handle) =
+        serve_local_shell_with_shutdown(daemon, 0, Some(shutdown_tx))
+            .await
+            .expect("serve shell");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 3. W3-P0-5 live HTTP checks: cross-port Origin CSRF blocked, PNA OPTIONS preflight allowed.
+    let other_port = if addr.port() == 9999 { 9998 } else { 9999 };
+    let cross_port = client
+        .post(format!("{base}/api/recovery/export"))
+        .header("Origin", format!("http://127.0.0.1:{other_port}"))
+        .send()
+        .await
+        .expect("cross port");
+    assert_eq!(
+        cross_port.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "another localhost port must not be able to call mutating Studio APIs"
+    );
+
+    let pna_opt = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/api/health"))
+        .header("Origin", "https://ricafort.github.io")
+        .header("Access-Control-Request-Private-Network", "true")
+        .send()
+        .await
+        .expect("pna preflight");
+    assert_eq!(pna_opt.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        pna_opt
+            .headers()
+            .get("access-control-allow-private-network")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+
+    // DNS rebinding Host header rejected cleanly.
+    let rebind = client
+        .get(format!("{base}/api/status"))
+        .header("Host", format!("evil.rebind.test:{}", addr.port()))
+        .send()
+        .await
+        .expect("rebind");
+    assert_eq!(rebind.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 4. W3-P0-3: Close Family PIN Mode bypass (cannot overwrite PIN or mute/refuse while locked).
+    let lock_ok = client
+        .post(format!("{base}/api/safety/family-mode"))
+        .json(&serde_json::json!({
+            "enable": true,
+            "pin": "4829",
+            "allowlist": [creator_hex],
+            "hide_comments": true,
+            "disable_global_search": true
+        }))
+        .send()
+        .await
+        .expect("enable family mode");
+    assert_eq!(lock_ok.status(), reqwest::StatusCode::OK);
+
+    let overwrite_attempt = client
+        .post(format!("{base}/api/safety/family-mode"))
+        .json(&serde_json::json!({
+            "enable": true,
+            "pin": "0000",
+            "allowlist": []
+        }))
+        .send()
+        .await
+        .expect("overwrite family mode");
+    assert_eq!(
+        overwrite_attempt.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "must reject overwriting an already-locked Family Mode PIN"
+    );
+
+    let mute_while_locked = client
+        .post(format!("{base}/api/safety/mute-channel"))
+        .json(&serde_json::json!({ "channel_id": "a".repeat(64), "muted": true }))
+        .send()
+        .await
+        .expect("mute locked");
+    assert_eq!(mute_while_locked.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let refuse_while_locked = client
+        .post(format!("{base}/api/safety/refuse-blob"))
+        .json(&serde_json::json!({ "blob_hash": "b".repeat(64), "refused": true }))
+        .send()
+        .await
+        .expect("refuse locked");
+    assert_eq!(refuse_while_locked.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let wrong_unlock = client
+        .post(format!("{base}/api/safety/family-mode"))
+        .json(&serde_json::json!({ "enable": false, "pin": "0000" }))
+        .send()
+        .await
+        .expect("wrong unlock");
+    assert_eq!(wrong_unlock.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let right_unlock = client
+        .post(format!("{base}/api/safety/family-mode"))
+        .json(&serde_json::json!({ "enable": false, "pin": "4829" }))
+        .send()
+        .await
+        .expect("right unlock");
+    assert_eq!(right_unlock.status(), reqwest::StatusCode::OK);
+
+    // 5. W3-P0-2: LAN Companion security headers, safe DOM (no innerHTML), and PIN lockout (429).
+    let lan_on: serde_json::Value = client
+        .post(format!("{base}/api/lan-pair"))
+        .json(&serde_json::json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lan_url = lan_on["url"].as_str().unwrap();
+    let lan_pin = lan_on["pin"].as_str().unwrap();
+    let lan_base = lan_url.split("/?pin=").next().unwrap();
+
+    let lan_home = client
+        .get(format!("{lan_base}/?pin={lan_pin}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lan_home.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        lan_home
+            .headers()
+            .get("x-frame-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("DENY")
+    );
+    assert!(lan_home.headers().get("content-security-policy").is_some());
+    let lan_html = lan_home.text().await.unwrap();
+    assert!(
+        !lan_html.contains("innerHTML"),
+        "LAN companion HTML must use safe DOM textContent instead of innerHTML"
+    );
+
+    // 5 wrong PIN attempts must trigger 429 Too Many Requests lockout.
+    let mut last_status = reqwest::StatusCode::OK;
+    for attempt in 0..5 {
+        let wrong = format!("{:06}", 100_000 + attempt);
+        let pin_try = if wrong == lan_pin { "999999" } else { &wrong };
+        last_status = client
+            .get(format!("{lan_base}/lan/videos?pin={pin_try}"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+    }
+    assert_eq!(
+        last_status,
+        reqwest::StatusCode::TOO_MANY_REQUESTS,
+        "5 consecutive wrong LAN PIN attempts must lock out with 429"
+    );
+
+    // 6. W3-P0-7: Member stream sniffs real MIME (`audio/mpeg` for ID3 MP3) instead of `video/mp4`.
+    let mp3_file = dir.path().join("vip-podcast.mp3");
+    std::fs::write(&mp3_file, b"ID3\x03\x00\x00\x00\x00\x00\x00VIP-PODCAST-AUDIO").unwrap();
+    let pub_audio: serde_json::Value = client
+        .post(format!("{base}/api/publish"))
+        .json(&serde_json::json!({
+            "file_path": mp3_file.to_string_lossy(),
+            "kind": "audio",
+            "title": "VIP Audio Episode",
+            "description_md": "Members-only MP3",
+            "member_tier_id": "audio-vip"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let audio_blob = pub_audio["blob"].as_str().unwrap();
+    let audio_stream = client
+        .get(format!(
+            "{base}/api/member-stream/{creator_hex}/{audio_blob}/audio-vip"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(audio_stream.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        audio_stream
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("audio/mpeg")
+    );
+
+    // 7. W3-P1-3: Static site ZIP export uses a temp dir and MUST NOT delete `<data_dir>/static-site-export`.
+    let user_export_dir = dir.path().join("static-site-export");
+    std::fs::create_dir_all(&user_export_dir).unwrap();
+    let marker = user_export_dir.join("keep.txt");
+    std::fs::write(&marker, b"user-folder-export").unwrap();
+    let zip_resp = client
+        .get(format!("{base}/api/export/static-site.zip"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(zip_resp.status(), reqwest::StatusCode::OK);
+    let zip_bytes = zip_resp.bytes().await.unwrap();
+    assert!(zip_bytes.starts_with(b"PK\x03\x04"));
+    assert!(
+        marker.exists(),
+        "ZIP download must not delete the user's persistent static-site-export folder"
+    );
+
+    // 8. W3-P1-2 + W3-P0-6: Imported subscriptions persist across graceful shutdown & restart!
+    let imp = client
+        .post(format!("{base}/api/import-subscriptions"))
+        .json(&serde_json::json!({
+            "content": "Channel Id,Channel Url,Channel Title\nUCpersist123,https://youtube.com/channel/UCpersist123,PersistedChan\n"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(imp.status(), reqwest::StatusCode::OK);
+
+    // Trigger graceful shutdown via `/api/shutdown` and await server task completion (proves clean exit).
+    let shut = client
+        .post(format!("{base}/api/shutdown"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shut.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("graceful shutdown must finish within 5s")
+        .expect("server task clean exit");
+
+    // Restart a fresh daemon on the same `data_dir` and verify `imported_subs` survived!
+    let daemon2 = LocalDaemon::start(
+        "wave3test".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("restart daemon");
+    let (shutdown_tx2, _rx2) = tokio::sync::watch::channel(false);
+    let (addr2, handle2) =
+        serve_local_shell_with_shutdown(daemon2, 0, Some(shutdown_tx2.clone()))
+            .await
+            .expect("restart shell");
+    let status2: serde_json::Value = client
+        .get(format!("http://{addr2}/api/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        status2["imported_subscriptions"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|s| s["external_channel_id"] == "UCpersist123")),
+        "imported subscriptions must persist across restarts"
+    );
+
+    let _ = shutdown_tx2.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle2).await;
+}

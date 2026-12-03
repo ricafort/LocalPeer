@@ -128,6 +128,10 @@ struct RunningLanCompanion {
     handle: tokio::task::JoinHandle<()>,
 }
 
+/// Monotonic counters preventing same-second filename collisions for staged uploads and zip exports.
+static UPLOAD_STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static STATIC_ZIP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct UiState {
     daemon: LocalDaemon,
     search: Arc<TantivySearchIndex>,
@@ -137,32 +141,82 @@ struct UiState {
     rtmp_ingest: tokio::sync::Mutex<Option<RunningRtmpIngest>>,
     lan_companion: tokio::sync::Mutex<Option<RunningLanCompanion>>,
     shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+    /// Shared HTTP client with connection pooling and timeouts (reused across LAN proxy,
+    /// domain verification, and update checks instead of allocating per request).
+    http_client: reqwest::Client,
+    /// In-memory cache of extracted `MountedKnowledgePack` instances keyed by mount directory
+    /// so repeated searches never re-open/re-extract Tantivy indices on every query.
+    mounted_packs: RwLock<HashMap<PathBuf, Arc<localpeer_ai::MountedKnowledgePack>>>,
+    /// Exact bound loopback port (when served via `serve_local_shell*`), used to block DNS
+    /// rebinding and cross-port loopback CSRF.
+    bound_port: Option<u16>,
 }
 
-/// Strict same-origin CSRF guard + security headers applied to every response.
+/// Strict same-origin CSRF guard, DNS-rebinding `Host` guard, PNA preflight handler, and
+/// security headers applied to every response.
 ///
-/// Exception: Strictly read-only `GET /api/health` and `GET /api/resolve-youtube` allow
-/// read-only probes from the GitHub Pages `#watch` launcher and the MV3 Companion extension
+/// Exception: Strictly read-only `GET`/`OPTIONS` on `/api/health` and `/api/resolve-youtube`
+/// allow probes from the GitHub Pages `#watch` launcher and the MV3 Companion extension
 /// (`Origin` allowlisted), while ALL mutating routes and sensitive reads remain 100% locked
-/// down to loopback same-origin.
-async fn security_middleware(req: Request, next: Next) -> Response {
+/// down to the exact bound loopback origin.
+async fn security_middleware(
+    State(bound_port): State<Option<u16>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    // 1. DNS Rebinding Defense (`W3-P0-5`): reject any non-loopback or wrong-port `Host` header.
+    if let Some(host) = req.headers().get(header::HOST).and_then(|v| v.to_str().ok())
+        && !is_allowed_bound_host(host, bound_port)
+    {
+        return (StatusCode::FORBIDDEN, "non-loopback Host header rejected").into_response();
+    }
+
     let is_mutating = !matches!(
         *req.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     );
     let path = req.uri().path();
     let is_api = path.starts_with("/api/");
-    let is_public_companion_read = *req.method() == Method::GET
-        && matches!(path, "/api/health" | "/api/resolve-youtube");
+    let is_public_companion_path = matches!(path, "/api/health" | "/api/resolve-youtube");
+    let is_public_companion_read = *req.method() == Method::GET && is_public_companion_path;
+    let is_public_companion_preflight =
+        *req.method() == Method::OPTIONS && is_public_companion_path;
     let req_origin = req
         .headers()
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
+    // 2. Private Network Access (PNA) `OPTIONS` preflight for read-only Companion & GitHub Pages
+    //    launcher probes (`Access-Control-Allow-Private-Network: true`).
+    if is_public_companion_preflight {
+        let Some(ref origin) = req_origin else {
+            return (StatusCode::FORBIDDEN, "missing Origin on preflight").into_response();
+        };
+        if !is_allowed_companion_origin(origin, bound_port) {
+            return (StatusCode::FORBIDDEN, "companion Origin rejected").into_response();
+        }
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        let headers = resp.headers_mut();
+        if let Ok(val) = HeaderValue::from_str(origin) {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+        }
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, OPTIONS"),
+        );
+        headers.insert(
+            header::HeaderName::from_static("access-control-allow-private-network"),
+            HeaderValue::from_static("true"),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        apply_studio_security_headers(headers);
+        return resp;
+    }
+
     if is_public_companion_read {
         if let Some(ref origin) = req_origin
-            && !is_allowed_companion_origin(origin)
+            && !is_allowed_companion_origin(origin, bound_port)
         {
             return (StatusCode::FORBIDDEN, "companion Origin rejected").into_response();
         }
@@ -176,9 +230,13 @@ async fn security_middleware(req: Request, next: Next) -> Response {
             return (StatusCode::FORBIDDEN, "cross-site request blocked").into_response();
         }
         if let Some(ref origin) = req_origin
-            && !is_allowed_loopback_origin(origin)
+            && !is_allowed_bound_loopback_origin(origin, bound_port)
         {
-            return (StatusCode::FORBIDDEN, "non-loopback Origin rejected").into_response();
+            return (
+                StatusCode::FORBIDDEN,
+                "non-loopback or cross-port Origin rejected",
+            )
+                .into_response();
         }
     }
 
@@ -186,12 +244,21 @@ async fn security_middleware(req: Request, next: Next) -> Response {
     let headers = resp.headers_mut();
     if is_public_companion_read
         && let Some(ref origin) = req_origin
-        && is_allowed_companion_origin(origin)
+        && is_allowed_companion_origin(origin, bound_port)
         && let Ok(val) = HeaderValue::from_str(origin)
     {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+        headers.insert(
+            header::HeaderName::from_static("access-control-allow-private-network"),
+            HeaderValue::from_static("true"),
+        );
         headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     }
+    apply_studio_security_headers(headers);
+    resp
+}
+
+fn apply_studio_security_headers(headers: &mut axum::http::HeaderMap) {
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -207,13 +274,41 @@ async fn security_middleware(req: Request, next: Next) -> Response {
             "default-src 'self'; img-src 'self' blob: data:; media-src 'self' http://127.0.0.1:* blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:*; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
         ),
     );
-    resp
+}
+
+/// Validates an HTTP `Host` header strictly against loopback (`127.0.0.1` / `localhost` / `[::1]`)
+/// and, when known, the exact bound port (prevents DNS rebinding & `localhost.evil.com` bypasses).
+pub fn is_allowed_bound_host(host: &str, bound_port: Option<u16>) -> bool {
+    let trimmed = host.trim().to_ascii_lowercase();
+    let (name, port_opt) = if let Some(rest) = trimmed.strip_prefix("[::1]") {
+        if rest.is_empty() {
+            ("[::1]", None)
+        } else if let Some(p) = rest.strip_prefix(':') {
+            ("[::1]", Some(p))
+        } else {
+            return false;
+        }
+    } else if let Some((h, p)) = trimmed.split_once(':') {
+        (h, Some(p))
+    } else {
+        (trimmed.as_str(), None)
+    };
+    if !matches!(name, "127.0.0.1" | "localhost" | "[::1]") {
+        return false;
+    }
+    match (bound_port, port_opt) {
+        (Some(expected), Some(p)) => p.parse::<u16>().ok() == Some(expected),
+        (Some(80), None) => true,
+        (Some(_), None) => false,
+        (None, Some(p)) => !p.is_empty() && p.parse::<u16>().is_ok(),
+        (None, None) => true,
+    }
 }
 
 /// Allowlist strictly for read-only Companion / GitHub Pages `#watch` launcher probes.
-fn is_allowed_companion_origin(origin: &str) -> bool {
+fn is_allowed_companion_origin(origin: &str, bound_port: Option<u16>) -> bool {
     let trimmed = origin.trim();
-    is_allowed_loopback_origin(trimmed)
+    is_allowed_bound_loopback_origin(trimmed, bound_port)
         || trimmed == "https://ricafort.github.io"
         || trimmed == "https://www.youtube.com"
         || trimmed == "https://youtube.com"
@@ -229,16 +324,40 @@ pub fn is_allowed_loopback_origin(origin: &str) -> bool {
     }
     for prefix in ["http://127.0.0.1:", "http://localhost:"] {
         if let Some(port_str) = trimmed.strip_prefix(prefix) {
-            return !port_str.is_empty() && port_str.chars().all(|c| c.is_ascii_digit());
+            return !port_str.is_empty() && port_str.parse::<u16>().is_ok();
         }
     }
     false
 }
 
-/// Allowlist external CTA/tip links strictly to `https://` or `http://` (blocks `javascript:` XSS).
+/// Strict same-port loopback origin check preventing another local dev server on `127.0.0.1:<other>`
+/// from invoking mutating Studio APIs (e.g., `/api/recovery/export` or `/api/publish`).
+pub fn is_allowed_bound_loopback_origin(origin: &str, bound_port: Option<u16>) -> bool {
+    let trimmed = origin.trim();
+    match bound_port {
+        Some(port) => {
+            trimmed == format!("http://127.0.0.1:{port}")
+                || trimmed == format!("http://localhost:{port}")
+        }
+        None => is_allowed_loopback_origin(trimmed),
+    }
+}
+
+/// Allowlist external CTA/tip links strictly to valid `https://` or `http://` URLs with no
+/// quotes, angle brackets, backslashes, whitespace, or control chars (blocks attribute & JS XSS).
 pub fn is_safe_external_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`'))
+    {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "https" | "http") && parsed.host_str().is_some()
 }
 
 /// Parses a native OS `localpeer://` deep-link URI into `("watch" | "channel", sanitized_target)`.
@@ -299,6 +418,38 @@ pub async fn build_studio_router_with_shutdown(
     daemon: LocalDaemon,
     shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
 ) -> Router {
+    let (router, _state, _disc_bg) =
+        build_studio_router_internal(daemon, shutdown_tx, None).await;
+    router
+}
+
+/// Persisted external/imported subscriptions filename inside `<data_dir>`.
+const IMPORTED_SUBS_FILENAME: &str = "imported_subscriptions.json";
+
+fn load_imported_subscriptions(data_dir: &StdPath) -> Vec<ImportedSubscription> {
+    let path = data_dir.join(IMPORTED_SUBS_FILENAME);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<ImportedSubscription>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_imported_subscriptions(
+    data_dir: &StdPath,
+    subs: &[ImportedSubscription],
+) -> Result<(), String> {
+    let path = data_dir.join(IMPORTED_SUBS_FILENAME);
+    let json = serde_json::to_string_pretty(subs)
+        .map_err(|e| format!("serialize {IMPORTED_SUBS_FILENAME}: {e}"))?;
+    localpeer_node::atomic_write_file(&path, json.as_bytes(), false)
+        .map_err(|e| format!("write {IMPORTED_SUBS_FILENAME}: {e}"))
+}
+
+async fn build_studio_router_internal(
+    daemon: LocalDaemon,
+    shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
+    bound_port: Option<u16>,
+) -> (Router, Arc<UiState>, tokio::task::JoinHandle<()>) {
     let top_encoder = FfmpegMediaPipeline::default()
         .probe_encoders()
         .await
@@ -324,7 +475,7 @@ pub async fn build_studio_router_with_shutdown(
 
     let mut disc_rx = daemon.node().subscribe_discovery_events();
     let search_bg = search.clone();
-    tokio::spawn(async move {
+    let disc_bg = tokio::spawn(async move {
         loop {
             match disc_rx.recv().await {
                 Ok(DiscoveryNotification::CreationDiscovered(env)) => {
@@ -341,25 +492,41 @@ pub async fn build_studio_router_with_shutdown(
     });
 
     let persisted_verified = load_verified_domains(daemon.node().data_dir());
+    let persisted_subs = load_imported_subscriptions(daemon.node().data_dir());
+    let http_client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent(concat!("LocalPeer/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
     let state = Arc::new(UiState {
         daemon,
         search,
         top_encoder,
-        imported_subs: RwLock::new(Vec::new()),
+        imported_subs: RwLock::new(persisted_subs),
         verified_domains: RwLock::new(persisted_verified),
         rtmp_ingest: tokio::sync::Mutex::new(None),
         lan_companion: tokio::sync::Mutex::new(None),
         shutdown_tx,
+        http_client,
+        mounted_packs: RwLock::new(HashMap::new()),
+        bound_port,
     });
 
     let upload_routes = Router::new()
         .route("/api/upload-file", post(api_upload_file))
         .route("/api/upload-thumbnail", post(api_upload_thumbnail))
         .route("/api/upload-caption", post(api_upload_caption))
-        .route("/api/live/ingest-segment", post(api_live_ingest_segment))
         .layer(DefaultBodyLimit::disable());
 
-    Router::new()
+    // Cap live segment ingest at 16 MiB at the extractor layer (`W3-P0-7`) so an oversized
+    // chunk cannot exhaust RAM before `api_live_ingest_segment` runs.
+    let live_ingest_routes = Router::new()
+        .route("/api/live/ingest-segment", post(api_live_ingest_segment))
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
+
+    let router = Router::new()
         .route("/", get(|| async { Html(STUDIO_INDEX_HTML) }))
         .route("/api/health", get(api_health))
         .route("/api/resolve-watch", get(api_resolve_watch))
@@ -494,8 +661,14 @@ pub async fn build_studio_router_with_shutdown(
         .route("/api/wot/packs/build", post(api_wot_build_pack))
         .route("/api/wot/packs/install", post(api_wot_install_pack))
         .merge(upload_routes)
-        .layer(middleware::from_fn(security_middleware))
-        .with_state(state)
+        .merge(live_ingest_routes)
+        .layer(middleware::from_fn_with_state(
+            bound_port,
+            security_middleware,
+        ))
+        .with_state(state.clone());
+
+    (router, state, disc_bg)
 }
 
 /// Bind and serve the LocalPeer Studio & Viewer shell strictly on `127.0.0.1:<port>`.
@@ -507,20 +680,51 @@ pub async fn serve_local_shell(
 }
 
 /// Bind and serve the LocalPeer Studio & Viewer shell with an optional graceful-shutdown channel.
+///
+/// Why graceful shutdown (`W3-P0-6`):
+/// When `shutdown_tx` signals `true`, Axum stops accepting new connections, awaits inflight
+/// requests, stops any running FFmpeg RTMP ingest and LAN Companion server, aborts the
+/// discovery indexing loop, and calls `LocalDaemon::shutdown` so `iroh`, `iroh-blobs`, and
+/// SQLite WAL flush cleanly instead of terminating abruptly.
 pub async fn serve_local_shell_with_shutdown(
     daemon: LocalDaemon,
     port: u16,
     shutdown_tx: Option<tokio::sync::watch::Sender<bool>>,
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), NodeError> {
-    let app = build_studio_router_with_shutdown(daemon, shutdown_tx).await;
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
         .await
         .map_err(|e| NodeError::Transport(format!("bind studio ui: {e}")))?;
     let addr = listener
         .local_addr()
         .map_err(|e| NodeError::Transport(format!("studio ui local_addr: {e}")))?;
+    let shutdown_rx = shutdown_tx.as_ref().map(|tx| tx.subscribe());
+    let (app, state, disc_bg) =
+        build_studio_router_internal(daemon, shutdown_tx, Some(addr.port())).await;
+
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+            match shutdown_rx {
+                Some(mut rx) => {
+                    while !*rx.borrow() {
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                None => std::future::pending::<()>().await,
+            }
+        });
+        let _ = server.await;
+
+        // Clean teardown after HTTP server stops accepting connections:
+        disc_bg.abort();
+        stop_running_rtmp(&state).await;
+        if let Some(running) = state.lan_companion.lock().await.take() {
+            running.handle.abort();
+        }
+        if let Ok(owned_state) = Arc::try_unwrap(state) {
+            let _ = owned_state.daemon.shutdown().await;
+        }
     });
     Ok((addr, handle))
 }
@@ -1112,14 +1316,16 @@ fn parse_phash_hex(hex: &str) -> Option<localpeer_proto::PerceptualHash> {
 }
 
 async fn cleanup_staged_upload(state: &UiState, candidate: &StdPath) {
-    let Ok(uploads_root) = std::path::absolute(state.daemon.node().data_dir().join("uploads")) else {
+    // Use `tokio::fs::canonicalize` on BOTH `uploads_root` and `candidate` so `..` segments
+    // and symlinks on Unix can NEVER escape `<data_dir>/uploads` (`W3-P0-4`).
+    let Ok(uploads_root) = tokio::fs::canonicalize(state.daemon.node().data_dir().join("uploads")).await else {
         return;
     };
-    let Ok(abs_candidate) = std::path::absolute(candidate) else {
+    let Ok(canon_candidate) = tokio::fs::canonicalize(candidate).await else {
         return;
     };
-    if abs_candidate.starts_with(&uploads_root) {
-        let _ = tokio::fs::remove_file(abs_candidate).await;
+    if canon_candidate.starts_with(&uploads_root) && canon_candidate != uploads_root {
+        let _ = tokio::fs::remove_file(canon_candidate).await;
     }
 }
 
@@ -1643,6 +1849,23 @@ async fn api_update_profile(
             .unwrap_or_default()
     };
 
+    // Validate optional `vanity_domain` BEFORE publishing/mutating the profile so an invalid
+    // address never leaves a half-saved profile update (`W3-P1-4`).
+    let validated_vanity_domain: Option<Option<String>> = match body.vanity_domain.as_deref() {
+        Some(raw_dom) => {
+            let normalized = normalize_verification_target(raw_dom).map(|t| t.display_target);
+            if !raw_dom.trim().is_empty() && normalized.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "invalid address (examples: github.com/yourname/repo, yourname.github.io/Repo, or yourdomain.com)",
+                )
+                    .into_response();
+            }
+            Some(normalized)
+        }
+        None => None,
+    };
+
     let avatar_buf = body
         .avatar_path
         .as_deref()
@@ -1678,23 +1901,14 @@ async fn api_update_profile(
 
     match res {
         Ok(mut env) => {
-            if let Some(ref raw_dom) = body.vanity_domain {
-                let normalized = normalize_verification_target(raw_dom).map(|t| t.display_target);
-                if !raw_dom.trim().is_empty() && normalized.is_none() {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        "invalid address (examples: github.com/yourname/repo, yourname.github.io/Repo, or yourdomain.com)",
-                    )
-                        .into_response();
-                }
-                if let Ok(updated) = state
+            if let Some(normalized) = validated_vanity_domain
+                && let Ok(updated) = state
                     .daemon
                     .node()
                     .set_channel_vanity_domain(normalized)
                     .await
-                {
-                    env = updated;
-                }
+            {
+                env = updated;
             }
             let handle = format_handle(&env.payload.slug, &env.author).unwrap_or_default();
             (
@@ -1754,7 +1968,8 @@ async fn api_upload_file(
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("mkdir uploads: {e}")).into_response();
     }
     let safe = sanitize_filename(&q.filename);
-    let dest = uploads_dir.join(format!("{}-{safe}", unix_now()));
+    let seq = UPLOAD_STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dest = uploads_dir.join(format!("{}-{seq}-{safe}", unix_now()));
     let mut file = match tokio::fs::File::create(&dest).await {
         Ok(f) => f,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("create upload: {e}")).into_response(),
@@ -1766,11 +1981,17 @@ async fn api_upload_file(
         match chunk {
             Ok(bytes) => {
                 if let Err(e) = file.write_all(&bytes).await {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&dest).await;
                     return (StatusCode::INTERNAL_SERVER_ERROR, format!("write upload: {e}")).into_response();
                 }
                 total_bytes += bytes.len() as u64;
             }
-            Err(e) => return (StatusCode::BAD_REQUEST, format!("read upload stream: {e}")).into_response(),
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&dest).await;
+                return (StatusCode::BAD_REQUEST, format!("read upload stream: {e}")).into_response();
+            }
         }
     }
     let _ = file.flush().await;
@@ -1799,7 +2020,8 @@ async fn save_bounded_upload(
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("mkdir uploads: {e}")).into_response();
     }
     let safe = sanitize_filename(filename);
-    let dest = uploads_dir.join(format!("{}-{prefix}-{safe}", unix_now()));
+    let seq = UPLOAD_STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dest = uploads_dir.join(format!("{}-{seq}-{prefix}-{safe}", unix_now()));
     let mut file = match tokio::fs::File::create(&dest).await {
         Ok(f) => f,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("create upload: {e}")).into_response(),
@@ -1818,11 +2040,17 @@ async fn save_bounded_upload(
                         .into_response();
                 }
                 if let Err(e) = file.write_all(&bytes).await {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&dest).await;
                     return (StatusCode::INTERNAL_SERVER_ERROR, format!("write upload: {e}"))
                         .into_response();
                 }
             }
-            Err(e) => return (StatusCode::BAD_REQUEST, format!("read stream: {e}")).into_response(),
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&dest).await;
+                return (StatusCode::BAD_REQUEST, format!("read stream: {e}")).into_response();
+            }
         }
     }
     let _ = file.flush().await;
@@ -2348,11 +2576,15 @@ async fn api_resolve_youtube(
     headers: axum::http::HeaderMap,
     Query(q): Query<ResolveYouTubeQuery>,
 ) -> impl IntoResponse {
+    let fallback_host = match state.bound_port {
+        Some(p) => format!("127.0.0.1:{p}"),
+        None => "127.0.0.1:4780".to_string(),
+    };
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .filter(|h| h.starts_with("127.0.0.1") || h.starts_with("localhost"))
-        .unwrap_or("127.0.0.1:4780");
+        .filter(|h| is_allowed_bound_host(h, state.bound_port))
+        .unwrap_or(&fallback_host);
     let app_base = format!("http://{host}");
 
     let t_suffix = if q.t > 0 {
@@ -2915,17 +3147,61 @@ async fn api_publish(
                     (0, None)
                 };
 
+            // Optional 1-click auto-announce hook to creator's configured Mastodon/Fediverse
+            // instance (`W3-P1-4`). Best-effort and strictly skipped for members-only uploads.
+            let social_cfg = load_social_announce_config(state.daemon.node().data_dir());
+            let first_blob_hex = env
+                .payload
+                .renditions
+                .first()
+                .map(|r| r.blob.to_hex())
+                .unwrap_or_default();
+            let (announced_url, announce_error) = if social_cfg.auto_announce_on_publish
+                && env.payload.member_tier_key_id.is_none()
+                && social_cfg.validate_mastodon().is_ok()
+            {
+                let watch_url = if !social_cfg.public_base_url.trim().is_empty() {
+                    format!(
+                        "{}/watch/{}",
+                        social_cfg.public_base_url.trim().trim_end_matches('/'),
+                        env.payload.slug
+                    )
+                } else {
+                    format!(
+                        "https://ricafort.github.io/LocalPeer/#watch/{}/{}",
+                        env.author.to_hex(),
+                        first_blob_hex
+                    )
+                };
+                let text = localpeer_bridge::build_announcement_text(
+                    &env.payload.title,
+                    &watch_url,
+                    &env.payload.tags,
+                );
+                match localpeer_bridge::MastodonAnnouncer::new()
+                    .post_status(&social_cfg, &text)
+                    .await
+                {
+                    Ok(rec) => (rec.status_url.or(Some(rec.status_id)), None),
+                    Err(e) => (None, Some(e.to_string())),
+                }
+            } else {
+                (None, None)
+            };
+
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
                     "slug": env.payload.slug,
-                    "blob": env.payload.renditions[0].blob.to_hex(),
+                    "blob": first_blob_hex,
                     "rendition_count": env.payload.renditions.len(),
                     "has_thumbnail": env.payload.thumbnail_blob.is_some(),
                     "encoder_used": encoder_used,
                     "youtube_mirror_video_id": env.payload.youtube_mirror_video_id,
                     "mirror_uploaded": mirror_uploaded,
                     "mirror_error": mirror_error,
+                    "announced_url": announced_url,
+                    "announce_error": announce_error,
                 })),
             )
                 .into_response()
@@ -3070,15 +3346,19 @@ async fn api_import_takeout_zip(
     if let Ok(csv_bytes) = tokio::fs::read(&subs_csv).await
         && let Ok(parsed) = UniversalSubscriptionImporter::new().import_subscriptions(&csv_bytes)
     {
-        let mut guard = state.imported_subs.write().await;
-        for item in parsed {
-            if !guard
-                .iter()
-                .any(|e| e.external_channel_id == item.external_channel_id)
-            {
-                guard.push(item);
+        let snapshot = {
+            let mut guard = state.imported_subs.write().await;
+            for item in parsed {
+                if !guard
+                    .iter()
+                    .any(|e| e.external_channel_id == item.external_channel_id)
+                {
+                    guard.push(item);
+                }
             }
-        }
+            guard.clone()
+        };
+        let _ = save_imported_subscriptions(state.daemon.node().data_dir(), &snapshot);
     }
 
     let mut video_files = Vec::new();
@@ -3191,7 +3471,17 @@ async fn api_recovery_restore(
     let key_path = data_dir.join("identity.key");
     if key_path.exists() {
         let backup_path = data_dir.join(format!("identity.key.bak.{}", unix_now()));
-        if let Err(e) = tokio::fs::copy(&key_path, &backup_path).await {
+        let old_bytes = match tokio::fs::read(&key_path).await {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to read existing key for backup: {e}"),
+                )
+                    .into_response();
+            }
+        };
+        if let Err(e) = localpeer_node::atomic_write_file(&backup_path, &old_bytes, true) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("failed to back up existing key: {e}"),
@@ -3200,7 +3490,10 @@ async fn api_recovery_restore(
         }
     }
 
-    if let Err(e) = tokio::fs::write(&key_path, identity.to_seed_bytes()).await {
+    let mut seed = identity.to_seed_bytes();
+    let write_res = localpeer_node::atomic_write_file(&key_path, &seed, true);
+    seed.fill(0);
+    if let Err(e) = write_res {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("failed to write restored key: {e}"),
@@ -3474,20 +3767,24 @@ async fn api_import_subscriptions(
     match importer.import_subscriptions(body.content.as_bytes()) {
         Ok(parsed) => {
             let count = parsed.len();
-            let mut guard = state.imported_subs.write().await;
-            for item in parsed {
-                if !guard
-                    .iter()
-                    .any(|e| e.external_channel_id == item.external_channel_id)
-                {
-                    guard.push(item);
+            let (total, snapshot) = {
+                let mut guard = state.imported_subs.write().await;
+                for item in parsed {
+                    if !guard
+                        .iter()
+                        .any(|e| e.external_channel_id == item.external_channel_id)
+                    {
+                        guard.push(item);
+                    }
                 }
-            }
+                (guard.len(), guard.clone())
+            };
+            let _ = save_imported_subscriptions(state.daemon.node().data_dir(), &snapshot);
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
                     "imported": count,
-                    "total": guard.len(),
+                    "total": total,
                 })),
             )
                 .into_response()
@@ -4609,6 +4906,17 @@ async fn api_live_segments(
         .live_stream_segments(&creator, &slug)
         .unwrap_or_else(|| (vec![], false));
 
+    let encoded_slug: String = slug
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+
     let seg_dtos: Vec<_> = segments
         .into_iter()
         .map(|(seq, blob)| {
@@ -4616,7 +4924,7 @@ async fn api_live_segments(
             serde_json::json!({
                 "seq": seq,
                 "blob": hex,
-                "url": format!("/api/live/segment/{creator_hex}/{hex}?slug={slug}&seq={seq}"),
+                "url": format!("/api/live/segment/{creator_hex}/{hex}?slug={encoded_slug}&seq={seq}"),
             })
         })
         .collect();
@@ -5120,14 +5428,23 @@ async fn api_ai_auto_caption(
         let out_dir = state.daemon.node().data_dir().join("uploads");
         let _ = tokio::fs::create_dir_all(&out_dir).await;
         let mut cmd = tokio::process::Command::new("whisper");
-        cmd.arg(&media_path)
+        cmd.kill_on_drop(true)
             .args(["--output_format", "vtt", "--output_dir"])
             .arg(&out_dir);
-        if let Some(ref lang) = body.language
-            && !lang.trim().is_empty()
-        {
-            cmd.args(["--language", lang.trim()]);
+        if let Some(ref lang) = body.language {
+            let trimmed_lang = lang.trim();
+            if !trimmed_lang.is_empty()
+                && !trimmed_lang.starts_with('-')
+                && trimmed_lang.len() <= 16
+                && trimmed_lang
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            {
+                cmd.args(["--language", trimmed_lang]);
+            }
         }
+        // `--` terminates option parsing so filenames starting with `-` cannot inject CLI flags.
+        cmd.arg("--").arg(&media_path);
         match cmd.output().await {
             Ok(o) if o.status.success() => {
                 let stem = media_path
@@ -5427,6 +5744,30 @@ async fn api_import_membership_pass(
     }
 }
 
+/// Sniff a safe media MIME type from decrypted member-only bytes so audio/WebM/Ogg files
+/// stream accurately instead of always claiming `video/mp4` (`W3-P0-7`).
+fn sniff_member_media_mime(bytes: &[u8]) -> &'static str {
+    if bytes.len() >= 8
+        && (&bytes[4..8] == b"ftyp" || &bytes[4..8] == b"styp" || &bytes[4..8] == b"moof")
+    {
+        return "video/mp4";
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return "video/webm";
+    }
+    if bytes.starts_with(b"OggS") {
+        return "video/ogg";
+    }
+    if bytes.starts_with(b"fLaC") {
+        return "audio/flac";
+    }
+    if bytes.starts_with(b"ID3") || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+    {
+        return "audio/mpeg";
+    }
+    "video/mp4"
+}
+
 /// Decrypts an `XChaCha20-Poly1305` members-only blob locally and streams it with HTTP `206`
 /// byte-range support so `<video>` seeks smoothly (0% platform cut, zero cloud DRM servers).
 async fn api_member_stream(
@@ -5450,6 +5791,7 @@ async fn api_member_stream(
         Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
     };
 
+    let content_type = sniff_member_media_mime(&plaintext);
     let total = plaintext.len();
     if total == 0 {
         return Response::builder()
@@ -5477,7 +5819,7 @@ async fn api_member_stream(
             return Response::builder()
                 .status(StatusCode::PARTIAL_CONTENT)
                 .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_TYPE, "video/mp4")
+                .header(header::CONTENT_TYPE, content_type)
                 .header(header::CONTENT_LENGTH, slice.len().to_string())
                 .header(
                     header::CONTENT_RANGE,
@@ -5491,7 +5833,7 @@ async fn api_member_stream(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(header::CONTENT_TYPE, content_type)
         .header(header::CONTENT_LENGTH, total.to_string())
         .body(Body::from(plaintext))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -6069,11 +6411,22 @@ fn detect_lan_ipv4() -> String {
     "127.0.0.1".to_string()
 }
 
+/// Rate-limiter state guarding the 6-digit LAN Companion PIN against online brute force (`W3-P0-2`).
+#[derive(Default)]
+struct LanPinLimiter {
+    failed_attempts: u32,
+    locked_until: Option<std::time::Instant>,
+}
+
+const LAN_MAX_PIN_FAILURES: u32 = 5;
+const LAN_LOCKOUT_SECS: u64 = 60;
+
 #[derive(Clone)]
 struct LanState {
     ui: Arc<UiState>,
     pin: String,
     session_token: String,
+    pin_limiter: Arc<std::sync::Mutex<LanPinLimiter>>,
 }
 
 #[derive(Deserialize)]
@@ -6082,14 +6435,91 @@ struct LanAuthQuery {
     pin: String,
 }
 
-fn is_lan_authorized(state: &LanState, headers: &axum::http::HeaderMap, q_pin: &str) -> bool {
-    if !q_pin.is_empty() && q_pin == state.pin {
-        return true;
+enum LanAuthOutcome {
+    Authorized,
+    Unauthorized,
+    RateLimited,
+}
+
+/// Constant-time byte slice equality preventing timing leaks on LAN PINs and session tokens.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
     }
-    headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.contains(&format!("lp_lan={}", state.session_token)))
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn check_lan_authorization(
+    state: &LanState,
+    headers: &axum::http::HeaderMap,
+    q_pin: &str,
+) -> LanAuthOutcome {
+    // 1. Check exact `;`-delimited `lp_lan=<token>` cookie first (constant-time comparison).
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for pair in cookie_hdr.split(';') {
+            if let Some((k, v)) = pair.trim().split_once('=')
+                && k.trim() == "lp_lan"
+                && constant_time_eq(v.trim().as_bytes(), state.session_token.as_bytes())
+            {
+                return LanAuthOutcome::Authorized;
+            }
+        }
+    }
+
+    // 2. If a PIN was supplied, enforce lockout + brute-force cap before accepting.
+    let pin_trimmed = q_pin.trim();
+    if pin_trimmed.is_empty() {
+        return LanAuthOutcome::Unauthorized;
+    }
+    let now = std::time::Instant::now();
+    let mut lim = state
+        .pin_limiter
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(until) = lim.locked_until {
+        if now < until {
+            return LanAuthOutcome::RateLimited;
+        }
+        lim.locked_until = None;
+        lim.failed_attempts = 0;
+    }
+    if constant_time_eq(pin_trimmed.as_bytes(), state.pin.as_bytes()) {
+        lim.failed_attempts = 0;
+        lim.locked_until = None;
+        return LanAuthOutcome::Authorized;
+    }
+    lim.failed_attempts = lim.failed_attempts.saturating_add(1);
+    if lim.failed_attempts >= LAN_MAX_PIN_FAILURES {
+        lim.locked_until = Some(now + std::time::Duration::from_secs(LAN_LOCKOUT_SECS));
+        return LanAuthOutcome::RateLimited;
+    }
+    LanAuthOutcome::Unauthorized
+}
+
+/// Hardened security headers applied to every response on the LAN Mobile Companion server.
+async fn lan_security_middleware(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+        ),
+    );
+    resp
 }
 
 /// Read-only Mobile/Tablet LAN Companion UI gated by a rotating 6-digit pairing PIN.
@@ -6098,15 +6528,28 @@ async fn lan_mobile_home(
     headers: axum::http::HeaderMap,
     Query(q): Query<LanAuthQuery>,
 ) -> Response {
-    if !is_lan_authorized(&lan, &headers, &q.pin) {
-        return Html(
-            r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalPeer Mobile Companion</title><style>body{background:#070b14;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}.card{background:#0f172a;border:1px solid #24324a;border-radius:16px;padding:24px;max-width:360px;width:100%}input{width:100%;padding:12px;border-radius:10px;border:1px solid #24324a;background:#162033;color:#fff;font-size:18px;letter-spacing:6px;text-align:center;box-sizing:border-box}button{width:100%;margin-top:12px;padding:12px;border:none;border-radius:10px;background:linear-gradient(135deg,#22d3ee,#10b981);color:#041019;font-weight:700;font-size:15px}</style></head><body><form class="card" method="GET" action="/"><h2 style="margin-top:0;color:#22d3ee">LocalPeer Mobile</h2><p style="color:#94a3b8;font-size:14px">Enter the 6-digit pairing PIN shown on your PC to stream your library over Wi-Fi (read-only).</p><input name="pin" inputmode="numeric" maxlength="6" placeholder="000000" required /><button type="submit">Pair &amp; Watch</button></form></body></html>"#,
-        )
-        .into_response();
+    match check_lan_authorization(&lan, &headers, &q.pin) {
+        LanAuthOutcome::RateLimited => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many incorrect PIN attempts. Wait 60 seconds and try again.",
+            )
+                .into_response();
+        }
+        LanAuthOutcome::Unauthorized => {
+            return Html(
+                r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalPeer Mobile Companion</title><style>body{background:#070b14;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}.card{background:#0f172a;border:1px solid #24324a;border-radius:16px;padding:24px;max-width:360px;width:100%}input{width:100%;padding:12px;border-radius:10px;border:1px solid #24324a;background:#162033;color:#fff;font-size:18px;letter-spacing:6px;text-align:center;box-sizing:border-box}button{width:100%;margin-top:12px;padding:12px;border:none;border-radius:10px;background:linear-gradient(135deg,#22d3ee,#10b981);color:#041019;font-weight:700;font-size:15px}</style></head><body><form class="card" method="GET" action="/"><h2 style="margin-top:0;color:#22d3ee">LocalPeer Mobile</h2><p style="color:#94a3b8;font-size:14px">Enter the 6-digit pairing PIN shown on your PC to stream your library over Wi-Fi (read-only).</p><input name="pin" inputmode="numeric" maxlength="6" placeholder="000000" required /><button type="submit">Pair &amp; Watch</button></form></body></html>"#,
+            )
+            .into_response();
+        }
+        LanAuthOutcome::Authorized => {}
     }
 
+    // Why DOM `createElement` + `.textContent` instead of `innerHTML`:
+    // Remote peer `title` and `creator_handle` strings are untrusted P2P metadata; using
+    // `.textContent` makes DOM XSS on the mobile companion impossible (`W3-P0-2`).
     let mut resp = Html(
-        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalPeer Mobile Viewer</title><style>body{background:#070b14;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;margin:0;padding:14px}h2{margin:0 0 12px;color:#22d3ee}video{width:100%;border-radius:12px;background:#000;max-height:55vh}.grid{display:grid;grid-template-columns:1fr;gap:10px;margin-top:14px}.item{background:#0f172a;border:1px solid #24324a;border-radius:12px;padding:12px;cursor:pointer}.item strong{display:block;font-size:15px}.item span{color:#94a3b8;font-size:12px}</style></head><body><h2>LocalPeer Wi-Fi Viewer</h2><video id="p" controls playsinline></video><div id="t" style="margin:8px 0;font-weight:600"></div><div id="list" class="grid">Loading library...</div><script>fetch('/lan/videos').then(r=>r.json()).then(d=>{const list=document.getElementById('list');list.innerHTML='';for(const v of d.items||[]){const el=document.createElement('div');el.className='item';el.innerHTML='<strong>'+v.title.replace(/[<>]/g,'')+'</strong><span>'+v.creator_handle+'</span>';el.onclick=()=>{document.getElementById('p').src='/lan/blob/'+v.creator+'/'+v.blob;document.getElementById('t').textContent=v.title;document.getElementById('p').play().catch(()=>{});};list.appendChild(el);}if(!(d.items||[]).length)list.textContent='No videos in vault yet.';});</script></body></html>"#,
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalPeer Mobile Viewer</title><style>body{background:#070b14;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;margin:0;padding:14px}h2{margin:0 0 12px;color:#22d3ee}video{width:100%;border-radius:12px;background:#000;max-height:55vh}.grid{display:grid;grid-template-columns:1fr;gap:10px;margin-top:14px}.item{background:#0f172a;border:1px solid #24324a;border-radius:12px;padding:12px;cursor:pointer}.item strong{display:block;font-size:15px}.item span{color:#94a3b8;font-size:12px}</style></head><body><h2>LocalPeer Wi-Fi Viewer</h2><video id="p" controls playsinline></video><div id="t" style="margin:8px 0;font-weight:600"></div><div id="list" class="grid">Loading library...</div><script>fetch('/lan/videos').then(r=>r.json()).then(d=>{const list=document.getElementById('list');list.textContent='';for(const v of d.items||[]){const el=document.createElement('div');el.className='item';const strong=document.createElement('strong');strong.textContent=v.title||'Untitled';const span=document.createElement('span');span.textContent=v.creator_handle||'';el.appendChild(strong);el.appendChild(span);el.onclick=()=>{document.getElementById('p').src='/lan/blob/'+encodeURIComponent(v.creator)+'/'+encodeURIComponent(v.blob);document.getElementById('t').textContent=v.title||'';document.getElementById('p').play().catch(()=>{});};list.appendChild(el);}if(!(d.items||[]).length)list.textContent='No videos in vault yet.';});</script></body></html>"#,
     )
     .into_response();
     if let Ok(cookie) = HeaderValue::from_str(&format!(
@@ -6123,8 +6566,14 @@ async fn lan_mobile_videos(
     headers: axum::http::HeaderMap,
     Query(q): Query<LanAuthQuery>,
 ) -> Response {
-    if !is_lan_authorized(&lan, &headers, &q.pin) {
-        return (StatusCode::UNAUTHORIZED, "pairing PIN required").into_response();
+    match check_lan_authorization(&lan, &headers, &q.pin) {
+        LanAuthOutcome::RateLimited => {
+            return (StatusCode::TOO_MANY_REQUESTS, "PIN rate limit exceeded").into_response();
+        }
+        LanAuthOutcome::Unauthorized => {
+            return (StatusCode::UNAUTHORIZED, "pairing PIN required").into_response();
+        }
+        LanAuthOutcome::Authorized => {}
     }
     let mut items: Vec<CreationDto> = collect_all_known_creations(&lan.ui)
         .await
@@ -6141,8 +6590,14 @@ async fn lan_mobile_blob(
     headers: axum::http::HeaderMap,
     Query(q): Query<LanAuthQuery>,
 ) -> Response {
-    if !is_lan_authorized(&lan, &headers, &q.pin) {
-        return (StatusCode::UNAUTHORIZED, "pairing PIN required").into_response();
+    match check_lan_authorization(&lan, &headers, &q.pin) {
+        LanAuthOutcome::RateLimited => {
+            return (StatusCode::TOO_MANY_REQUESTS, "PIN rate limit exceeded").into_response();
+        }
+        LanAuthOutcome::Unauthorized => {
+            return (StatusCode::UNAUTHORIZED, "pairing PIN required").into_response();
+        }
+        LanAuthOutcome::Authorized => {}
     }
     let Ok(creator) = ChannelId::from_hex(&creator_hex) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -6152,8 +6607,7 @@ async fn lan_mobile_blob(
     };
     let _ = lan.ui.daemon.node().ensure_blob_available(creator, blob).await;
     let gw_url = lan.ui.daemon.node().http_blob_url(&blob);
-    let client = reqwest::Client::new();
-    let mut req = client.get(&gw_url);
+    let mut req = lan.ui.http_client.get(&gw_url);
     if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         req = req.header(reqwest::header::RANGE, range);
     }
@@ -6251,11 +6705,13 @@ async fn api_lan_pair_toggle(
         ui: state.clone(),
         pin: pin.clone(),
         session_token: token,
+        pin_limiter: Arc::new(std::sync::Mutex::new(LanPinLimiter::default())),
     };
     let lan_router = Router::new()
         .route("/", get(lan_mobile_home))
         .route("/lan/videos", get(lan_mobile_videos))
         .route("/lan/blob/{creator}/{blob}", get(lan_mobile_blob))
+        .layer(middleware::from_fn(lan_security_middleware))
         .with_state(lan_state);
 
     let handle = tokio::spawn(async move {
@@ -6863,7 +7319,7 @@ fn load_verified_domains(data_dir: &StdPath) -> HashMap<ChannelId, String> {
         .collect()
 }
 
-/// Persist verified domains to `<data_dir>/verified_domains.json` (best-effort local cache).
+/// Persist verified domains to `<data_dir>/verified_domains.json` atomically (`W3-P0-8`).
 async fn record_verified_domain(state: &UiState, ch: ChannelId, domain: String) {
     let snapshot: HashMap<String, String> = {
         let mut map = state.verified_domains.write().await;
@@ -6872,7 +7328,7 @@ async fn record_verified_domain(state: &UiState, ch: ChannelId, domain: String) 
     };
     let path = state.daemon.node().data_dir().join("verified_domains.json");
     if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
-        let _ = tokio::fs::write(path, json).await;
+        let _ = localpeer_node::atomic_write_file(&path, json.as_bytes(), false);
     }
 }
 
@@ -7027,7 +7483,10 @@ async fn api_domain_verify_check(
         None => state.daemon.node().channel_id(),
     };
 
-    // Fast path 1: explicit DNS TXT record verification (`v=lp1; id=<hex>`).
+    // Fast path 1 (debug/test builds ONLY — `W3-P0-5`): explicit DNS TXT record override
+    // (`v=lp1; id=<hex>`). Strictly compiled out of `--release` production binaries so no caller
+    // can forge a verified Layer-2 badge without real DNS/GitHub/.well-known proof.
+    #[cfg(any(test, debug_assertions))]
     if let Some(ref raw_txt) = body.dns_txt_override {
         let matched = parse_dns_txt_record(raw_txt).is_ok_and(|parsed| parsed == target_ch);
         if matched {
@@ -7045,15 +7504,16 @@ async fn api_domain_verify_check(
         }))
         .into_response();
     }
+    #[cfg(not(any(test, debug_assertions)))]
+    if body.dns_txt_override.is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "dns_txt_override is disabled in release builds",
+        )
+            .into_response();
+    }
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent("LocalPeer-Verifier/0.4")
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    };
+    let client = &state.http_client;
 
     // Validate optional loopback-only test base URL before branching (prevents SSRF).
     let custom_loopback = if let Some(ref custom) = body.custom_base_url {
@@ -7184,7 +7644,7 @@ async fn api_domain_verify_check(
             // automatically check `_localpeer.<host>` TXT via DNS-over-HTTPS so Option B works in 1 click!
             if custom_loopback.is_none()
                 && target.path_prefix.is_none()
-                && check_live_dns_txt(&client, &target.host, &target_ch).await == Some(true)
+                && check_live_dns_txt(client, &target.host, &target_ch).await == Some(true)
             {
                 record_verified_domain(&state, target_ch, domain.clone()).await;
                 return Json(serde_json::json!({
@@ -7766,7 +8226,8 @@ fn save_persisted_network_settings(
     let path = data_dir.join("network_settings.json");
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("serialize network_settings.json: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("write network_settings.json: {e}"))
+    localpeer_node::atomic_write_file(&path, json.as_bytes(), true)
+        .map_err(|e| format!("write network_settings.json: {e}"))
 }
 
 #[derive(Deserialize)]
@@ -8009,6 +8470,15 @@ async fn api_export_static_site_zip_post(
     .await
 }
 
+/// RAII cleanup guard ensuring temporary static-site ZIP staging folders are always deleted.
+struct TempStageDirDrop(PathBuf);
+
+impl Drop for TempStageDirDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 async fn export_static_site_zip_inner(
     state: Arc<UiState>,
     public_base_url: Option<String>,
@@ -8017,8 +8487,14 @@ async fn export_static_site_zip_inner(
     web_banner_html: Option<String>,
 ) -> Response {
     let node = state.daemon.node();
-    let stage_dir = node.data_dir().join("static-site-export");
-    let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+    // Stage into a unique temporary directory (deleted on drop) instead of overwriting the user's
+    // persistent `<data_dir>/static-site-export` folder or racing with concurrent ZIP downloads (`W3-P1-3`).
+    let seq = STATIC_ZIP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stage_dir = std::env::temp_dir().join(format!(
+        "localpeer-static-zip-{}-{seq}",
+        std::process::id()
+    ));
+    let _cleanup_guard = TempStageDirDrop(stage_dir.clone());
     let clean_base = normalize_optional_https_base(public_base_url.as_deref());
     let capped_mb = bundle_media_max_mb.min(100);
 
@@ -8278,12 +8754,9 @@ fn save_social_announce_config(
     let path = data_dir.join("social_announce.json");
     let raw = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("serialize social_announce.json: {e}"))?;
-    std::fs::write(&path, raw).map_err(|e| format!("write social_announce.json: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    // Atomic write with restrictive `0600` permissions BEFORE writing Mastodon bearer token (`W3-P0-8`).
+    localpeer_node::atomic_write_file(&path, raw.as_bytes(), true)
+        .map_err(|e| format!("write social_announce.json: {e}"))?;
     Ok(())
 }
 
@@ -8546,6 +9019,15 @@ async fn api_set_family_mode(
 ) -> impl IntoResponse {
     let mut policy = state.daemon.node().load_safety_policy();
     if req.enable {
+        // Security boundary (`W3-P0-3`): NEVER allow overwriting a locked Family Mode PIN or
+        // allowlist without unlocking with the existing PIN first!
+        if policy.family_mode_enabled {
+            return (
+                StatusCode::FORBIDDEN,
+                "Family Mode is already locked. Unlock it with your current PIN before modifying the PIN or allowlist.",
+            )
+                .into_response();
+        }
         if let Err(e) = policy.enable_family_mode(
             &req.pin,
             req.allowlist,
@@ -8579,6 +9061,13 @@ async fn api_mute_channel(
     };
     let hex = ch.to_hex();
     let mut policy = state.daemon.node().load_safety_policy();
+    if policy.family_mode_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            "Unlock Family Mode with your PIN before modifying muted channels",
+        )
+            .into_response();
+    }
     if req.muted {
         if !policy.muted_channels.contains(&hex) {
             policy.muted_channels.push(hex);
@@ -8608,6 +9097,13 @@ async fn api_refuse_blob(
     };
     let hex = bh.to_hex();
     let mut policy = state.daemon.node().load_safety_policy();
+    if policy.family_mode_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            "Unlock Family Mode with your PIN before modifying refused blobs",
+        )
+            .into_response();
+    }
     if req.refused {
         if !policy.refused_blobs.contains(&hex) {
             policy.refused_blobs.push(hex);
@@ -8998,12 +9494,40 @@ async fn api_wot_search(
                 continue;
             }
             let mount_dir = localpeer_node::search_pack_mount_dir(data_dir, &env.payload);
-            if let Ok(pack) = localpeer_ai::MountedKnowledgePack::extract_and_mount(
-                &zip_path,
-                &mount_dir,
-                &env.payload.pack_slug,
-                &env.payload.title,
-            ) && let Ok(mut hits) = pack.search(q_trimmed, limit)
+            // Reuse cached `Arc<MountedKnowledgePack>` instead of re-opening Tantivy on every
+            // search query (`W3-P1-4`).
+            let cached_pack = { state.mounted_packs.read().await.get(&mount_dir).cloned() };
+            let pack = match cached_pack {
+                Some(p) => Some(p),
+                None => {
+                    let z = zip_path.clone();
+                    let m = mount_dir.clone();
+                    let pslug = env.payload.pack_slug.clone();
+                    let ptitle = env.payload.title.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        localpeer_ai::MountedKnowledgePack::extract_and_mount(
+                            &z, &m, &pslug, &ptitle,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    {
+                        Some(mounted) => {
+                            let arc = Arc::new(mounted);
+                            let mut map = state.mounted_packs.write().await;
+                            if map.len() >= 32 {
+                                map.clear();
+                            }
+                            map.insert(mount_dir, arc.clone());
+                            Some(arc)
+                        }
+                        None => None,
+                    }
+                }
+            };
+            if let Some(pack) = pack
+                && let Ok(mut hits) = pack.search(q_trimmed, limit)
             {
                 knowledge_hits.append(&mut hits);
             }

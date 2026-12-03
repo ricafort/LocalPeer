@@ -218,11 +218,16 @@ fn register_localpeer_uri_handler() {
     }
 }
 
-/// Checks whether an existing LocalPeer instance is already serving `/api/health` on `4780..=4785`.
+/// Checks whether an existing LocalPeer instance is already serving `/api/health` on `4780..=4795`.
+///
+/// Why 4 KiB bounded read across the full `4780..=4795` range (`W3-P1-1`):
+/// Security headers (`Content-Security-Policy`, `X-Frame-Options`, etc.) alone exceed 400 bytes,
+/// so a 256-byte read truncated before the JSON body (`"channel_id"`) and broke single-instance
+/// handoff whenever a user double-clicked LocalPeer or opened a `localpeer://` deep link.
 async fn detect_running_localpeer_port() -> Option<u16> {
-    for port in 4780..=4785 {
+    for port in 4780..=4795 {
         let Ok(Ok(mut stream)) = tokio::time::timeout(
-            Duration::from_millis(250),
+            Duration::from_millis(200),
             tokio::net::TcpStream::connect(("127.0.0.1", port)),
         )
         .await
@@ -235,12 +240,14 @@ async fn detect_running_localpeer_port() -> Option<u16> {
         if stream.write_all(req.as_bytes()).await.is_err() {
             continue;
         }
-        let mut buf = [0u8; 256];
-        if let Ok(Ok(n)) =
-            tokio::time::timeout(Duration::from_millis(300), stream.read(&mut buf)).await
-            && n > 0
-        {
-            let resp = String::from_utf8_lossy(&buf[..n]);
+        let mut buf = Vec::with_capacity(1024);
+        let read_res = tokio::time::timeout(
+            Duration::from_millis(350),
+            stream.take(4096).read_to_end(&mut buf),
+        )
+        .await;
+        if read_res.is_ok_and(|r| r.is_ok()) && !buf.is_empty() {
+            let resp = String::from_utf8_lossy(&buf);
             if resp.contains("200 OK") && resp.contains("\"channel_id\"") {
                 return Some(port);
             }
@@ -468,7 +475,7 @@ fn run_macos_main(args: AppArgs) {
 
                         let mut shutdown_rx = started.shutdown_rx;
                         tokio::select! {
-                            _ = tokio::signal::ctrl_c() => {
+                            _ = wait_for_app_shutdown_signal() => {
                                 let _ = started.shutdown_tx.send(true);
                             }
                             _ = async {
@@ -479,7 +486,8 @@ fn run_macos_main(args: AppArgs) {
                                 }
                             } => {}
                         }
-                        started.server_handle.abort();
+                        // Await graceful HTTP, FFmpeg, LAN companion, and `daemon.shutdown()` teardown (`W3-P0-6`).
+                        let _ = tokio::time::timeout(Duration::from_secs(5), started.server_handle).await;
                         println!("LocalPeer stopped cleanly.");
                     }
                     Err(e) => {
@@ -527,7 +535,7 @@ fn run_default_main(args: AppArgs) {
             }
         };
 
-        tray::spawn_system_tray(
+        let tray_thread = tray::spawn_system_tray(
             tray::TrayConfig {
                 base_url: started.base_url,
                 handle: started.handle_display,
@@ -541,7 +549,7 @@ fn run_default_main(args: AppArgs) {
 
         let mut shutdown_rx = started.shutdown_rx;
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = wait_for_app_shutdown_signal() => {
                 let _ = started.shutdown_tx.send(true);
             }
             _ = async {
@@ -552,7 +560,35 @@ fn run_default_main(args: AppArgs) {
                 }
             } => {}
         }
-        started.server_handle.abort();
+        // Await graceful HTTP, FFmpeg, LAN companion, and `daemon.shutdown()` teardown (`W3-P0-6`).
+        let _ = tokio::time::timeout(Duration::from_secs(5), started.server_handle).await;
+        if let Some(handle) = tray_thread {
+            let _ = handle.join();
+        }
         println!("LocalPeer stopped cleanly.");
     });
+}
+
+/// Waits for `Ctrl+C` (all platforms) or `SIGTERM` (Unix) so closing LocalPeer flushes SQLite
+/// WAL, `iroh-blobs`, and stops child FFmpeg processes cleanly.
+async fn wait_for_app_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

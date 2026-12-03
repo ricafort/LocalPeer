@@ -89,23 +89,23 @@
 
 ---
 
-## Wave 3 — Desktop App Security & Lifecycle (`apps/localpeer-app/src/**`)
+## Wave 3 — Desktop App Security & Lifecycle (`apps/localpeer-app/src/**`) — **COMPLETE (83/83 offline tests; ships in `v0.6.8` with Wave 4)**
 
 ### P0 — Critical Security, Data Loss & Lifecycle
-- [ ] **W3-P0-1 · Fix `safeHref()` DOM XSS (Blocks Recovery Key Theft via Remote P2P Metadata)** — `ui/index.html:2566-2569`, `src/lib.rs:239-242`.
-- [ ] **W3-P0-2 · Fix LAN Mobile Companion XSS, Missing Security Headers & PIN Rate Limiting** — `src/lib.rs:6085-6260`.
-- [ ] **W3-P0-3 · Close Complete Family PIN Mode Bypass** — `src/lib.rs:8543-8622`.
-- [ ] **W3-P0-4 · Fix Unix Path Traversal in `cleanup_staged_upload`** — `src/lib.rs:1114-1124`.
-- [ ] **W3-P0-5 · Fix DNS Rebinding (`Host` Validation), Cross-Port Loopback CSRF, PNA `OPTIONS` Preflight & `#[cfg(test)]` Gate on `dns_txt_override`** — `src/lib.rs:148-236, 2351-2356, 7031-7036`.
-- [ ] **W3-P0-6 · Graceful Shutdown (`daemon.shutdown()`, Stop FFmpeg & LAN Server, Join Tray)** — `src/main.rs:482-555`, `src/tray.rs:27`.
-- [ ] **W3-P0-7 · Cap `api_live_ingest_segment` Body Limit (`16 MiB`) & Fix Member Stream MIME** — `src/lib.rs:355-360, 4523-4530, 5432-5498`.
-- [ ] **W3-P0-8 · Atomic `0o600` Writes for `identity.key`, `social_announce.json`, `network_settings.json` & `verified_domains.json`** — `src/lib.rs:3194-3203, 6875, 7769, 8281-8286`.
+- [x] **W3-P0-1 · Fix `safeHref()` DOM XSS (Blocks Recovery Key Theft via Remote P2P Metadata)** — `ui/index.html`, `src/lib.rs`.
+- [x] **W3-P0-2 · Fix LAN Mobile Companion XSS, Missing Security Headers & PIN Rate Limiting** — `src/lib.rs`.
+- [x] **W3-P0-3 · Close Complete Family PIN Mode Bypass** — `src/lib.rs`.
+- [x] **W3-P0-4 · Fix Unix Path Traversal in `cleanup_staged_upload`** — `src/lib.rs`.
+- [x] **W3-P0-5 · Fix DNS Rebinding (`Host` Validation), Cross-Port Loopback CSRF, PNA `OPTIONS` Preflight & `#[cfg(any(test, debug_assertions))]` Gate on `dns_txt_override`** — `src/lib.rs`.
+- [x] **W3-P0-6 · Graceful Shutdown (`daemon.shutdown()`, Stop FFmpeg & LAN Server, Join Tray)** — `src/lib.rs`, `src/main.rs`, `src/tray.rs`.
+- [x] **W3-P0-7 · Cap `api_live_ingest_segment` Body Limit (`16 MiB`) & Fix Member Stream MIME** — `src/lib.rs`.
+- [x] **W3-P0-8 · Atomic `0o600` Writes for `identity.key`, `social_announce.json`, `network_settings.json` & `verified_domains.json`** — `src/lib.rs`.
 
 ### P1 — App Backend Reliability Bugs
-- [ ] **W3-P1-1 · Fix Broken Single-Instance Handoff (256-Byte Header Truncation + `4780..=4795` Port Range)** — `src/main.rs:222-257`.
-- [ ] **W3-P1-2 · Persist `UiState.imported_subs` & Lifeboat Links Across Restarts** — `src/lib.rs:135-348, 3073-3486`.
-- [ ] **W3-P1-3 · Fix Static Site ZIP Export Deleting Folder Exports & Concurrent Races** — `src/lib.rs:8012-8052`.
-- [ ] **W3-P1-4 · Fix Misc Backend Bugs (`auto_announce_on_publish`, Whisper `--` Flag Guard, Profile Validation Order, Unique Staging Names, Shared `reqwest::Client`, Cache `MountedKnowledgePack`)** — `src/lib.rs`.
+- [x] **W3-P1-1 · Fix Broken Single-Instance Handoff (256-Byte Header Truncation + `4780..=4795` Port Range)** — `src/main.rs`.
+- [x] **W3-P1-2 · Persist `UiState.imported_subs` & Lifeboat Links Across Restarts** — `src/lib.rs`.
+- [x] **W3-P1-3 · Fix Static Site ZIP Export Deleting Folder Exports & Concurrent Races** — `src/lib.rs`.
+- [x] **W3-P1-4 · Fix Misc Backend Bugs (`auto_announce_on_publish`, Whisper `--` Flag Guard, Profile Validation Order, Unique Staging Names, Shared `reqwest::Client`, Cache `MountedKnowledgePack`)** — `src/lib.rs`.
 
 ---
 

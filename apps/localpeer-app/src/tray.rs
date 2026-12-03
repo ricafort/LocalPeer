@@ -22,9 +22,14 @@ pub struct TrayConfig {
 }
 
 /// Spawn the native System Tray icon & Win32 message pump on a dedicated OS thread (Windows).
+/// Returns the `JoinHandle` so `main` can join it during graceful shutdown, dropping the tray
+/// icon cleanly from the taskbar without leaving a stale ghost icon (`W3-P0-6`).
 #[cfg(target_os = "windows")]
-pub fn spawn_system_tray(cfg: TrayConfig, open_browser_fn: fn(&str)) {
-    std::thread::spawn(move || {
+pub fn spawn_system_tray(
+    cfg: TrayConfig,
+    open_browser_fn: fn(&str),
+) -> Option<std::thread::JoinHandle<()>> {
+    Some(std::thread::spawn(move || {
         use std::time::Duration;
         use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
         use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -122,7 +127,7 @@ pub fn spawn_system_tray(cfg: TrayConfig, open_browser_fn: fn(&str)) {
 
             std::thread::sleep(Duration::from_millis(40));
         }
-    });
+    }))
 }
 
 /// Run the native macOS Menu Bar icon, `localpeer://` URL delegate, and AppKit event pump
@@ -349,4 +354,9 @@ fn build_localpeer_tray_icon() -> Result<tray_icon::Icon, tray_icon::BadIcon> {
 
 /// Graceful no-op tray stub on Linux/other targets (keeps Linux CI zero-GTK-dependency).
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub fn spawn_system_tray(_cfg: TrayConfig, _open_browser_fn: fn(&str)) {}
+pub fn spawn_system_tray(
+    _cfg: TrayConfig,
+    _open_browser_fn: fn(&str),
+) -> Option<std::thread::JoinHandle<()>> {
+    None
+}
