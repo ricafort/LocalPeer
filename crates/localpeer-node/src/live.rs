@@ -22,11 +22,22 @@ use tokio::sync::broadcast;
 
 use crate::{LiveTransport, NodeError};
 
-/// Ordered map of `segment_seq -> iroh_blobs::Hash` stored in `FsStore`.
-/// Why hashes instead of `Vec<u8>`: a 4-hour 6 Mbps 4K livestream would otherwise accumulate
-/// ~10.8 GB in RAM before `end_stream`; keeping only 32-byte hashes holds idle RAM under 1 MiB.
-type SegmentIndex = BTreeMap<u64, iroh_blobs::Hash>;
-type ActiveStreamMap = HashMap<String, SegmentIndex>;
+/// Maximum concurrent active live streams tracked by one `ChunkedBlobLive` transport.
+const MAX_ACTIVE_LIVE_STREAMS: usize = 64;
+
+/// Active live stream entry holding its verified owner `ChannelId` and ordered segment hashes +
+/// temporary `iroh-blobs` tag names.
+///
+/// Why hashes + tag names instead of `Vec<u8>`:
+/// A 4-hour 6 Mbps 4K livestream would otherwise accumulate ~10.8 GB in RAM before `end_stream`;
+/// keeping only 32-byte hashes + tag names holds idle RAM under 1 MiB AND lets `end_stream`
+/// delete the individual 2-second segment tags once the finalized VOD blob is pinned.
+struct ActiveLiveStream {
+    owner: ChannelId,
+    segments: BTreeMap<u64, (iroh_blobs::Hash, iroh_blobs::api::Tag)>,
+}
+
+type ActiveStreamMap = HashMap<String, ActiveLiveStream>;
 
 /// Monotonic counter ensuring concurrent VOD assembly temp files never collide.
 static VOD_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -63,7 +74,7 @@ impl ChunkedBlobLive {
         self.active_streams
             .lock()
             .ok()
-            .and_then(|s| s.get(stream_slug).map(BTreeMap::len))
+            .and_then(|s| s.get(stream_slug).map(|st| st.segments.len()))
             .unwrap_or(0)
     }
 }
@@ -95,6 +106,25 @@ impl LiveTransport for ChunkedBlobLive {
             ));
         }
 
+        // Enforce stream ownership & active-stream cap BEFORE pinning segment bytes in `FsStore`.
+        {
+            let streams = self
+                .active_streams
+                .lock()
+                .map_err(|_| NodeError::Storage("live streams mutex poisoned".to_string()))?;
+            if let Some(existing) = streams.get(&announcement.payload.stream_slug) {
+                if existing.owner != announcement.author {
+                    return Err(NodeError::Storage(
+                        "live segment author does not match active stream owner".to_string(),
+                    ));
+                }
+            } else if streams.len() >= MAX_ACTIVE_LIVE_STREAMS {
+                return Err(NodeError::Storage(
+                    "maximum concurrent active live streams reached".to_string(),
+                ));
+            }
+        }
+
         let tag_info = self
             .blobs
             .blobs()
@@ -104,16 +134,32 @@ impl LiveTransport for ChunkedBlobLive {
             .map_err(|e| NodeError::Storage(format!("store live segment blob: {e}")))?;
         let stored_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
 
-        {
+        let owner_mismatch_tag = {
             let mut streams = self
                 .active_streams
                 .lock()
                 .map_err(|_| NodeError::Storage("live streams mutex poisoned".to_string()))?;
-            // Persist only the 32-byte content hash in memory; segment bytes live on disk in `FsStore`.
-            streams
+            // Persist only the 32-byte content hash + tag in memory; segment bytes live on disk.
+            let entry = streams
                 .entry(announcement.payload.stream_slug.clone())
-                .or_default()
-                .insert(announcement.payload.segment_seq, tag_info.hash);
+                .or_insert_with(|| ActiveLiveStream {
+                    owner: announcement.author,
+                    segments: BTreeMap::new(),
+                });
+            if entry.owner != announcement.author {
+                Some(tag_info.name)
+            } else {
+                entry
+                    .segments
+                    .insert(announcement.payload.segment_seq, (tag_info.hash, tag_info.name));
+                None
+            }
+        };
+        if let Some(orphan_tag) = owner_mismatch_tag {
+            let _ = self.blobs.tags().delete(orphan_tag).await;
+            return Err(NodeError::Storage(
+                "live segment author does not match active stream owner".to_string(),
+            ));
         }
 
         let _ = self.announcements_tx.send(announcement);
@@ -121,7 +167,7 @@ impl LiveTransport for ChunkedBlobLive {
     }
 
     async fn end_stream(&self, stream_slug: &str) -> Result<BlobHash, NodeError> {
-        let segments = {
+        let stream = {
             let mut streams = self
                 .active_streams
                 .lock()
@@ -130,6 +176,7 @@ impl LiveTransport for ChunkedBlobLive {
                 .remove(stream_slug)
                 .ok_or_else(|| NodeError::NotFound(format!("no active live stream '{stream_slug}'")))?
         };
+        let mut segment_tags: Vec<iroh_blobs::api::Tag> = Vec::with_capacity(stream.segments.len());
 
         // Stream-concatenate ordered CMAF/fMP4 segment blobs directly on disk so multi-hour
         // 4K livestreams finalize into a single BLAKE3 VOD replay with constant tiny RAM usage.
@@ -138,11 +185,12 @@ impl LiveTransport for ChunkedBlobLive {
             let mut out = tokio::fs::File::create(&tmp_path)
                 .await
                 .map_err(|e| NodeError::Storage(format!("create temp VOD file: {e}")))?;
-            for (_seq, seg_hash) in segments {
+            for (_seq, (seg_hash, seg_tag)) in stream.segments {
                 let mut reader = self.blobs.blobs().reader(seg_hash);
                 tokio::io::copy(&mut reader, &mut out)
                     .await
                     .map_err(|e| NodeError::Storage(format!("stream live segment to VOD: {e}")))?;
+                segment_tags.push(seg_tag);
             }
             out.flush()
                 .await
@@ -165,6 +213,13 @@ impl LiveTransport for ChunkedBlobLive {
                 .set(pin_tag, HashAndFormat::raw(tag_info.hash))
                 .await
                 .map_err(|e| NodeError::Storage(format!("pin finalized VOD tag: {e}")))?;
+
+            // Remove the redundant auto-tag + all individual 2-second segment tags now that the
+            // finalized VOD blob is pinned so old live segments can be garbage-collected by FsStore.
+            let _ = self.blobs.tags().delete(tag_info.name).await;
+            for seg_tag in segment_tags {
+                let _ = self.blobs.tags().delete(seg_tag).await;
+            }
 
             Ok::<BlobHash, NodeError>(BlobHash::from_bytes(*tag_info.hash.as_bytes()))
         }

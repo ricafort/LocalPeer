@@ -92,7 +92,15 @@ pub struct LocalPeerNode {
     blobs_fetched: Arc<AtomicU64>,
     auto_pin_budget_bytes: Arc<AtomicU64>,
     auto_pin_enabled: Arc<AtomicBool>,
-    bg_tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// All background task handles (including dynamically joined `#topic` gossip rooms and
+    /// ephemeral pairing cleanup timers) so `shutdown()` aborts 100% of spawned tasks.
+    bg_tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// In-memory cache of the parsed + Ed25519-verified `LocalSafetyPolicy` keyed by file mtime
+    /// so hot watch/streaming paths don't re-read and re-verify `safety_policy.json` on every call.
+    safety_cache: std::sync::RwLock<Option<(Option<SystemTime>, crate::LocalSafetyPolicy)>>,
+    /// FIFO ring of `live-mesh-*` blob tag names (capped at 64) so viewer live re-seeding
+    /// never accumulates unbounded pinned 2-second segments on disk.
+    live_mesh_tags: std::sync::Mutex<std::collections::VecDeque<String>>,
 }
 
 impl LocalPeerNode {
@@ -214,6 +222,7 @@ impl LocalPeerNode {
         let blobs_fetched = Arc::new(AtomicU64::new(0));
 
         let blob_store_api: Store = blobs.clone().into();
+        let allow_loopback_mirrors = matches!(config.relay, RelaySetting::Disabled);
         let gateway = HttpRangeGateway::start(
             config.http_gateway_port,
             blob_store_api,
@@ -221,6 +230,7 @@ impl LocalPeerNode {
             endpoint.clone(),
             discovery.clone(),
             bytes_fetched.clone(),
+            allow_loopback_mirrors,
         )
         .await?;
 
@@ -366,13 +376,21 @@ impl LocalPeerNode {
                                         seeder,
                                         ..
                                     } => {
-                                        disc.record_live_segment_seeder(
-                                            creator,
-                                            &stream_slug,
-                                            segment_blob,
-                                            seeder,
-                                            None,
-                                        );
+                                        // Security (W1-P0-8): only accept a live re-seeder claim
+                                        // when the gossip transport sender matches `seeder`,
+                                        // preventing untrusted peers from poisoning our peer table
+                                        // with spoofed third-party ChannelIds.
+                                        let delivered_by =
+                                            ChannelId::from_bytes(*msg.delivered_from.as_bytes());
+                                        if seeder == delivered_by {
+                                            disc.record_live_segment_seeder(
+                                                creator,
+                                                &stream_slug,
+                                                segment_blob,
+                                                seeder,
+                                                None,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -442,13 +460,19 @@ impl LocalPeerNode {
             let disc = discovery.clone();
             let st = store.clone();
             let mem = memory_lookup.clone();
+            let bootstrap_relay_only = config.relay_only;
             bg_tasks.push(tokio::spawn(async move {
                 for raw in targets {
-                    if let Ok((peer_ch, peer_addr)) = parse_peer_target(&raw) {
+                    if let Ok((peer_ch, mut peer_addr)) = parse_peer_target(&raw) {
                         if peer_ch == local_channel {
                             continue;
                         }
-                        mem.add_endpoint_info(peer_addr.clone());
+                        if bootstrap_relay_only {
+                            peer_addr.addrs.retain(|a| !a.is_ip());
+                        }
+                        if !peer_addr.addrs.is_empty() {
+                            mem.add_endpoint_info(peer_addr.clone());
+                        }
                         disc.upsert_peer(peer_ch, "bootstrap", true, Some(peer_addr.clone()));
                         if let Some(tx) = disc.gossip_sender().await {
                             let _ = tx.join_peers(vec![peer_addr.id]).await;
@@ -457,12 +481,15 @@ impl LocalPeerNode {
                                     .await;
                             }
                         }
-                        let _ = pull_peer_metadata_into_discovery(
-                            &ep,
-                            &disc,
-                            peer_ch,
-                            peer_addr,
-                            "bootstrap",
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(12),
+                            pull_peer_metadata_into_discovery(
+                                &ep,
+                                &disc,
+                                peer_ch,
+                                peer_addr,
+                                "bootstrap",
+                            ),
                         )
                         .await;
                     }
@@ -470,9 +497,10 @@ impl LocalPeerNode {
             }));
         }
 
-        // Initialize serverless BitTorrent Mainline DHT directory ONLY when DHT is enabled
-        // (keeps 100% offline unit/integration tests strictly free of outbound network calls).
-        let dht_dir = if config.enable_mainline_dht {
+        // Initialize serverless BitTorrent Mainline DHT directory ONLY when DHT is enabled AND
+        // Privacy Mode (`relay_only`) is OFF (DhtDirectory binds raw UDP sockets that would
+        // expose the node's residential IP to public DHT peers).
+        let dht_dir = if config.enable_mainline_dht && !config.relay_only {
             match DhtDirectory::new() {
                 Ok(dir) => Some(Arc::new(dir)),
                 Err(e) => {
@@ -491,7 +519,8 @@ impl LocalPeerNode {
             let ep = endpoint.clone();
             let disc = discovery.clone();
             let st = store.clone();
-            let public_on = config.public_discovery;
+            // Honor persisted `public_discovery` preference (not only static CLI config).
+            let public_on = effective_public_discovery;
             bg_tasks.push(tokio::spawn(async move {
                 if public_on {
                     let mut slots = vec!["global".to_string()];
@@ -603,7 +632,9 @@ impl LocalPeerNode {
             blobs_fetched,
             auto_pin_budget_bytes: Arc::new(AtomicU64::new(persisted_budget)),
             auto_pin_enabled: Arc::new(AtomicBool::new(persisted_enabled)),
-            bg_tasks,
+            bg_tasks: Arc::new(std::sync::Mutex::new(bg_tasks)),
+            safety_cache: std::sync::RwLock::new(None),
+            live_mesh_tags: std::sync::Mutex::new(std::collections::VecDeque::new()),
         };
 
         // Rejoin any previously persisted `#topic` discovery shards so custom topic subscriptions
@@ -858,13 +889,32 @@ impl LocalPeerNode {
                 }));
             }
 
-            // Pin briefly in FsStore so sibling viewers can immediately pull this verified segment.
+            // Pin briefly in FsStore so sibling viewers can immediately pull this verified segment,
+            // evicting the oldest `live-mesh-*` tags past 64 segments so disk stays bounded.
+            const MAX_LIVE_MESH_TAGS: usize = 64;
             let tag_name = format!("live-mesh-{}", blob.to_hex());
             let _ = self
                 .blobs
                 .tags()
-                .set(tag_name, HashAndFormat::raw(iroh_hash))
+                .set(tag_name.clone(), HashAndFormat::raw(iroh_hash))
                 .await;
+            let stale_tag = {
+                let mut ring = self
+                    .live_mesh_tags
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !ring.iter().any(|t| t == &tag_name) {
+                    ring.push_back(tag_name);
+                }
+                if ring.len() > MAX_LIVE_MESH_TAGS {
+                    ring.pop_front()
+                } else {
+                    None
+                }
+            };
+            if let Some(old_tag) = stale_tag {
+                let _ = self.blobs.tags().delete(old_tag).await;
+            }
         }
 
         let bytes = self
@@ -1342,8 +1392,9 @@ impl LocalPeerNode {
             receipt_hash,
             now,
         )?;
-        self.store.put_signed_boost(boost.clone()).await?;
-        let _ = self.boost_tx.send(boost.clone());
+        if self.store.put_signed_boost_dedup(boost.clone()).await? {
+            let _ = self.boost_tx.send(boost.clone());
+        }
         Ok(boost)
     }
 
@@ -1761,12 +1812,14 @@ impl LocalPeerNode {
         &self,
         target: &str,
     ) -> Result<DiscoveredPeerSummary, NodeError> {
-        let (peer_ch, peer_addr) = parse_peer_target(target)?;
+        let (peer_ch, raw_peer_addr) = parse_peer_target(target)?;
         if peer_ch == self.identity.channel_id() {
             return Err(NodeError::Transport(
                 "cannot discover self as remote peer".to_string(),
             ));
         }
+        // Strip direct IP addresses in Privacy Mode (`relay_only`) before caching or dialing.
+        let peer_addr = self.sanitize_peer_addr(raw_peer_addr);
 
         let source = if target.trim().starts_with('{') {
             "bootstrap"
@@ -1775,7 +1828,9 @@ impl LocalPeerNode {
         };
         // Register any known direct/relay addresses into `MemoryLookup` so `iroh-gossip`
         // `join_peers(EndpointId)` can dial immediately even in offline/air-gapped LANs.
-        self.memory_lookup.add_endpoint_info(peer_addr.clone());
+        if !peer_addr.addrs.is_empty() {
+            self.memory_lookup.add_endpoint_info(peer_addr.clone());
+        }
         self.discovery
             .upsert_peer(peer_ch, source, true, Some(peer_addr.clone()));
 
@@ -1787,14 +1842,23 @@ impl LocalPeerNode {
             }
         }
 
-        let (handle, count) = pull_peer_metadata_into_discovery(
-            &self.endpoint,
-            &self.discovery,
-            peer_ch,
-            peer_addr,
-            source,
+        let dial_timeout = if self.config.relay_only {
+            Duration::from_secs(15)
+        } else {
+            Duration::from_secs(10)
+        };
+        let (handle, count) = tokio::time::timeout(
+            dial_timeout,
+            pull_peer_metadata_into_discovery(
+                &self.endpoint,
+                &self.discovery,
+                peer_ch,
+                peer_addr,
+                source,
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| NodeError::Transport("timeout discovering remote peer".to_string()))??;
 
         Ok(DiscoveredPeerSummary {
             channel_id: peer_ch,
@@ -2003,20 +2067,20 @@ impl LocalPeerNode {
             return Ok(false);
         }
 
-        let peer_addr = match self.discovery.known_peer_addr(&creator) {
-            Some(addr) => addr,
-            None => {
-                let ep_id = EndpointId::from_bytes(creator.as_bytes())
-                    .map_err(|e| NodeError::Transport(format!("invalid creator EndpointId: {e}")))?;
-                EndpointAddr::from(ep_id)
-            }
+        // Route through `resolve_peer_addr` so Privacy Mode (`relay_only`) strips direct IPs.
+        let peer_addr = self.resolve_peer_addr(creator)?;
+        let connect_timeout = if self.config.relay_only {
+            Duration::from_secs(15)
+        } else {
+            Duration::from_secs(10)
         };
-
-        let blob_conn = self
-            .endpoint
-            .connect(peer_addr, iroh_blobs::ALPN)
-            .await
-            .map_err(|e| NodeError::Transport(format!("dial creator for on-demand blob: {e}")))?;
+        let blob_conn = tokio::time::timeout(
+            connect_timeout,
+            self.endpoint.connect(peer_addr, iroh_blobs::ALPN),
+        )
+        .await
+        .map_err(|_| NodeError::Transport("timeout dialing creator for on-demand blob".to_string()))?
+        .map_err(|e| NodeError::Transport(format!("dial creator for on-demand blob: {e}")))?;
 
         self.blobs
             .remote()
@@ -2064,6 +2128,12 @@ impl LocalPeerNode {
     /// True when Privacy Mode (`relay_only` / `clear_ip_transports()`) is hiding home IPs.
     pub fn relay_only(&self) -> bool {
         self.config.relay_only
+    }
+
+    /// True when the raw-UDP Mainline DHT global directory is active (always `false` in `relay_only`
+    /// Privacy Mode or when `enable_mainline_dht` is disabled).
+    pub fn has_dht_directory(&self) -> bool {
+        self.dht_dir.is_some()
     }
 
     /// Direct IPv4/IPv6 UDP sockets currently bound by the `iroh` endpoint (empty in `relay_only` mode).
@@ -2127,7 +2197,7 @@ impl LocalPeerNode {
         let st = self.store.clone();
         let local_ch = self.identity.channel_id();
         let topic_label = format!("topic:#{norm}");
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             while let Some(item) = rx.next().await {
                 match item {
                     Ok(GossipEvent::NeighborUp(peer_id)) => {
@@ -2178,13 +2248,17 @@ impl LocalPeerNode {
                                     seeder,
                                     ..
                                 } => {
-                                    disc.record_live_segment_seeder(
-                                        creator,
-                                        &stream_slug,
-                                        segment_blob,
-                                        seeder,
-                                        None,
-                                    );
+                                    let delivered_by =
+                                        ChannelId::from_bytes(*msg.delivered_from.as_bytes());
+                                    if seeder == delivered_by {
+                                        disc.record_live_segment_seeder(
+                                            creator,
+                                            &stream_slug,
+                                            segment_blob,
+                                            seeder,
+                                            None,
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -2197,6 +2271,9 @@ impl LocalPeerNode {
                 }
             }
         });
+        if let Ok(mut tasks) = self.bg_tasks.lock() {
+            tasks.push(handle);
+        }
 
         Ok(norm)
     }
@@ -2662,7 +2739,7 @@ impl LocalPeerNode {
         .map_err(|_| NodeError::Transport("timeout dialing sync peer".to_string()))?
         .map_err(|e| NodeError::Transport(format!("dial sync peer: {e}")))?;
 
-        let (records, _next_seq) = fetch_records_since(&sync_conn, channel, 0, 500).await?;
+        let records = fetch_all_records_paginated(&sync_conn, channel, 20).await?;
         let mut records_ingested = 0usize;
         let mut blobs_to_pin: Vec<(BlobHash, u64)> = Vec::new();
 
@@ -2797,8 +2874,11 @@ impl LocalPeerNode {
             pow: None,
         };
         if pow_bits > 0 {
-            let binding = entry.pow_binding_bytes()?;
-            entry.pow = Some(compute_pow(&binding, pow_bits)?);
+            let binding = entry.pow_binding_bytes(&self.channel_id())?;
+            let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
+                .await
+                .map_err(|e| NodeError::Storage(format!("pow task join: {e}")))??;
+            entry.pow = Some(stamp);
         }
 
         let env = SignedEnvelope::sign(&self.identity, now, entry)?;
@@ -2830,8 +2910,11 @@ impl LocalPeerNode {
         };
         entry.validate_vote()?;
         if pow_bits > 0 {
-            let binding = entry.pow_binding_bytes()?;
-            entry.pow = Some(compute_pow(&binding, pow_bits)?);
+            let binding = entry.pow_binding_bytes(&self.channel_id())?;
+            let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
+                .await
+                .map_err(|e| NodeError::Storage(format!("pow task join: {e}")))??;
+            entry.pow = Some(stamp);
         }
 
         let env = SignedEnvelope::sign(&self.identity, now, entry)?;
@@ -3064,35 +3147,78 @@ impl LocalPeerNode {
     }
 
     /// Push this channel's full signed catalog (profile, creations, sponsors) directly to a
-    /// creator-owned 24/7 `localpeerd` seedbox over `LOCALPEER_SYNC_ALPN` (`iroh 1.5`).
+    /// creator-owned 24/7 `localpeerd` seedbox over `LOCALPEER_SYNC_ALPN` (`iroh 1.5`),
+    /// paginating beyond 500 records and pushing in bounded batches of 256.
     pub async fn sync_to_remote_seedbox(
         &self,
         seedbox_target: &str,
     ) -> Result<(ChannelId, usize, usize), NodeError> {
-        let (seedbox_ch, seedbox_addr) = parse_peer_target(seedbox_target)?;
-        self.memory_lookup.add_endpoint_info(seedbox_addr.clone());
+        let (seedbox_ch, raw_addr) = parse_peer_target(seedbox_target)?;
+        let seedbox_addr = self.sanitize_peer_addr(raw_addr);
+        if !seedbox_addr.addrs.is_empty() {
+            self.memory_lookup.add_endpoint_info(seedbox_addr.clone());
+        }
 
         let local_ch = self.identity.channel_id();
-        let (records, _) = self.store.list_sync_records_since(&local_ch, 0, 500)?;
-        if records.is_empty() {
+        let mut cursor = 0u64;
+        let mut all_records = Vec::new();
+        for _ in 0..20 {
+            let (batch, next_seq) = self.store.list_sync_records_since(&local_ch, cursor, 500)?;
+            let count = batch.len();
+            all_records.extend(batch);
+            if count < 500 || next_seq <= cursor {
+                break;
+            }
+            cursor = next_seq;
+        }
+        if all_records.is_empty() {
             return Ok((seedbox_ch, 0, 0));
         }
-        let (accepted, rejected) = self.push_records_to_peer(seedbox_addr, records).await?;
-        Ok((seedbox_ch, accepted, rejected))
+        let mut total_accepted = 0usize;
+        let mut total_rejected = 0usize;
+        for chunk in all_records.chunks(256) {
+            let (acc, rej) = self
+                .push_records_to_peer(seedbox_addr.clone(), chunk.to_vec())
+                .await?;
+            total_accepted += acc;
+            total_rejected += rej;
+        }
+        Ok((seedbox_ch, total_accepted, total_rejected))
     }
 
     /// Load this node's persisted local safety policy (Safe Mode, Family PIN Mode,
-    /// muted channels, refused BLAKE3/`pHash` lists, and opt-in signed Safety Labelers).
+    /// muted channels, refused BLAKE3/`pHash` lists, and opt-in signed Safety Labelers),
+    /// using an mtime-validated in-memory cache so hot watch/streaming paths avoid repeated
+    /// disk reads and Ed25519 signature checks on every chunk.
     pub fn load_safety_policy(&self) -> crate::LocalSafetyPolicy {
-        crate::LocalSafetyPolicy::load_from_dir(&self.config.data_dir)
+        let path = self.config.data_dir.join(crate::SAFETY_POLICY_FILENAME);
+        let current_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Ok(guard) = self.safety_cache.read()
+            && let Some((cached_mtime, ref policy)) = *guard
+            && cached_mtime == current_mtime
+        {
+            return policy.clone();
+        }
+        let fresh = crate::LocalSafetyPolicy::load_from_dir(&self.config.data_dir);
+        if let Ok(mut guard) = self.safety_cache.write() {
+            *guard = Some((current_mtime, fresh.clone()));
+        }
+        fresh
     }
 
-    /// Persist updated local safety preferences into `<data_dir>/safety_policy.json`.
+    /// Persist updated local safety preferences into `<data_dir>/safety_policy.json` and refresh
+    /// the in-memory policy cache immediately.
     pub fn save_safety_policy(
         &self,
         policy: &crate::LocalSafetyPolicy,
     ) -> Result<(), NodeError> {
-        policy.save_to_dir(&self.config.data_dir)
+        policy.save_to_dir(&self.config.data_dir)?;
+        let path = self.config.data_dir.join(crate::SAFETY_POLICY_FILENAME);
+        let new_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Ok(mut guard) = self.safety_cache.write() {
+            *guard = Some((new_mtime, policy.clone()));
+        }
+        Ok(())
     }
 
     /// Returns `true` if `blob` is blocked by the user's local BLAKE3 refusal list or an
@@ -3351,6 +3477,20 @@ impl LocalPeerNode {
             .await
             .map_err(|e| NodeError::Storage(format!("stage ephemeral pairing blob: {e}")))?;
         let bundle_blob = BlobHash::from_bytes(*add_out.hash.as_bytes());
+        // Schedule automatic unpinning right after the 60-second pairing TTL expires so
+        // encrypted pairing snapshots do not stay pinned in `FsStore` indefinitely (`W1-P1-10`).
+        {
+            let blobs_cleanup = self.blobs.clone();
+            let temp_tag = add_out.name;
+            let cleanup_handle = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(crate::EPHEMERAL_PAIRING_TTL_SECS + 5))
+                    .await;
+                let _ = blobs_cleanup.tags().delete(temp_tag).await;
+            });
+            if let Ok(mut tasks) = self.bg_tasks.lock() {
+                tasks.push(cleanup_handle);
+            }
+        }
         let host_peer_ticket = serde_json::to_string(&self.endpoint_addr())
             .map_err(|e| NodeError::Storage(format!("serialize host peer ticket: {e}")))?;
 
@@ -3414,19 +3554,40 @@ impl LocalPeerNode {
             .await
             .map_err(|e| NodeError::Storage(format!("check pairing blob: {e}")))?;
         if !already_have {
-            let (_host_ch, host_addr) = parse_peer_target(&payload.host_peer_ticket)?;
-            self.memory_lookup.add_endpoint_info(host_addr.clone());
-            let blob_conn = self
-                .endpoint
-                .connect(host_addr, iroh_blobs::ALPN)
-                .await
-                .map_err(|e| NodeError::Transport(format!("dial pairing host: {e}")))?;
-            self.blobs
-                .remote()
-                .execute_get(blob_conn, GetRequest::blob(iroh_hash))
-                .complete()
-                .await
-                .map_err(|e| NodeError::Transport(format!("fetch pairing bundle blob: {e}")))?;
+            let (host_ch, raw_host_addr) = parse_peer_target(&payload.host_peer_ticket)?;
+            // Security: verify the peer ticket's EndpointId matches the claimed `host_channel`
+            // so a forged pairing ticket cannot redirect this device to dial an arbitrary host.
+            if !host_ch.to_hex().eq_ignore_ascii_case(&payload.host_channel) {
+                return Err(NodeError::Storage(
+                    "pairing host_peer_ticket EndpointId does not match host_channel".into(),
+                ));
+            }
+            let host_addr = self.sanitize_peer_addr(raw_host_addr);
+            if !host_addr.addrs.is_empty() {
+                self.memory_lookup.add_endpoint_info(host_addr.clone());
+            }
+            let dial_timeout = if self.config.relay_only {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(10)
+            };
+            let blob_conn = tokio::time::timeout(
+                dial_timeout,
+                self.endpoint.connect(host_addr, iroh_blobs::ALPN),
+            )
+            .await
+            .map_err(|_| NodeError::Transport("timeout dialing pairing host".into()))?
+            .map_err(|e| NodeError::Transport(format!("dial pairing host: {e}")))?;
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                self.blobs
+                    .remote()
+                    .execute_get(blob_conn, GetRequest::blob(iroh_hash))
+                    .complete(),
+            )
+            .await
+            .map_err(|_| NodeError::Transport("timeout fetching pairing bundle blob".into()))?
+            .map_err(|e| NodeError::Transport(format!("fetch pairing bundle blob: {e}")))?;
         }
 
         let bundle_bytes = self
@@ -3774,13 +3935,23 @@ impl LocalPeerNode {
                             .into(),
                     )
                 })?;
-            let (_peer_ch, peer_addr) = parse_peer_target(target)?;
-            self.memory_lookup.add_endpoint_info(peer_addr.clone());
-            let blob_conn = self
-                .endpoint
-                .connect(peer_addr, iroh_blobs::ALPN)
-                .await
-                .map_err(|e| NodeError::Transport(format!("dial search pack peer: {e}")))?;
+            let (_peer_ch, raw_peer_addr) = parse_peer_target(target)?;
+            let peer_addr = self.sanitize_peer_addr(raw_peer_addr);
+            if !peer_addr.addrs.is_empty() {
+                self.memory_lookup.add_endpoint_info(peer_addr.clone());
+            }
+            let dial_timeout = if self.config.relay_only {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(10)
+            };
+            let blob_conn = tokio::time::timeout(
+                dial_timeout,
+                self.endpoint.connect(peer_addr, iroh_blobs::ALPN),
+            )
+            .await
+            .map_err(|_| NodeError::Transport("timeout dialing search pack peer".into()))?
+            .map_err(|e| NodeError::Transport(format!("dial search pack peer: {e}")))?;
             self.blobs
                 .remote()
                 .execute_get(blob_conn, GetRequest::blob(iroh_hash))
@@ -3796,20 +3967,49 @@ impl LocalPeerNode {
                 .map_err(|e| NodeError::Storage(format!("create search_packs dir: {e}")))?;
         }
         if !zip_dest.exists() {
-            let bytes = self
-                .blobs
-                .blobs()
-                .get_bytes(iroh_hash)
-                .await
-                .map_err(|e| NodeError::Storage(format!("read pack blob bytes: {e}")))?;
-            if BlobHash::of_bytes(&bytes) != pack.archive_blob {
-                return Err(NodeError::Storage(
-                    "fetched SearchPack blob failed BLAKE3 integrity verification".into(),
-                ));
+            // Stream the verified blob directly to a sibling temp file while incrementally hashing
+            // BLAKE3 so multi-hundred-MB Knowledge Packs never OOM viewer RAM (`W1-P0-9`).
+            let tmp_dest = zip_dest.with_extension("zip.part");
+            let stream_res = async {
+                let mut reader = self.blobs.blobs().reader(iroh_hash);
+                let mut file = tokio::fs::File::create(&tmp_dest)
+                    .await
+                    .map_err(|e| NodeError::Storage(format!("create pack temp zip: {e}")))?;
+                let mut hasher = blake3::Hasher::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = tokio::io::AsyncReadExt::read(&mut reader, &mut buf)
+                        .await
+                        .map_err(|e| NodeError::Storage(format!("stream pack blob: {e}")))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(&buf[..n]);
+                    tokio::io::AsyncWriteExt::write_all(&mut file, &buf[..n])
+                        .await
+                        .map_err(|e| NodeError::Storage(format!("write pack temp zip: {e}")))?;
+                }
+                tokio::io::AsyncWriteExt::flush(&mut file)
+                    .await
+                    .map_err(|e| NodeError::Storage(format!("flush pack temp zip: {e}")))?;
+                drop(file);
+
+                let digest = hasher.finalize();
+                if digest.as_bytes() != pack.archive_blob.as_bytes() {
+                    return Err(NodeError::Storage(
+                        "fetched SearchPack blob failed BLAKE3 integrity verification".into(),
+                    ));
+                }
+                tokio::fs::rename(&tmp_dest, &zip_dest)
+                    .await
+                    .map_err(|e| NodeError::Storage(format!("commit pack zip cache: {e}")))?;
+                Ok::<(), NodeError>(())
             }
-            tokio::fs::write(&zip_dest, &bytes)
-                .await
-                .map_err(|e| NodeError::Storage(format!("write pack zip cache: {e}")))?;
+            .await;
+            if let Err(err) = stream_res {
+                let _ = tokio::fs::remove_file(&tmp_dest).await;
+                return Err(err);
+            }
         }
 
         let mut packs = self.list_search_packs();
@@ -4027,7 +4227,7 @@ impl LocalPeerNode {
             pow: None,
         };
         if pow_bits > 0 {
-            let binding = entry.pow_binding_bytes()?;
+            let binding = entry.pow_binding_bytes(&self.channel_id())?;
             // Offload BLAKE3 micro-PoW mining so Tokio networking tasks never stall.
             let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
                 .await
@@ -4072,7 +4272,7 @@ impl LocalPeerNode {
         };
         entry.validate_vote()?;
         if pow_bits > 0 {
-            let binding = entry.pow_binding_bytes()?;
+            let binding = entry.pow_binding_bytes(&self.channel_id())?;
             let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
                 .await
                 .map_err(|e| NodeError::Storage(format!("pow task join: {e}")))??;
@@ -4122,7 +4322,7 @@ impl LocalPeerNode {
             pow: None,
         };
         if pow_bits > 0 {
-            let binding = entry.pow_binding_bytes()?;
+            let binding = entry.pow_binding_bytes(&self.channel_id())?;
             let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
                 .await
                 .map_err(|e| NodeError::Storage(format!("pow task join: {e}")))??;
@@ -4175,7 +4375,7 @@ impl LocalPeerNode {
         .map_err(|_| NodeError::Transport("timeout dialing creator for social sync".to_string()))?
         .map_err(|e| NodeError::Transport(format!("dial creator social sync: {e}")))?;
 
-        let (records, _) = fetch_records_since(&conn, creator, 0, 500).await?;
+        let records = fetch_all_records_paginated(&conn, creator, 20).await?;
         // Also flush any queued outbound social records for this creator over the already-open QUIC conn!
         if let Ok(queued) = self.store.list_pending_social_pushes(200) {
             let mut ids = Vec::new();
@@ -4187,8 +4387,8 @@ impl LocalPeerNode {
                 }
             }
             if !batch.is_empty()
-                && let Ok((accepted, _)) = push_records(&conn, batch).await
-                && accepted > 0
+                && let Ok((accepted, rejected)) = push_records(&conn, batch).await
+                && (accepted > 0 || rejected > 0)
             {
                 let _ = self.store.delete_pending_social_pushes(&ids);
             }
@@ -4277,8 +4477,10 @@ impl LocalPeerNode {
 
     /// Gracefully shut down background discovery tasks, HTTP gateway, iroh router, and `FsStore`.
     pub async fn shutdown(mut self) -> Result<(), NodeError> {
-        for task in self.bg_tasks.drain(..) {
-            task.abort();
+        if let Ok(mut tasks) = self.bg_tasks.lock() {
+            for task in tasks.drain(..) {
+                task.abort();
+            }
         }
         self.gateway.shutdown();
         self.router
@@ -4326,6 +4528,28 @@ async fn broadcast_catalog_from_store(
     Ok(sent)
 }
 
+/// Paginate `RecordsSince` over an open `LOCALPEER_SYNC_ALPN` connection until the peer's log
+/// is exhausted or `max_pages` (x500 records/page) have been fetched (`W1-P1-4`).
+async fn fetch_all_records_paginated(
+    conn: &iroh::endpoint::Connection,
+    channel: ChannelId,
+    max_pages: usize,
+) -> Result<Vec<SyncRecord>, NodeError> {
+    const PAGE_SIZE: usize = 500;
+    let mut cursor = 0u64;
+    let mut all = Vec::new();
+    for _ in 0..max_pages.max(1) {
+        let (batch, next_seq) = fetch_records_since(conn, channel, cursor, PAGE_SIZE).await?;
+        let count = batch.len();
+        all.extend(batch);
+        if count < PAGE_SIZE || next_seq <= cursor {
+            break;
+        }
+        cursor = next_seq;
+    }
+    Ok(all)
+}
+
 async fn pull_peer_metadata_into_discovery(
     endpoint: &Endpoint,
     discovery: &NetworkDiscoveryState,
@@ -4337,7 +4561,7 @@ async fn pull_peer_metadata_into_discovery(
         .connect(peer_addr, LOCALPEER_SYNC_ALPN)
         .await
         .map_err(|e| NodeError::Transport(format!("dial discovery peer {peer_ch}: {e}")))?;
-    let (records, _) = fetch_records_since(&conn, peer_ch, 0, 200).await?;
+    let records = fetch_all_records_paginated(&conn, peer_ch, 4).await?;
     conn.close(0u32.into(), b"discovery-done");
 
     let mut handle = None;

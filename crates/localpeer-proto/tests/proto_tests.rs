@@ -145,16 +145,21 @@ fn blake3_micro_pow_mines_verifies_and_rejects_underwork() {
         pow: None,
     };
 
-    let binding = comment.pow_binding_bytes().expect("binding bytes");
+    let author_id = author.channel_id();
+    let binding = comment
+        .pow_binding_bytes(&author_id)
+        .expect("binding bytes");
     // 12 bits takes < 2ms in debug mode while exercising real leading-zero verification.
     let stamp = compute_pow(&binding, 12).expect("mine pow");
     assert!(verify_pow(&binding, &stamp, 12).is_ok());
     assert!(verify_pow(&binding, &stamp, 24).is_err());
 
-    // Attaching the PoW stamp does NOT alter pow_binding_bytes().
+    // Attaching the PoW stamp does NOT alter pow_binding_bytes(&author_id).
     let mut stamped = comment;
     stamped.pow = Some(stamp);
-    let binding_after = stamped.pow_binding_bytes().expect("binding after");
+    let binding_after = stamped
+        .pow_binding_bytes(&author_id)
+        .expect("binding after");
     assert_eq!(binding, binding_after);
     assert!(verify_pow(&binding_after, stamped.pow.as_ref().unwrap(), 12).is_ok());
 
@@ -415,20 +420,29 @@ fn subscribe_entry_signs_verifies_and_binds_micro_pow() {
         seq: 100,
         pow: None,
     };
-    let binding = entry.pow_binding_bytes().expect("pow binding bytes");
+    let viewer_id = viewer.channel_id();
+    let binding = entry
+        .pow_binding_bytes(&viewer_id)
+        .expect("pow binding bytes");
     let stamp = compute_pow(&binding, 12).expect("mine 12-bit pow");
     entry.pow = Some(stamp);
 
     let env = SignedEnvelope::sign(&viewer, 1_760_000_000, entry).expect("sign subscribe entry");
     env.verify().expect("verify subscribe entry");
-    let verified_binding = env.payload.pow_binding_bytes().expect("binding");
+    let verified_binding = env
+        .payload
+        .pow_binding_bytes(&env.author)
+        .expect("binding");
     verify_pow(&verified_binding, &env.payload.pow.expect("pow"), 12).expect("valid pow");
 
     // Flipping active status MUST break both the Ed25519 signature and PoW binding.
     let mut tampered = env.clone();
     tampered.payload.active = false;
     assert!(tampered.verify().is_err());
-    let tampered_binding = tampered.payload.pow_binding_bytes().expect("tampered binding");
+    let tampered_binding = tampered
+        .payload
+        .pow_binding_bytes(&tampered.author)
+        .expect("tampered binding");
     assert!(verify_pow(&tampered_binding, &tampered.payload.pow.expect("pow"), 12).is_err());
 }
 
@@ -667,4 +681,74 @@ fn unlinkable_view_receipt_deduplicates_same_video_and_hides_identity_across_vid
         10,
     )
     .unwrap();
+}
+
+#[test]
+fn wave1_pow_binds_author_and_blocks_sybil_replay_across_keys() {
+    use localpeer_proto::{CommentEntry, ReactionEntry, SubscribeEntry, compute_pow, verify_pow};
+
+    let creator = test_identity(0xA1).channel_id();
+    let alice = test_identity(0xA2).channel_id();
+    let sybil = test_identity(0xA3).channel_id();
+
+    let comment = CommentEntry {
+        creation_author: creator,
+        creation_slug: "ep-pow".to_string(),
+        comment_id: BlobHash::of_bytes(b"c-sybil"),
+        parent_id: None,
+        body_md: "Legit comment".to_string(),
+        timestamp_ref_ms: None,
+        deleted: false,
+        seq: 1,
+        pow: None,
+    };
+    let c_bind_alice = comment.pow_binding_bytes(&alice).unwrap();
+    let c_bind_sybil = comment.pow_binding_bytes(&sybil).unwrap();
+    assert_ne!(c_bind_alice, c_bind_sybil);
+    let c_stamp = compute_pow(&c_bind_alice, 12).unwrap();
+    assert!(verify_pow(&c_bind_alice, &c_stamp, 12).is_ok());
+    assert!(verify_pow(&c_bind_sybil, &c_stamp, 12).is_err());
+
+    let reaction = ReactionEntry {
+        creation_author: creator,
+        creation_slug: "ep-pow".to_string(),
+        vote: 1,
+        seq: 1,
+        pow: None,
+    };
+    let r_bind_alice = reaction.pow_binding_bytes(&alice).unwrap();
+    let r_bind_sybil = reaction.pow_binding_bytes(&sybil).unwrap();
+    assert_ne!(r_bind_alice, r_bind_sybil);
+    let r_stamp = compute_pow(&r_bind_alice, 12).unwrap();
+    assert!(verify_pow(&r_bind_sybil, &r_stamp, 12).is_err());
+
+    let sub = SubscribeEntry {
+        creator,
+        active: true,
+        seq: 1,
+        pow: None,
+    };
+    let s_bind_alice = sub.pow_binding_bytes(&alice).unwrap();
+    let s_bind_sybil = sub.pow_binding_bytes(&sybil).unwrap();
+    assert_ne!(s_bind_alice, s_bind_sybil);
+    let s_stamp = compute_pow(&s_bind_alice, 12).unwrap();
+    assert!(verify_pow(&s_bind_sybil, &s_stamp, 12).is_err());
+}
+
+#[test]
+fn wave1_crockford_tag_rejects_multibyte_utf8_and_curated_url_hardens_scheme_host() {
+    use localpeer_proto::{canonicalize_curated_url, parse_handle};
+
+    // Multi-byte UTF-8 string whose byte len is 4 (`š` is 2 bytes + `aa` = 4 bytes, 3 chars).
+    assert!(parse_handle("@alice#šaa").is_err());
+
+    // URL canonicalization lowercases scheme & host, strips `#fragment`, and rejects injection.
+    assert_eq!(
+        canonicalize_curated_url("HTTPS://Example.ORG/Path/Page#frag").unwrap(),
+        "https://example.org/Path/Page"
+    );
+    assert!(canonicalize_curated_url("https://user:pass@example.org/").is_err());
+    assert!(canonicalize_curated_url("https://example.org/a\"b").is_err());
+    assert!(canonicalize_curated_url("https://example.org/a<b>c").is_err());
+    assert!(canonicalize_curated_url("javascript:alert(1)").is_err());
 }

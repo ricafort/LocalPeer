@@ -100,19 +100,35 @@ pub fn decode_recovery_key(encoded: &str) -> Result<SigningIdentity, ProtoError>
         }
     }
 
+    // 55 * 5 = 275 bits = 34 * 8 + 3 padding bits; reject non-zero trailing padding bits for strictness.
+    if bits_in_buf > 0 && (bit_buf & ((1u32 << bits_in_buf) - 1)) != 0 {
+        return Err(ProtoError::InvalidHandle(
+            "recovery key has invalid trailing padding bits".to_string(),
+        ));
+    }
+
     let mut seed = [0u8; 32];
     seed.copy_from_slice(&out[..32]);
     let expected = seed_checksum(&seed);
-    if out[32..34] != expected {
-        return Err(ProtoError::InvalidHandle(
+    let checksum_ok = out[32..34] == expected;
+    let result = if checksum_ok {
+        Ok(SigningIdentity::from_seed(seed))
+    } else {
+        Err(ProtoError::InvalidHandle(
             "recovery key checksum mismatch (check for typos)".to_string(),
-        ));
-    }
-    Ok(SigningIdentity::from_seed(seed))
+        ))
+    };
+    wipe_bytes(&mut out);
+    wipe_bytes(&mut seed);
+    result
 }
 
+/// Number of sequential BLAKE3 key-stretching rounds for passphrase-derived identities.
+const PASSPHRASE_KDF_ROUNDS: u32 = 65_536;
+
 /// Derives a deterministic `SigningIdentity` from a user-chosen multi-word recovery passphrase
-/// (requires at least 12 whitespace-separated words to enforce strong entropy).
+/// (requires at least 12 whitespace-separated words and applies 65,536 rounds of BLAKE3
+/// key stretching to resist offline brute-force attacks).
 pub fn derive_identity_from_passphrase(phrase: &str) -> Result<SigningIdentity, ProtoError> {
     let words: Vec<String> = phrase
         .split_whitespace()
@@ -125,10 +141,28 @@ pub fn derive_identity_from_passphrase(phrase: &str) -> Result<SigningIdentity, 
     }
     let normalized = words.join(" ");
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"localpeer/v1/recovery-passphrase\0");
+    hasher.update(b"localpeer/v2/recovery-passphrase\0");
     hasher.update(normalized.as_bytes());
-    let seed = *hasher.finalize().as_bytes();
-    Ok(SigningIdentity::from_seed(seed))
+    let mut state = *hasher.finalize().as_bytes();
+    for round in 0..PASSPHRASE_KDF_ROUNDS {
+        let mut h = blake3::Hasher::new();
+        h.update(b"localpeer/v2/recovery-passphrase-round\0");
+        h.update(&round.to_le_bytes());
+        h.update(&state);
+        state = *h.finalize().as_bytes();
+    }
+    let identity = SigningIdentity::from_seed(state);
+    wipe_bytes(&mut state);
+    Ok(identity)
+}
+
+/// Volatile zero-wipe helper preventing dead-store elimination of secret key material on the stack.
+fn wipe_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` is a valid, aligned, uniquely borrowed `&mut u8`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 fn seed_checksum(seed: &[u8; 32]) -> [u8; 2] {

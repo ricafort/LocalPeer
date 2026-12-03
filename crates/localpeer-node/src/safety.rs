@@ -116,35 +116,82 @@ pub struct SafetyEvaluation {
 }
 
 impl LocalSafetyPolicy {
-    /// Load `safety_policy.json` from `data_dir`, falling back safely to `Default` if absent.
+    /// Load `safety_policy.json` from `data_dir`.
+    ///
+    /// Why backup + fail-closed recovery exists:
+    /// If the primary `safety_policy.json` is absent (`NotFound`), return `Self::default()`.
+    /// If it exists on disk but fails to parse (e.g., manual corruption or disk fault), attempt
+    /// to recover from `safety_policy.json.bak` first; if BOTH are corrupt, fail closed with
+    /// `family_mode_enabled = true` rather than silently unlocking parental controls.
     pub fn load_from_dir(data_dir: &Path) -> Self {
         let path = data_dir.join(SAFETY_POLICY_FILENAME);
-        let Ok(raw) = std::fs::read_to_string(path) else {
-            return Self::default();
+        let bak_path = data_dir.join(format!("{SAFETY_POLICY_FILENAME}.bak"));
+
+        let parse_and_filter = |raw: &str| -> Result<Self, serde_json::Error> {
+            let mut policy: Self = serde_json::from_str(raw)?;
+            // Always drop any corrupted/unverified labeler envelopes on load (defense-in-depth).
+            policy
+                .subscribed_labelers
+                .retain(|env| env.verify().is_ok());
+            Ok(policy)
         };
-        let mut policy: Self = serde_json::from_str(&raw).unwrap_or_default();
-        // Always drop any corrupted/unverified labeler envelopes on load (defense-in-depth).
-        policy
-            .subscribed_labelers
-            .retain(|env| env.verify().is_ok());
-        policy
+
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => match parse_and_filter(&raw) {
+                Ok(policy) => policy,
+                Err(primary_err) => {
+                    tracing::error!(
+                        path = %path.display(),
+                        error = %primary_err,
+                        "safety_policy.json is corrupt; attempting backup recovery"
+                    );
+                    if let Ok(bak_raw) = std::fs::read_to_string(&bak_path)
+                        && let Ok(policy) = parse_and_filter(&bak_raw)
+                    {
+                        return policy;
+                    }
+                    // Fail closed so file corruption can never silently disable Family Mode.
+                    Self {
+                        family_mode_enabled: true,
+                        ..Self::default()
+                    }
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if let Ok(bak_raw) = std::fs::read_to_string(&bak_path)
+                    && let Ok(policy) = parse_and_filter(&bak_raw)
+                {
+                    return policy;
+                }
+                Self::default()
+            }
+            Err(err) => {
+                tracing::error!(
+                    path = %path.display(),
+                    error = %err,
+                    "failed to read safety_policy.json; failing closed"
+                );
+                Self {
+                    family_mode_enabled: true,
+                    ..Self::default()
+                }
+            }
+        }
     }
 
-    /// Persist `safety_policy.json` into `data_dir` with owner-only `0600` permissions on Unix.
+    /// Atomically persists `safety_policy.json` into `data_dir` with owner-only `0600` permissions
+    /// on Unix, preserving a `.bak` copy of the prior valid file for crash recovery.
     pub fn save_to_dir(&self, data_dir: &Path) -> Result<(), NodeError> {
-        std::fs::create_dir_all(data_dir)
-            .map_err(|e| NodeError::Storage(format!("create data_dir for safety policy: {e}")))?;
         let path = data_dir.join(SAFETY_POLICY_FILENAME);
+        let bak_path = data_dir.join(format!("{SAFETY_POLICY_FILENAME}.bak"));
+        if let Ok(prev_bytes) = std::fs::read(&path)
+            && serde_json::from_slice::<Self>(&prev_bytes).is_ok()
+        {
+            let _ = crate::atomic_write_file(&bak_path, &prev_bytes, true);
+        }
         let raw = serde_json::to_string_pretty(self)
             .map_err(|e| NodeError::Storage(format!("serialize safety_policy.json: {e}")))?;
-        std::fs::write(&path, raw)
-            .map_err(|e| NodeError::Storage(format!("write safety_policy.json: {e}")))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        crate::atomic_write_file(&path, raw.as_bytes(), true)
     }
 
     /// Returns `true` if a Family Mode PIN has been configured.
@@ -213,12 +260,23 @@ impl LocalSafetyPolicy {
         Ok(())
     }
 
-    /// Verifies an Ed25519-signed `SafetyLabelList` envelope and adds/replaces it by signer + name.
+    /// Verifies an Ed25519-signed `SafetyLabelList` envelope and adds/replaces it by signer + name,
+    /// enforcing monotonic `seq` so older labeler snapshots can never roll back newer refusals.
     pub fn import_signed_labeler(
         &mut self,
         envelope: SignedEnvelope<SafetyLabelList>,
     ) -> Result<(), NodeError> {
         envelope.verify()?;
+        if let Some(existing) = self.subscribed_labelers.iter().find(|existing| {
+            existing.author == envelope.author
+                && existing.payload.list_name == envelope.payload.list_name
+        }) && envelope.payload.seq <= existing.payload.seq
+        {
+            return Err(NodeError::Storage(format!(
+                "stale safety labeler '{}' (incoming seq {} <= existing seq {})",
+                envelope.payload.list_name, envelope.payload.seq, existing.payload.seq
+            )));
+        }
         self.subscribed_labelers.retain(|existing| {
             !(existing.author == envelope.author
                 && existing.payload.list_name == envelope.payload.list_name)

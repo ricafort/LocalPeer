@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use localpeer_proto::{
     ChannelId, CuratedLinkEntry, SearchPackManifest, SignedEnvelope, WotTrustTier,
+    canonicalize_curated_url, curated_link_id,
 };
 
 use crate::NodeError;
@@ -23,7 +24,8 @@ pub const SEARCH_PACKS_FILENAME: &str = "search_packs.json";
 /// Subdirectory inside `<data_dir>` holding verified Knowledge Pack `.zip` archives & read-only mounts.
 pub const SEARCH_PACKS_DIR: &str = "search_packs";
 
-/// Loads all signature-verified `CuratedLinkEntry` envelopes from `<data_dir>/curated_links.json`.
+/// Loads all signature-verified `CuratedLinkEntry` envelopes from `<data_dir>/curated_links.json`,
+/// re-validating URL canonicalization and `link_id` integrity on load.
 pub fn load_curated_links(data_dir: &Path) -> Vec<SignedEnvelope<CuratedLinkEntry>> {
     let path = data_dir.join(CURATED_LINKS_FILENAME);
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -31,31 +33,41 @@ pub fn load_curated_links(data_dir: &Path) -> Vec<SignedEnvelope<CuratedLinkEntr
     };
     let mut links: Vec<SignedEnvelope<CuratedLinkEntry>> =
         serde_json::from_str(&raw).unwrap_or_default();
-    links.retain(|env| env.verify().is_ok());
+    links.retain(|env| {
+        env.verify().is_ok()
+            && canonicalize_curated_url(&env.payload.url)
+                .is_ok_and(|canonical| env.payload.link_id == curated_link_id(&canonical))
+    });
     links
 }
 
-/// Persists `CuratedLinkEntry` envelopes into `<data_dir>/curated_links.json`.
+/// Atomically persists `CuratedLinkEntry` envelopes into `<data_dir>/curated_links.json`.
 pub fn save_curated_links(
     data_dir: &Path,
     links: &[SignedEnvelope<CuratedLinkEntry>],
 ) -> Result<(), NodeError> {
-    std::fs::create_dir_all(data_dir)
-        .map_err(|e| NodeError::Storage(format!("create data_dir for curated_links: {e}")))?;
     let path = data_dir.join(CURATED_LINKS_FILENAME);
     let raw = serde_json::to_string_pretty(links)
         .map_err(|e| NodeError::Storage(format!("serialize curated_links.json: {e}")))?;
-    std::fs::write(&path, raw)
-        .map_err(|e| NodeError::Storage(format!("write curated_links.json: {e}")))?;
-    Ok(())
+    crate::atomic_write_file(&path, raw.as_bytes(), false)
 }
 
 /// Merges a verified `CuratedLinkEntry` by `(author, link_id)` keeping the highest `seq`.
+///
+/// Why we re-check `canonicalize_curated_url` and `curated_link_id`:
+/// Untrusted remote peers could sign a `CuratedLinkEntry` carrying a `javascript:` URL or a
+/// spoofed `link_id` that collides with a legitimate URL's endorsement slot.
 pub fn upsert_curated_link(
     links: &mut Vec<SignedEnvelope<CuratedLinkEntry>>,
     incoming: SignedEnvelope<CuratedLinkEntry>,
 ) -> Result<bool, NodeError> {
     incoming.verify()?;
+    let canonical = canonicalize_curated_url(&incoming.payload.url)?;
+    if incoming.payload.link_id != curated_link_id(&canonical) {
+        return Err(NodeError::Storage(
+            "CuratedLinkEntry link_id does not match canonical URL hash".into(),
+        ));
+    }
     if let Some(pos) = links.iter().position(|e| {
         e.author == incoming.author && e.payload.link_id == incoming.payload.link_id
     }) {
@@ -81,19 +93,15 @@ pub fn load_search_packs(data_dir: &Path) -> Vec<SignedEnvelope<SearchPackManife
     packs
 }
 
-/// Persists `SearchPackManifest` envelopes into `<data_dir>/search_packs.json`.
+/// Atomically persists `SearchPackManifest` envelopes into `<data_dir>/search_packs.json`.
 pub fn save_search_packs(
     data_dir: &Path,
     packs: &[SignedEnvelope<SearchPackManifest>],
 ) -> Result<(), NodeError> {
-    std::fs::create_dir_all(data_dir)
-        .map_err(|e| NodeError::Storage(format!("create data_dir for search_packs: {e}")))?;
     let path = data_dir.join(SEARCH_PACKS_FILENAME);
     let raw = serde_json::to_string_pretty(packs)
         .map_err(|e| NodeError::Storage(format!("serialize search_packs.json: {e}")))?;
-    std::fs::write(&path, raw)
-        .map_err(|e| NodeError::Storage(format!("write search_packs.json: {e}")))?;
-    Ok(())
+    crate::atomic_write_file(&path, raw.as_bytes(), false)
 }
 
 /// Merges a verified `SearchPackManifest` by `(author, pack_slug)` keeping the newest `published_at`.

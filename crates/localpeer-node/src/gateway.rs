@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::SeekFrom;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -37,7 +37,7 @@ use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest};
 use localpeer_proto::{BlobHash, ChannelId, SignedBoost};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
+use tokio::sync::{Mutex, RwLock, broadcast, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
 
@@ -74,6 +74,15 @@ const PEER_MAX_TRANSFER_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Bounded HTTP timeout when pulling a verified fallback blob from a passive Blossom/R2 mirror.
 const BLOSSOM_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Hard download cap (2 GiB) when a Blossom mirror hint does not specify `expected_size`,
+/// preventing a rogue mirror from exhausting viewer disk space.
+const MAX_UNBOUNDED_MIRROR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Bounded cache limits so long-running gateways cannot leak memory across thousands of videos.
+const MAX_REMOTE_HINTS: usize = 1_024;
+const MAX_INFLIGHT_LOCKS: usize = 512;
+const MAX_PEER_CONNS: usize = 256;
 
 /// Monotonic counter ensuring concurrent Blossom fallback staging files never collide.
 static MIRROR_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -112,6 +121,11 @@ struct GatewayState {
     peer_conns: Arc<StdMutex<HashMap<ChannelId, Connection>>>,
     bytes_fetched: Arc<AtomicU64>,
     http_client: reqwest::Client,
+    /// Permit `127.0.0.1` / `::1` passive Blossom mirrors strictly in offline test mode
+    /// (`RelaySetting::Disabled`); production nodes always block loopback & private LAN SSRF.
+    allow_loopback_mirrors: bool,
+    /// Shutdown signal watched by long-lived `/obs-alerts` SSE streams so `axum::serve` exits cleanly.
+    shutdown_watch: watch::Receiver<bool>,
 }
 
 /// Handle to a running loopback HTTP `206` gateway.
@@ -119,6 +133,7 @@ pub struct HttpRangeGateway {
     addr: SocketAddr,
     state: GatewayState,
     shutdown_tx: Option<oneshot::Sender<()>>,
+    sse_shutdown_tx: watch::Sender<bool>,
 }
 
 impl HttpRangeGateway {
@@ -130,6 +145,7 @@ impl HttpRangeGateway {
         endpoint: Endpoint,
         discovery: Arc<NetworkDiscoveryState>,
         bytes_fetched: Arc<AtomicU64>,
+        allow_loopback_mirrors: bool,
     ) -> Result<Self, NodeError> {
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
         let listener = TcpListener::bind(bind_addr)
@@ -139,11 +155,15 @@ impl HttpRangeGateway {
             .local_addr()
             .map_err(|e| NodeError::Transport(format!("gateway local_addr: {e}")))?;
 
+        // Disable HTTP redirects on passive Blossom fetches so an untrusted mirror cannot
+        // 302-redirect into cloud metadata (`169.254.169.254`) or private LAN targets.
         let http_client = reqwest::Client::builder()
             .timeout(BLOSSOM_FETCH_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| NodeError::Transport(format!("build blossom fallback http client: {e}")))?;
 
+        let (sse_shutdown_tx, shutdown_watch) = watch::channel(false);
         let remote_hints = Arc::new(RwLock::new(HashMap::new()));
         let state = GatewayState {
             blobs,
@@ -155,6 +175,8 @@ impl HttpRangeGateway {
             peer_conns: Arc::new(StdMutex::new(HashMap::new())),
             bytes_fetched,
             http_client,
+            allow_loopback_mirrors,
+            shutdown_watch,
         };
         let app = Router::new()
             .route("/blob/{hash}", get(serve_blob_range).options(serve_blob_options))
@@ -174,6 +196,7 @@ impl HttpRangeGateway {
             addr: local_addr,
             state,
             shutdown_tx: Some(shutdown_tx),
+            sse_shutdown_tx,
         })
     }
 
@@ -196,6 +219,10 @@ impl HttpRangeGateway {
             if hint.total_size == 0 {
                 hint.total_size = existing.total_size;
             }
+        } else if hints.len() >= MAX_REMOTE_HINTS
+            && let Some(evict_key) = hints.keys().next().copied()
+        {
+            hints.remove(&evict_key);
         }
         hints.insert(hash, hint);
     }
@@ -208,6 +235,11 @@ impl HttpRangeGateway {
                 existing.seeders.push(seeder);
             }
         } else {
+            if hints.len() >= MAX_REMOTE_HINTS
+                && let Some(evict_key) = hints.keys().next().copied()
+            {
+                hints.remove(&evict_key);
+            }
             hints.insert(
                 hash,
                 RemoteBlobHint {
@@ -258,8 +290,10 @@ impl HttpRangeGateway {
         format!("http://{}/blob/{}", self.addr, hash.to_hex())
     }
 
-    /// Gracefully stop the loopback HTTP gateway and close any pooled peer QUIC connections.
+    /// Gracefully stop the loopback HTTP gateway, terminate open OBS SSE streams, and close any
+    /// pooled peer QUIC connections.
     pub fn shutdown(&mut self) {
+        let _ = self.sse_shutdown_tx.send(true);
         if let Ok(mut guard) = self.state.peer_conns.lock() {
             for (_, conn) in guard.drain() {
                 conn.close(0u32.into(), b"gateway-shutdown");
@@ -308,13 +342,109 @@ fn ordered_candidate_peers(
     ordered
 }
 
+/// Returns `true` if `ip` is a non-public SSRF target (private LAN, link-local/cloud metadata,
+/// CGNAT, ULA, multicast, unspecified, or loopback when `allow_loopback` is `false`).
+fn is_blocked_mirror_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_blocked_mirror_ipv4(v4, allow_loopback),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_mirror_ipv4(mapped, allow_loopback);
+            }
+            if v6.is_loopback() {
+                return !allow_loopback;
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_unspecified()
+                || v6.is_multicast()
+                // Link-local (`fe80::/10`)
+                || (seg0 & 0xffc0) == 0xfe80
+                // Unique Local Address (`fc00::/7`)
+                || (seg0 & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+fn is_blocked_mirror_ipv4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
+    if v4.is_loopback() {
+        return !allow_loopback;
+    }
+    let [a, b, _, _] = v4.octets();
+    v4.is_private()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        // Shared CGNAT space (`100.64.0.0/10`)
+        || (a == 100 && (64..=127).contains(&b))
+        // Benchmarking (`198.18.0.0/15`) and documentation/reserved ranges
+        || (a == 198 && (b == 18 || b == 19))
+        || a == 0
+}
+
+/// Validates a Blossom mirror URL against SSRF targets (both literal IPs and resolved DNS records).
+async fn validate_blossom_mirror_url(
+    raw_url: &str,
+    allow_loopback: bool,
+) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(raw_url)
+        .map_err(|e| format!("invalid mirror URL '{raw_url}': {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => return Err(format!("rejected non-http(s) mirror scheme '{other}'")),
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("rejected mirror URL with embedded credentials".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("mirror URL '{raw_url}' missing host"))?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+
+    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
+        if is_blocked_mirror_ip(ip, allow_loopback) {
+            return Err(format!("SSRF blocked mirror IP {ip}"));
+        }
+        return Ok(());
+    }
+
+    if !allow_loopback && host_unbracketed.eq_ignore_ascii_case("localhost") {
+        return Err("SSRF blocked localhost mirror".to_string());
+    }
+
+    let resolved = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::lookup_host((host_unbracketed, port)),
+    )
+    .await
+    .map_err(|_| format!("mirror DNS lookup timed out for {host_unbracketed}"))?
+    .map_err(|e| format!("mirror DNS lookup failed for {host_unbracketed}: {e}"))?;
+
+    let mut saw_any = false;
+    for sock in resolved {
+        saw_any = true;
+        if is_blocked_mirror_ip(sock.ip(), allow_loopback) {
+            return Err(format!(
+                "SSRF blocked mirror host '{host_unbracketed}' resolving to {}",
+                sock.ip()
+            ));
+        }
+    }
+    if !saw_any {
+        return Err(format!("mirror host '{host_unbracketed}' resolved to zero addresses"));
+    }
+    Ok(())
+}
+
 /// Stream a blob from creator-owned passive HTTP/Blossom/R2 mirrors (`{base}/{blake3_hex}`),
 /// verifying the exact BLAKE3 root hash chunk-by-chunk on disk before importing into `FsStore`.
 ///
 /// Security invariants:
-/// - Only `http://` and `https://` mirror URLs are permitted.
+/// - Only `http://` and `https://` mirror URLs resolving to public IPs are permitted (SSRF guard).
+/// - Redirects are disabled so mirrors cannot 302 into internal metadata/LAN endpoints.
 /// - Never buffers the full video in RAM; streams chunks into a temp file while hashing.
-/// - Enforces `expected_size` ceiling (when > 0) so a rogue mirror cannot exhaust viewer disk.
+/// - Enforces `expected_size` ceiling (or `MAX_UNBOUNDED_MIRROR_BYTES` = 2 GiB when 0).
 /// - Any 1-bit mismatch against `blob_hash` deletes the temp file and rejects the mirror.
 async fn fetch_from_blossom_mirrors(
     state: &GatewayState,
@@ -323,16 +453,20 @@ async fn fetch_from_blossom_mirrors(
     expected_size: u64,
 ) -> Result<(), String> {
     let blob_hex = blob_hash.to_hex();
+    let max_bytes = if expected_size > 0 {
+        expected_size
+    } else {
+        MAX_UNBOUNDED_MIRROR_BYTES
+    };
     let mut last_err = String::from("no valid blossom mirrors configured");
 
     for raw_base in mirrors {
         let base = raw_base.trim().trim_end_matches('/');
-        let lower = base.to_ascii_lowercase();
-        if !lower.starts_with("http://") && !lower.starts_with("https://") {
-            last_err = format!("rejected non-http(s) mirror URL '{base}'");
+        let url = format!("{base}/{blob_hex}");
+        if let Err(reason) = validate_blossom_mirror_url(&url, state.allow_loopback_mirrors).await {
+            last_err = reason;
             continue;
         }
-        let url = format!("{base}/{blob_hex}");
 
         let resp = match state.http_client.get(&url).send().await {
             Ok(r) if r.status().is_success() => r,
@@ -358,9 +492,9 @@ async fn fetch_from_blossom_mirrors(
             while let Some(chunk_res) = body_stream.next().await {
                 let chunk = chunk_res.map_err(|e| format!("read mirror chunk from {url}: {e}"))?;
                 written = written.saturating_add(chunk.len() as u64);
-                if expected_size > 0 && written > expected_size {
+                if written > max_bytes {
                     return Err(format!(
-                        "mirror {url} exceeded expected blob size ({written} > {expected_size})"
+                        "mirror {url} exceeded allowed blob size ({written} > {max_bytes})"
                     ));
                 }
                 hasher.update(&chunk);
@@ -499,6 +633,16 @@ async fn get_or_connect_peer(
     .map_err(|e| format!("dial failed: {e}"))?;
 
     if let Ok(mut guard) = state.peer_conns.lock() {
+        // Prune dead/closed peer connections and bound cache cardinality so long-lived nodes
+        // do not accumulate stale QUIC connection handles.
+        guard.retain(|_, c| c.close_reason().is_none());
+        if !guard.contains_key(&peer_ch)
+            && guard.len() >= MAX_PEER_CONNS
+            && let Some(evict_ch) = guard.keys().next().copied()
+            && let Some(old) = guard.remove(&evict_ch)
+        {
+            old.close(0u32.into(), b"pool-evict");
+        }
         guard.insert(peer_ch, conn.clone());
     }
     Ok((conn, false))
@@ -593,6 +737,10 @@ async fn ensure_range_present(
 ) -> Result<(), String> {
     let blob_lock = {
         let mut guard = state.inflight_locks.lock().await;
+        if guard.len() >= MAX_INFLIGHT_LOCKS {
+            // Retain only locks currently held or referenced by active tasks (`strong_count > 1`).
+            guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
         guard
             .entry(blob_hash)
             .or_insert_with(|| Arc::new(Mutex::new(())))
@@ -655,8 +803,11 @@ async fn ensure_range_present(
         }
     }
 
-    // All P2P seeders failed or timed out — try passive Blossom/R2 HTTP mirrors if configured.
-    if !hint.blossom_mirrors.is_empty() {
+    // All P2P seeders failed or timed out — try passive Blossom/R2 HTTP mirrors ONLY when NOT in
+    // `relay_only` Privacy Mode (a direct HTTPS request to a creator-specified mirror URL would
+    // expose the viewer's residential IP directly to the creator's CDN/server!).
+    let is_relay_only = state.endpoint.bound_sockets().is_empty();
+    if !hint.blossom_mirrors.is_empty() && !is_relay_only {
         match fetch_from_blossom_mirrors(state, blob_hash, &hint.blossom_mirrors, hint.total_size)
             .await
         {
@@ -768,33 +919,38 @@ async fn serve_blob_range(
     };
 
     if !is_complete {
-        // Why serve an already-cached contiguous prefix immediately on open-ended ranges:
-        // `prepare_progressive_stream` prefetches the first 256 KiB faststart header (`moov`).
-        // Returning that cached prefix right away lets `<video>` parse duration & render the
-        // first frame in ~2 ms instead of blocking while fetching a larger window over the internet.
-        let cached_end = if is_open_ended {
-            local_cached_contiguous_end(&state.blobs, iroh_hash, start, total_size).await
-        } else {
-            None
-        };
+        // RFC 9110 §14.2: ONLY clamp to a partial window and respond `206 Partial Content` when
+        // the client actually sent a `Range` header. Non-Range `GET` requests (thumbnails, VTT,
+        // direct downloads) must receive `200 OK` with the full requested representation.
+        if range_header.is_some() {
+            // Why serve an already-cached contiguous prefix immediately on open-ended ranges:
+            // `prepare_progressive_stream` prefetches the first 256 KiB faststart header (`moov`).
+            // Returning that cached prefix right away lets `<video>` parse duration & render the
+            // first frame in ~2 ms instead of blocking while fetching a larger window over the internet.
+            let cached_end = if is_open_ended {
+                local_cached_contiguous_end(&state.blobs, iroh_hash, start, total_size).await
+            } else {
+                None
+            };
 
-        if let Some(c_end) = cached_end
-            && (c_end >= total_size - 1
-                || c_end.saturating_sub(start).saturating_add(1) >= MIN_CACHED_PREFIX_BYTES)
-        {
-            if end > c_end {
-                end = c_end;
-                status = StatusCode::PARTIAL_CONTENT;
-            }
-        } else {
-            // Clamp progressive P2P fetches to a 512 KiB window so startup and timeline seeking
-            // stay responsive even over slower cross-internet relay paths.
-            let window_end = start
-                .saturating_add(PROGRESSIVE_WINDOW_BYTES - 1)
-                .min(total_size - 1);
-            if end > window_end {
-                end = window_end;
-                status = StatusCode::PARTIAL_CONTENT;
+            if let Some(c_end) = cached_end
+                && (c_end >= total_size - 1
+                    || c_end.saturating_sub(start).saturating_add(1) >= MIN_CACHED_PREFIX_BYTES)
+            {
+                if end > c_end {
+                    end = c_end;
+                    status = StatusCode::PARTIAL_CONTENT;
+                }
+            } else {
+                // Clamp progressive P2P fetches to a 512 KiB window so startup and timeline seeking
+                // stay responsive even over slower cross-internet relay paths.
+                let window_end = start
+                    .saturating_add(PROGRESSIVE_WINDOW_BYTES - 1)
+                    .min(total_size - 1);
+                if end > window_end {
+                    end = window_end;
+                    status = StatusCode::PARTIAL_CONTENT;
+                }
             }
         }
 
@@ -977,30 +1133,49 @@ fn parse_single_byte_range(header_val: &str, total_size: u64) -> Option<(u64, u6
     }
 }
 
-/// Serves `GET /obs-alerts` as an SSE stream for verified `SignedBoost` SuperChat alerts.
+/// Serves `GET /obs-alerts` as an SSE stream for verified `SignedBoost` SuperChat alerts,
+/// terminating promptly when `HttpRangeGateway::shutdown` signals `shutdown_watch`.
 async fn serve_obs_alerts(
     State(state): State<GatewayState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.boost_tx.subscribe();
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(boost) => {
-                    // Serialize compact alert metadata for local OBS Browser Source overlays.
-                    let json = format!(
-                        "{{\"slug\":\"{}\",\"amount\":\"{}\",\"rail\":\"{}\",\"message\":\"{}\"}}",
-                        escape_json(&boost.creation_slug),
-                        escape_json(&boost.display_amount),
-                        escape_json(&boost.payment_rail),
-                        escape_json(&boost.message),
-                    );
-                    return Some((Ok(Event::default().event("boost").data(json)), rx));
+    let shutdown_rx = state.shutdown_watch.clone();
+    let stream = futures_util::stream::unfold(
+        (rx, shutdown_rx),
+        |(mut rx, mut shutdown_rx)| async move {
+            loop {
+                if *shutdown_rx.borrow() {
+                    return None;
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => return None,
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            return None;
+                        }
+                    }
+                    recv = rx.recv() => match recv {
+                        Ok(boost) => {
+                            // Use `serde_json` so control characters (`\t`, `\0`, Unicode) are
+                            // always escaped per RFC 8259.
+                            let json = serde_json::json!({
+                                "slug": boost.creation_slug,
+                                "amount": boost.display_amount,
+                                "rail": boost.payment_rail,
+                                "message": boost.message,
+                            })
+                            .to_string();
+                            return Some((
+                                Ok(Event::default().event("boost").data(json)),
+                                (rx, shutdown_rx),
+                            ));
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => return None,
+                    }
+                }
             }
-        }
-    });
+        },
+    );
 
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -1062,13 +1237,6 @@ async fn serve_obs_overlay() -> axum::response::Html<&'static str> {
 </body>
 </html>"#,
     )
-}
-
-fn escape_json(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
 }
 
 #[cfg(test)]

@@ -214,12 +214,12 @@ impl SignablePayload for CommentEntry {
 }
 
 impl CommentEntry {
-    /// Returns canonical CBOR bytes excluding `pow` so the PoW stamp binds tightly to
-    /// the comment's target, content, and sequence number without circular dependency.
-    pub fn pow_binding_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+    /// Returns canonical CBOR bytes binding the comment's author, type tag, target, content, and
+    /// sequence number (excluding `pow`) so a mined `PowStamp` cannot be replayed across keys.
+    pub fn pow_binding_bytes(&self, author: &ChannelId) -> Result<Vec<u8>, ProtoError> {
         let mut stripped = self.clone();
         stripped.pow = None;
-        canonical_cbor_bytes(&stripped)
+        canonical_cbor_bytes(&(Self::TYPE_TAG, author, stripped))
     }
 }
 
@@ -251,12 +251,13 @@ impl ReactionEntry {
         }
     }
 
-    /// Returns canonical CBOR bytes excluding `pow` for micro-PoW mining and verification.
-    pub fn pow_binding_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+    /// Returns canonical CBOR bytes binding the voter's `author` key, type tag, target, vote, and
+    /// sequence number (excluding `pow`) so one mined `PowStamp` cannot be replayed across Sybil keys.
+    pub fn pow_binding_bytes(&self, author: &ChannelId) -> Result<Vec<u8>, ProtoError> {
         self.validate_vote()?;
         let mut stripped = self.clone();
         stripped.pow = None;
-        canonical_cbor_bytes(&stripped)
+        canonical_cbor_bytes(&(Self::TYPE_TAG, author, stripped))
     }
 }
 
@@ -284,11 +285,12 @@ impl SignablePayload for SubscribeEntry {
 }
 
 impl SubscribeEntry {
-    /// Returns canonical CBOR bytes excluding `pow` for micro-PoW mining and verification.
-    pub fn pow_binding_bytes(&self) -> Result<Vec<u8>, ProtoError> {
+    /// Returns canonical CBOR bytes binding the subscriber's `author` key, type tag, target creator,
+    /// and sequence number (excluding `pow`) so Sybil bot farms cannot reuse one mined `PowStamp`.
+    pub fn pow_binding_bytes(&self, author: &ChannelId) -> Result<Vec<u8>, ProtoError> {
         let mut stripped = self.clone();
         stripped.pow = None;
-        canonical_cbor_bytes(&stripped)
+        canonical_cbor_bytes(&(Self::TYPE_TAG, author, stripped))
     }
 }
 

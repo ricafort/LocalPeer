@@ -121,14 +121,31 @@ fn derive_ed25519_dh_kek(
     let peer_vk = VerifyingKey::from_bytes(peer.as_bytes())
         .map_err(|_| NodeError::Proto(localpeer_proto::ProtoError::InvalidPublicKey))?;
 
-    let scalar_bytes = sk.to_scalar_bytes();
+    let mut scalar_bytes = sk.to_scalar_bytes();
     let peer_montgomery = peer_vk.to_montgomery();
     let shared_point = peer_montgomery.mul_clamped(scalar_bytes);
+    // Reject small-order / identity Curve25519 points (RFC 7748 §6.1): a malicious peer key
+    // that maps to the all-zero shared secret would otherwise derive a publicly predictable KEK.
+    if shared_point.as_bytes() == &[0u8; 32] {
+        wipe_stack_bytes(&mut scalar_bytes);
+        return Err(NodeError::Proto(localpeer_proto::ProtoError::InvalidPublicKey));
+    }
 
     let mut material = Vec::with_capacity(32 + tier_id.len());
     material.extend_from_slice(shared_point.as_bytes());
     material.extend_from_slice(tier_id.as_bytes());
 
     let kek = blake3::derive_key("localpeer/v1/membership-kek", &material);
+    wipe_stack_bytes(&mut scalar_bytes);
+    wipe_stack_bytes(&mut material);
     Ok(kek)
+}
+
+/// Volatile zeroization helper preventing the compiler from eliding stack secret cleanup.
+fn wipe_stack_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid, aligned, exclusively-borrowed mutable reference to a `u8`.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }

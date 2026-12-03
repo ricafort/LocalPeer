@@ -28,8 +28,22 @@ pub const MAX_RECORD_PAYLOAD_BYTES: usize = 256 * 1024;
 /// Maximum untrusted records accepted from a single unknown author within `RATE_WINDOW`.
 const RATE_LIMIT_MAX_RECORDS: usize = 60;
 
+/// Hard upper bound on distinct unknown-author buckets tracked in the in-memory rate limiter
+/// so a Sybil flood of random ephemeral keys cannot grow memory unboundedly.
+const MAX_RATE_LIMITER_KEYS: usize = 4_096;
+
 /// Sliding window for per-author inbound anti-flood rate limiting.
 const RATE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Converts a protocol `u64` counter or timestamp into SQLite's signed `i64` without silent
+/// two's-complement wraparound (which would make `u64::MAX` compare as `-1` and break LWW ordering).
+fn u64_to_sql_i64(value: u64, field: &str) -> Result<i64, NodeError> {
+    i64::try_from(value).map_err(|_| {
+        NodeError::Storage(format!(
+            "protocol field '{field}' ({value}) exceeds SQLite i64::MAX"
+        ))
+    })
+}
 
 /// Honest 3-tier per-video view and outbound-seeding breakdown (`v0.6.1`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -365,9 +379,53 @@ impl SqliteReplicaStore {
             );
             CREATE INDEX IF NOT EXISTS idx_disputes_creator
                 ON dispute_notices (target_creator, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS blob_creation_index (
+                blob_hash BLOB PRIMARY KEY,
+                creation_author BLOB NOT NULL,
+                creation_slug TEXT NOT NULL,
+                byte_len INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_blob_creation_owner
+                ON blob_creation_index (creation_author, creation_slug);
+
+            CREATE INDEX IF NOT EXISTS idx_comments_author_created
+                ON comments (creation_author, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_reactions_voter_vote
+                ON reactions (voter_id, vote, seq DESC);
+            CREATE INDEX IF NOT EXISTS idx_signed_boosts_creation
+                ON signed_boosts (creation_author, creation_slug, verified_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_auto_pin_last_used
+                ON auto_pin_ledger (last_used_at ASC);
+            CREATE INDEX IF NOT EXISTS idx_playlist_items_lookup
+                ON playlist_items (playlist_id, creator_id, slug);
             ",
         )
         .map_err(|e| NodeError::Storage(format!("init sqlite schema: {e}")))?;
+
+        // Backfill `blob_creation_index` once for pre-v0.6.6 databases so `find_creation_by_blob`
+        // runs in O(1) indexed lookup instead of decoding every creation CBOR on every P2P chunk.
+        let index_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM blob_creation_index", [], |r| r.get(0))
+            .unwrap_or(0);
+        if index_count == 0 {
+            let mut stmt = conn
+                .prepare("SELECT envelope_cbor FROM creations")
+                .map_err(|e| NodeError::Storage(format!("prepare backfill blob index: {e}")))?;
+            let rows: Vec<Vec<u8>> = stmt
+                .query_map([], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(|e| NodeError::Storage(format!("query backfill blob index: {e}")))?
+                .flatten()
+                .collect();
+            drop(stmt);
+            for raw in rows {
+                if let Ok(env) =
+                    ciborium::from_reader::<SignedEnvelope<CreationManifest>, _>(raw.as_slice())
+                {
+                    let _ = Self::index_creation_blobs(&conn, &env);
+                }
+            }
+        }
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -399,7 +457,31 @@ impl SqliteReplicaStore {
         let mut map = self
             .rate_limiter
             .lock()
-            .map_err(|_| NodeError::Storage("rate limiter mutex poisoned".to_string()))?;
+            .unwrap_or_else(|e| e.into_inner());
+        // Periodically prune expired keys so Sybil sprays of one-shot Ed25519 keys cannot leak RAM.
+        if map.len() > MAX_RATE_LIMITER_KEYS / 2 {
+            map.retain(|_, q| {
+                while let Some(&front) = q.front() {
+                    if now.duration_since(front) > RATE_WINDOW {
+                        q.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                !q.is_empty()
+            });
+            // If still over the hard cap during a sustained flood, evict the stalest bucket.
+            while map.len() >= MAX_RATE_LIMITER_KEYS {
+                let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, q)| q.back().copied())
+                    .map(|(k, _)| *k)
+                else {
+                    break;
+                };
+                map.remove(&oldest_key);
+            }
+        }
         let window = map.entry(*author).or_default();
         while let Some(&front) = window.front() {
             if now.duration_since(front) > RATE_WINDOW {
@@ -466,15 +548,81 @@ impl SqliteReplicaStore {
         }
     }
 
-    /// Remove a creation owned by `author` from the local SQLite catalog.
+    /// Updates the O(1) `blob_creation_index` mapping for all renditions of `env`.
+    fn index_creation_blobs(
+        conn: &Connection,
+        env: &SignedEnvelope<CreationManifest>,
+    ) -> Result<(), NodeError> {
+        conn.execute(
+            "DELETE FROM blob_creation_index WHERE creation_author = ?1 AND creation_slug = ?2",
+            params![env.author.as_bytes().as_slice(), &env.payload.slug],
+        )
+        .map_err(|e| NodeError::Storage(format!("clear blob_creation_index: {e}")))?;
+        for r in &env.payload.renditions {
+            let byte_len = u64_to_sql_i64(r.byte_len, "rendition.byte_len")?;
+            conn.execute(
+                "INSERT OR REPLACE INTO blob_creation_index
+                    (blob_hash, creation_author, creation_slug, byte_len)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    r.blob.as_bytes().as_slice(),
+                    env.author.as_bytes().as_slice(),
+                    &env.payload.slug,
+                    byte_len
+                ],
+            )
+            .map_err(|e| NodeError::Storage(format!("upsert blob_creation_index: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Remove a creation owned by `author` from the local SQLite catalog, its O(1) blob index,
+    /// and any stale `CreationManifest` rows in `sync_log` so deleted videos are not re-served
+    /// during `RecordsSince` catch-up sync.
     pub fn delete_creation(&self, author: &ChannelId, slug: &str) -> Result<bool, NodeError> {
         let conn = self.lock_conn()?;
-        let affected = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin delete_creation tx: {e}")))?;
+        let affected = tx
             .execute(
                 "DELETE FROM creations WHERE author_id = ?1 AND slug = ?2",
                 params![author.as_bytes().as_slice(), slug],
             )
             .map_err(|e| NodeError::Storage(format!("delete creation: {e}")))?;
+        let _ = tx.execute(
+            "DELETE FROM blob_creation_index WHERE creation_author = ?1 AND creation_slug = ?2",
+            params![author.as_bytes().as_slice(), slug],
+        );
+        // Prune matching CreationManifest entries from sync_log so new peers don't re-import deleted items.
+        if affected > 0 {
+            let mut stmt = tx
+                .prepare("SELECT local_seq, record_cbor FROM sync_log WHERE channel_id = ?1")
+                .map_err(|e| NodeError::Storage(format!("prepare sync_log prune: {e}")))?;
+            let to_delete: Vec<i64> = stmt
+                .query_map(params![author.as_bytes().as_slice()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })
+                .map_err(|e| NodeError::Storage(format!("query sync_log prune: {e}")))?
+                .flatten()
+                .filter_map(|(seq, cbor)| {
+                    match ciborium::from_reader::<SyncRecord, _>(cbor.as_slice()) {
+                        Ok(SyncRecord::CreationManifest(env))
+                            if env.author == *author && env.payload.slug == slug =>
+                        {
+                            Some(seq)
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            drop(stmt);
+            for seq in to_delete {
+                let _ = tx.execute("DELETE FROM sync_log WHERE local_seq = ?1", params![seq]);
+            }
+        }
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit delete_creation tx: {e}")))?;
         Ok(affected > 0)
     }
 
@@ -554,8 +702,13 @@ impl SqliteReplicaStore {
         for raw in rows {
             let raw = raw.map_err(|e| NodeError::Storage(format!("read analytics creation: {e}")))?;
             if let Ok(env) = ciborium::from_reader::<SignedEnvelope<CreationManifest>, _>(raw.as_slice()) {
-                total_creations += 1;
-                vault_bytes += env.payload.renditions.iter().map(|r| r.byte_len).sum::<u64>();
+                total_creations = total_creations.saturating_add(1);
+                let item_bytes = env
+                    .payload
+                    .renditions
+                    .iter()
+                    .fold(0u64, |acc, r| acc.saturating_add(r.byte_len));
+                vault_bytes = vault_bytes.saturating_add(item_bytes);
             }
         }
         drop(stmt);
@@ -640,28 +793,31 @@ impl SqliteReplicaStore {
         })
     }
 
-    /// Maps an `iroh-blobs` `BlobHash` (from any rendition) back to `(creation_author, slug, byte_len)`.
+    /// Maps an `iroh-blobs` `BlobHash` (from any rendition) back to `(creation_author, slug, byte_len)`
+    /// via the O(1) `blob_creation_index` table.
     pub fn find_creation_by_blob(
         &self,
         target_blob: &BlobHash,
     ) -> Result<Option<(ChannelId, String, u64)>, NodeError> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare("SELECT envelope_cbor FROM creations")
-            .map_err(|e| NodeError::Storage(format!("prepare find_creation_by_blob: {e}")))?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, Vec<u8>>(0))
-            .map_err(|e| NodeError::Storage(format!("query find_creation_by_blob: {e}")))?;
-        for raw in rows.flatten() {
-            if let Ok(env) =
-                ciborium::from_reader::<SignedEnvelope<CreationManifest>, _>(raw.as_slice())
-            {
-                for r in &env.payload.renditions {
-                    if &r.blob == target_blob {
-                        return Ok(Some((env.author, env.payload.slug, r.byte_len)));
-                    }
-                }
-            }
+        let row: Option<(Vec<u8>, String, i64)> = conn
+            .query_row(
+                "SELECT creation_author, creation_slug, byte_len
+                 FROM blob_creation_index
+                 WHERE blob_hash = ?1",
+                params![target_blob.as_bytes().as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("query blob_creation_index: {e}")))?;
+        if let Some((raw_author, slug, byte_len)) = row
+            && let Ok(arr) = <[u8; 32]>::try_from(raw_author.as_slice())
+        {
+            return Ok(Some((
+                ChannelId::from_bytes(arr),
+                slug,
+                byte_len.max(0) as u64,
+            )));
         }
         Ok(None)
     }
@@ -769,8 +925,13 @@ impl SqliteReplicaStore {
             verify_pow(&binding, stamp, min_pow_bits)?;
         }
         let cbor = canonical_cbor_bytes(&envelope)?;
+        let epoch_i64 = i64::from(envelope.payload.epoch_bucket);
+        let watch_i64 = i64::from(envelope.payload.watch_secs);
         let conn = self.lock_conn()?;
-        let inserted = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_view_receipt tx: {e}")))?;
+        let inserted = tx
             .execute(
                 "INSERT OR IGNORE INTO swarm_view_receipts
                     (creation_author, creation_slug, view_key, epoch_bucket, watch_secs, envelope_cbor)
@@ -779,8 +940,8 @@ impl SqliteReplicaStore {
                     envelope.payload.creation_author.as_bytes().as_slice(),
                     &envelope.payload.creation_slug,
                     envelope.author.as_bytes().as_slice(),
-                    envelope.payload.epoch_bucket as i64,
-                    envelope.payload.watch_secs as i64,
+                    epoch_i64,
+                    watch_i64,
                     cbor,
                 ],
             )
@@ -788,8 +949,10 @@ impl SqliteReplicaStore {
         if inserted > 0 {
             let ch = envelope.payload.creation_author;
             let created_at = envelope.created_at;
-            let _ = Self::append_sync_log(&conn, &ch, created_at, &SyncRecord::ViewReceipt(envelope));
+            Self::append_sync_log(&tx, &ch, created_at, &SyncRecord::ViewReceipt(envelope))?;
         }
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_view_receipt tx: {e}")))?;
         Ok(inserted > 0)
     }
 
@@ -867,28 +1030,58 @@ impl SqliteReplicaStore {
         Ok(())
     }
 
-    /// Store an Ed25519-verified dual-rail `ReleaseManifest` (peer-seeded software update metadata).
+    /// Store an Ed25519-verified dual-rail `ReleaseManifest` (peer-seeded software update metadata),
+    /// enforcing monotonic `created_at` per `(author, version)` so stale manifests never overwrite
+    /// newer ones.
     pub fn put_release_manifest(
         &self,
         envelope: SignedEnvelope<localpeer_proto::ReleaseManifest>,
     ) -> Result<(), NodeError> {
         envelope.verify()?;
         let cbor = canonical_cbor_bytes(&envelope)?;
+        if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
+            return Err(NodeError::Storage(
+                "release manifest exceeds max payload".to_string(),
+            ));
+        }
+        let created_at_i64 = u64_to_sql_i64(envelope.created_at, "release_manifest.created_at")?;
         let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT OR REPLACE INTO release_manifests (author, version, created_at, envelope_cbor)
-             VALUES (?1, ?2, ?3, ?4)",
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_release_manifest tx: {e}")))?;
+        let existing_ts: Option<i64> = tx
+            .query_row(
+                "SELECT created_at FROM release_manifests WHERE author = ?1 AND version = ?2",
+                params![
+                    envelope.author.as_bytes().as_slice(),
+                    &envelope.payload.version
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| NodeError::Storage(format!("query release_manifests: {e}")))?;
+        if existing_ts.is_some_and(|ts| ts >= created_at_i64) {
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT INTO release_manifests (author, version, created_at, envelope_cbor)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(author, version) DO UPDATE SET
+                created_at = excluded.created_at,
+                envelope_cbor = excluded.envelope_cbor",
             params![
                 envelope.author.as_bytes().as_slice(),
-                envelope.payload.version,
-                envelope.created_at as i64,
+                &envelope.payload.version,
+                created_at_i64,
                 cbor,
             ],
         )
         .map_err(|e| NodeError::Storage(format!("insert release_manifests: {e}")))?;
         let author = envelope.author;
         let created_at = envelope.created_at;
-        let _ = Self::append_sync_log(&conn, &author, created_at, &SyncRecord::ReleaseManifest(envelope));
+        Self::append_sync_log(&tx, &author, created_at, &SyncRecord::ReleaseManifest(envelope))?;
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_release_manifest tx: {e}")))?;
         Ok(())
     }
 
@@ -1520,7 +1713,8 @@ impl SqliteReplicaStore {
         Ok(out)
     }
 
-    /// Store a verified `SignedEnvelope<MembershipPass>` (either issued by creator or imported by fan).
+    /// Store a verified `SignedEnvelope<MembershipPass>` (either issued by creator or imported by fan),
+    /// rejecting stale downgrades so an older expired pass cannot overwrite a renewed active pass.
     pub fn put_membership_pass(&self, env: SignedEnvelope<MembershipPass>) -> Result<(), NodeError> {
         env.verify()?;
         if env.author != env.payload.creator {
@@ -1528,6 +1722,7 @@ impl SqliteReplicaStore {
                 "membership pass signer does not match creator".to_string(),
             ));
         }
+        let valid_until_i64 = u64_to_sql_i64(env.payload.valid_until, "membership_pass.valid_until")?;
         let cbor = canonical_cbor_bytes(&env)?;
         let conn = self.lock_conn()?;
         conn.execute(
@@ -1535,12 +1730,13 @@ impl SqliteReplicaStore {
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(creator_id, tier_id, member_id) DO UPDATE SET
                 valid_until = excluded.valid_until,
-                envelope_cbor = excluded.envelope_cbor",
+                envelope_cbor = excluded.envelope_cbor
+             WHERE excluded.valid_until >= membership_passes.valid_until",
             params![
                 env.payload.creator.as_bytes().as_slice(),
                 &env.payload.tier_id,
                 env.payload.member.as_bytes().as_slice(),
-                env.payload.valid_until as i64,
+                valid_until_i64,
                 cbor.as_slice()
             ],
         )
@@ -1905,7 +2101,7 @@ impl SqliteReplicaStore {
             ));
         }
         if min_pow_bits > 0 {
-            let binding = envelope.payload.pow_binding_bytes()?;
+            let binding = envelope.payload.pow_binding_bytes(&envelope.author)?;
             let stamp = envelope.payload.pow.ok_or(localpeer_proto::ProtoError::InvalidPow {
                 required: min_pow_bits,
                 actual: 0,
@@ -1918,9 +2114,14 @@ impl SqliteReplicaStore {
                 "subscription receipt exceeds max payload".to_string(),
             ));
         }
+        let seq_i64 = u64_to_sql_i64(envelope.payload.seq, "subscribe_entry.seq")?;
+        let created_i64 = u64_to_sql_i64(envelope.created_at, "subscribe_entry.created_at")?;
 
         let conn = self.lock_conn()?;
-        let existing_seq: Option<i64> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_subscriber_receipt tx: {e}")))?;
+        let existing_seq: Option<i64> = tx
             .query_row(
                 "SELECT seq FROM channel_subscribers WHERE creator_id = ?1 AND subscriber_id = ?2",
                 params![
@@ -1932,11 +2133,11 @@ impl SqliteReplicaStore {
             .optional()
             .map_err(|e| NodeError::Storage(format!("query subscriber seq: {e}")))?;
 
-        if existing_seq.is_some_and(|s| s >= envelope.payload.seq as i64) {
+        if existing_seq.is_some_and(|s| s >= seq_i64) {
             return Ok(());
         }
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO channel_subscribers (creator_id, subscriber_id, active, seq, updated_at, envelope_cbor)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(creator_id, subscriber_id) DO UPDATE SET
@@ -1948,8 +2149,8 @@ impl SqliteReplicaStore {
                 envelope.payload.creator.as_bytes().as_slice(),
                 envelope.author.as_bytes().as_slice(),
                 i64::from(envelope.payload.active),
-                envelope.payload.seq as i64,
-                envelope.created_at as i64,
+                seq_i64,
+                created_i64,
                 cbor.as_slice(),
             ],
         )
@@ -1958,11 +2159,13 @@ impl SqliteReplicaStore {
         let creator = envelope.payload.creator;
         let created_at = envelope.created_at;
         Self::append_sync_log(
-            &conn,
+            &tx,
             &creator,
             created_at,
             &SyncRecord::Subscription(envelope),
-        )
+        )?;
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_subscriber_receipt tx: {e}")))
     }
 
     /// Count active cryptographically verified public subscribers for `creator`.
@@ -2023,6 +2226,46 @@ impl SqliteReplicaStore {
         Ok(())
     }
 
+    /// Verifies and stores a creator-countersigned `SignedBoost`, returning `Ok(true)` ONLY when
+    /// this boost was newly inserted (and `Ok(false)` on duplicate replay) so OBS alerts never
+    /// double-fire when peers re-push historical records.
+    pub async fn put_signed_boost_dedup(&self, boost: SignedBoost) -> Result<bool, NodeError> {
+        // Security invariant: never store or emit a SuperChat without a valid creator countersig.
+        boost.verify_countersig()?;
+        let cbor = canonical_cbor_bytes(&boost)?;
+        if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
+            return Err(NodeError::Storage("signed boost exceeds max payload".to_string()));
+        }
+        let verified_i64 = u64_to_sql_i64(boost.verified_at, "signed_boost.verified_at")?;
+
+        let conn = self.lock_conn()?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_signed_boost tx: {e}")))?;
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO signed_boosts (receipt_hash, creation_author, creation_slug, verified_at, boost_cbor)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    boost.receipt_hash.as_bytes().as_slice(),
+                    boost.creation_author.as_bytes().as_slice(),
+                    &boost.creation_slug,
+                    verified_i64,
+                    cbor.as_slice()
+                ],
+            )
+            .map_err(|e| NodeError::Storage(format!("insert signed_boost: {e}")))?;
+
+        if inserted > 0 {
+            let channel = boost.creation_author;
+            let verified_at = boost.verified_at;
+            Self::append_sync_log(&tx, &channel, verified_at, &SyncRecord::SignedBoost(boost))?;
+        }
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_signed_boost tx: {e}")))?;
+        Ok(inserted > 0)
+    }
+
     fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, NodeError> {
         self.conn
             .lock()
@@ -2041,9 +2284,13 @@ impl ReplicaStore for SqliteReplicaStore {
         if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
             return Err(NodeError::Storage("profile exceeds max payload".to_string()));
         }
+        let seq_i64 = u64_to_sql_i64(envelope.payload.seq, "channel_profile.seq")?;
 
         let conn = self.lock_conn()?;
-        let existing_seq: Option<i64> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_channel_profile tx: {e}")))?;
+        let existing_seq: Option<i64> = tx
             .query_row(
                 "SELECT seq FROM channel_profiles WHERE channel_id = ?1",
                 params![envelope.author.as_bytes().as_slice()],
@@ -2052,17 +2299,17 @@ impl ReplicaStore for SqliteReplicaStore {
             .optional()
             .map_err(|e| NodeError::Storage(format!("query profile seq: {e}")))?;
 
-        if existing_seq.is_some_and(|s| s >= envelope.payload.seq as i64) {
+        if existing_seq.is_some_and(|s| s >= seq_i64) {
             return Ok(());
         }
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO channel_profiles (channel_id, seq, envelope_cbor)
              VALUES (?1, ?2, ?3)
              ON CONFLICT(channel_id) DO UPDATE SET seq = excluded.seq, envelope_cbor = excluded.envelope_cbor",
             params![
                 envelope.author.as_bytes().as_slice(),
-                envelope.payload.seq as i64,
+                seq_i64,
                 cbor.as_slice()
             ],
         )
@@ -2070,7 +2317,9 @@ impl ReplicaStore for SqliteReplicaStore {
 
         let author = envelope.author;
         let created_at = envelope.created_at;
-        Self::append_sync_log(&conn, &author, created_at, &SyncRecord::ChannelProfile(envelope))
+        Self::append_sync_log(&tx, &author, created_at, &SyncRecord::ChannelProfile(envelope))?;
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_channel_profile tx: {e}")))
     }
 
     async fn get_channel_profile(
@@ -2106,9 +2355,14 @@ impl ReplicaStore for SqliteReplicaStore {
         if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
             return Err(NodeError::Storage("creation manifest exceeds max payload".to_string()));
         }
+        let published_i64 = u64_to_sql_i64(envelope.payload.published_at, "creation.published_at")?;
+        let updated_i64 = u64_to_sql_i64(envelope.payload.updated_at, "creation.updated_at")?;
 
         let conn = self.lock_conn()?;
-        let existing_upd: Option<i64> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_creation tx: {e}")))?;
+        let existing_upd: Option<i64> = tx
             .query_row(
                 "SELECT updated_at FROM creations WHERE author_id = ?1 AND slug = ?2",
                 params![envelope.author.as_bytes().as_slice(), &envelope.payload.slug],
@@ -2117,11 +2371,12 @@ impl ReplicaStore for SqliteReplicaStore {
             .optional()
             .map_err(|e| NodeError::Storage(format!("query creation updated_at: {e}")))?;
 
-        if existing_upd.is_some_and(|u| u > envelope.payload.updated_at as i64) {
+        // Use `>=` so identical-timestamp replays don't churn SQLite or append duplicate sync rows.
+        if existing_upd.is_some_and(|u| u >= updated_i64) {
             return Ok(());
         }
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO creations (author_id, slug, published_at, updated_at, envelope_cbor)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(author_id, slug) DO UPDATE SET
@@ -2131,21 +2386,25 @@ impl ReplicaStore for SqliteReplicaStore {
             params![
                 envelope.author.as_bytes().as_slice(),
                 &envelope.payload.slug,
-                envelope.payload.published_at as i64,
-                envelope.payload.updated_at as i64,
+                published_i64,
+                updated_i64,
                 cbor.as_slice()
             ],
         )
         .map_err(|e| NodeError::Storage(format!("upsert creation: {e}")))?;
 
+        Self::index_creation_blobs(&tx, &envelope)?;
+
         let author = envelope.author;
         let created_at = envelope.created_at;
         Self::append_sync_log(
-            &conn,
+            &tx,
             &author,
             created_at,
             &SyncRecord::CreationManifest(envelope),
-        )
+        )?;
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_creation tx: {e}")))
     }
 
     async fn list_creations(
@@ -2185,10 +2444,10 @@ impl ReplicaStore for SqliteReplicaStore {
         envelope.verify()?;
         self.check_rate_limit(&envelope.author)?;
 
-        // Pre-storage micro-PoW verification gate for unknown keys.
+        // Pre-storage micro-PoW verification gate for unknown keys (bound to envelope.author).
         if min_pow_bits > 0 {
             let stamp = envelope.payload.pow.ok_or(NodeError::InsufficientPow)?;
-            let binding = envelope.payload.pow_binding_bytes()?;
+            let binding = envelope.payload.pow_binding_bytes(&envelope.author)?;
             verify_pow(&binding, &stamp, min_pow_bits).map_err(|_| NodeError::InsufficientPow)?;
         }
 
@@ -2196,9 +2455,14 @@ impl ReplicaStore for SqliteReplicaStore {
         if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
             return Err(NodeError::Storage("comment exceeds max payload".to_string()));
         }
+        let seq_i64 = u64_to_sql_i64(envelope.payload.seq, "comment.seq")?;
+        let created_i64 = u64_to_sql_i64(envelope.created_at, "comment.created_at")?;
 
         let conn = self.lock_conn()?;
-        let existing_seq: Option<i64> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_comment tx: {e}")))?;
+        let existing_seq: Option<i64> = tx
             .query_row(
                 "SELECT seq FROM comments
                  WHERE creation_author = ?1 AND creation_slug = ?2 AND comment_id = ?3",
@@ -2212,32 +2476,40 @@ impl ReplicaStore for SqliteReplicaStore {
             .optional()
             .map_err(|e| NodeError::Storage(format!("query comment seq: {e}")))?;
 
-        if existing_seq.is_some_and(|s| s >= envelope.payload.seq as i64) {
+        if existing_seq.is_some_and(|s| s >= seq_i64) {
             return Ok(());
         }
 
-        conn.execute(
-            "INSERT INTO comments (creation_author, creation_slug, comment_id, author_id, seq, created_at, envelope_cbor)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(creation_author, creation_slug, comment_id) DO UPDATE SET
-                seq = excluded.seq,
-                envelope_cbor = excluded.envelope_cbor
-             WHERE comments.author_id = excluded.author_id",
-            params![
-                envelope.payload.creation_author.as_bytes().as_slice(),
-                &envelope.payload.creation_slug,
-                envelope.payload.comment_id.as_bytes().as_slice(),
-                envelope.author.as_bytes().as_slice(),
-                envelope.payload.seq as i64,
-                envelope.created_at as i64,
-                cbor.as_slice()
-            ],
-        )
-        .map_err(|e| NodeError::Storage(format!("upsert comment: {e}")))?;
+        let affected = tx
+            .execute(
+                "INSERT INTO comments (creation_author, creation_slug, comment_id, author_id, seq, created_at, envelope_cbor)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(creation_author, creation_slug, comment_id) DO UPDATE SET
+                    seq = excluded.seq,
+                    envelope_cbor = excluded.envelope_cbor
+                 WHERE comments.author_id = excluded.author_id",
+                params![
+                    envelope.payload.creation_author.as_bytes().as_slice(),
+                    &envelope.payload.creation_slug,
+                    envelope.payload.comment_id.as_bytes().as_slice(),
+                    envelope.author.as_bytes().as_slice(),
+                    seq_i64,
+                    created_i64,
+                    cbor.as_slice()
+                ],
+            )
+            .map_err(|e| NodeError::Storage(format!("upsert comment: {e}")))?;
 
-        let channel = envelope.payload.creation_author;
-        let created_at = envelope.created_at;
-        Self::append_sync_log(&conn, &channel, created_at, &SyncRecord::Comment(envelope))
+        // Only append to `sync_log` if the row was actually inserted/updated; a forged edit from
+        // a different author fails the `WHERE comments.author_id = excluded.author_id` guard and
+        // returns `affected == 0`, so it must NOT pollute `sync_log`.
+        if affected > 0 {
+            let channel = envelope.payload.creation_author;
+            let created_at = envelope.created_at;
+            Self::append_sync_log(&tx, &channel, created_at, &SyncRecord::Comment(envelope))?;
+        }
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_comment tx: {e}")))
     }
 
     async fn list_comments(
@@ -2282,13 +2554,21 @@ impl ReplicaStore for SqliteReplicaStore {
 
         if min_pow_bits > 0 {
             let stamp = envelope.payload.pow.ok_or(NodeError::InsufficientPow)?;
-            let binding = envelope.payload.pow_binding_bytes()?;
+            let binding = envelope.payload.pow_binding_bytes(&envelope.author)?;
             verify_pow(&binding, &stamp, min_pow_bits).map_err(|_| NodeError::InsufficientPow)?;
         }
 
         let cbor = canonical_cbor_bytes(&envelope)?;
+        if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
+            return Err(NodeError::Storage("reaction exceeds max payload".to_string()));
+        }
+        let seq_i64 = u64_to_sql_i64(envelope.payload.seq, "reaction.seq")?;
+
         let conn = self.lock_conn()?;
-        let existing_seq: Option<i64> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_reaction tx: {e}")))?;
+        let existing_seq: Option<i64> = tx
             .query_row(
                 "SELECT seq FROM reactions
                  WHERE creation_author = ?1 AND creation_slug = ?2 AND voter_id = ?3",
@@ -2302,11 +2582,11 @@ impl ReplicaStore for SqliteReplicaStore {
             .optional()
             .map_err(|e| NodeError::Storage(format!("query reaction seq: {e}")))?;
 
-        if existing_seq.is_some_and(|s| s >= envelope.payload.seq as i64) {
+        if existing_seq.is_some_and(|s| s >= seq_i64) {
             return Ok(());
         }
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO reactions (creation_author, creation_slug, voter_id, vote, seq, envelope_cbor)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(creation_author, creation_slug, voter_id) DO UPDATE SET
@@ -2318,7 +2598,7 @@ impl ReplicaStore for SqliteReplicaStore {
                 &envelope.payload.creation_slug,
                 envelope.author.as_bytes().as_slice(),
                 envelope.payload.vote as i64,
-                envelope.payload.seq as i64,
+                seq_i64,
                 cbor.as_slice()
             ],
         )
@@ -2326,7 +2606,9 @@ impl ReplicaStore for SqliteReplicaStore {
 
         let channel = envelope.payload.creation_author;
         let created_at = envelope.created_at;
-        Self::append_sync_log(&conn, &channel, created_at, &SyncRecord::Reaction(envelope))
+        Self::append_sync_log(&tx, &channel, created_at, &SyncRecord::Reaction(envelope))?;
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_reaction tx: {e}")))
     }
 
     async fn put_thread_moderation(
@@ -2338,9 +2620,13 @@ impl ReplicaStore for SqliteReplicaStore {
         if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
             return Err(NodeError::Storage("thread moderation exceeds max payload".to_string()));
         }
+        let seq_i64 = u64_to_sql_i64(envelope.payload.seq, "thread_moderation.seq")?;
 
         let conn = self.lock_conn()?;
-        let existing_seq: Option<i64> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_thread_moderation tx: {e}")))?;
+        let existing_seq: Option<i64> = tx
             .query_row(
                 "SELECT seq FROM thread_moderation
                  WHERE creation_author = ?1 AND creation_slug = ?2",
@@ -2353,11 +2639,11 @@ impl ReplicaStore for SqliteReplicaStore {
             .optional()
             .map_err(|e| NodeError::Storage(format!("query thread_mod seq: {e}")))?;
 
-        if existing_seq.is_some_and(|s| s >= envelope.payload.seq as i64) {
+        if existing_seq.is_some_and(|s| s >= seq_i64) {
             return Ok(());
         }
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO thread_moderation (creation_author, creation_slug, seq, envelope_cbor)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(creation_author, creation_slug) DO UPDATE SET
@@ -2366,7 +2652,7 @@ impl ReplicaStore for SqliteReplicaStore {
             params![
                 envelope.author.as_bytes().as_slice(),
                 &envelope.payload.creation_slug,
-                envelope.payload.seq as i64,
+                seq_i64,
                 cbor.as_slice()
             ],
         )
@@ -2375,11 +2661,13 @@ impl ReplicaStore for SqliteReplicaStore {
         let author = envelope.author;
         let created_at = envelope.created_at;
         Self::append_sync_log(
-            &conn,
+            &tx,
             &author,
             created_at,
             &SyncRecord::ThreadModeration(envelope),
-        )
+        )?;
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_thread_moderation tx: {e}")))
     }
 
     async fn put_sponsor_slot(
@@ -2391,9 +2679,15 @@ impl ReplicaStore for SqliteReplicaStore {
         if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
             return Err(NodeError::Storage("sponsor slot exceeds max payload".to_string()));
         }
+        let seq_i64 = u64_to_sql_i64(envelope.payload.seq, "sponsor_slot.seq")?;
+        let active_from_i64 = u64_to_sql_i64(envelope.payload.active_from, "sponsor_slot.active_from")?;
+        let expires_at_i64 = u64_to_sql_i64(envelope.payload.expires_at, "sponsor_slot.expires_at")?;
 
         let conn = self.lock_conn()?;
-        let existing_seq: Option<i64> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| NodeError::Storage(format!("begin put_sponsor_slot tx: {e}")))?;
+        let existing_seq: Option<i64> = tx
             .query_row(
                 "SELECT seq FROM sponsor_slots WHERE creator_id = ?1 AND campaign_id = ?2",
                 params![
@@ -2405,11 +2699,11 @@ impl ReplicaStore for SqliteReplicaStore {
             .optional()
             .map_err(|e| NodeError::Storage(format!("query sponsor seq: {e}")))?;
 
-        if existing_seq.is_some_and(|s| s >= envelope.payload.seq as i64) {
+        if existing_seq.is_some_and(|s| s >= seq_i64) {
             return Ok(());
         }
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO sponsor_slots (creator_id, campaign_id, seq, active_from, expires_at, envelope_cbor)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(creator_id, campaign_id) DO UPDATE SET
@@ -2420,9 +2714,9 @@ impl ReplicaStore for SqliteReplicaStore {
             params![
                 envelope.author.as_bytes().as_slice(),
                 &envelope.payload.campaign_id,
-                envelope.payload.seq as i64,
-                envelope.payload.active_from as i64,
-                envelope.payload.expires_at as i64,
+                seq_i64,
+                active_from_i64,
+                expires_at_i64,
                 cbor.as_slice()
             ],
         )
@@ -2430,7 +2724,9 @@ impl ReplicaStore for SqliteReplicaStore {
 
         let author = envelope.author;
         let created_at = envelope.created_at;
-        Self::append_sync_log(&conn, &author, created_at, &SyncRecord::SponsorSlot(envelope))
+        Self::append_sync_log(&tx, &author, created_at, &SyncRecord::SponsorSlot(envelope))?;
+        tx.commit()
+            .map_err(|e| NodeError::Storage(format!("commit put_sponsor_slot tx: {e}")))
     }
 
     async fn active_sponsor_slots(
@@ -2467,30 +2763,8 @@ impl ReplicaStore for SqliteReplicaStore {
     }
 
     async fn put_signed_boost(&self, boost: SignedBoost) -> Result<(), NodeError> {
-        // Security invariant: never store or emit a SuperChat without a valid creator countersig.
-        boost.verify_countersig()?;
-        let cbor = canonical_cbor_bytes(&boost)?;
-        if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
-            return Err(NodeError::Storage("signed boost exceeds max payload".to_string()));
-        }
-
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT OR IGNORE INTO signed_boosts (receipt_hash, creation_author, creation_slug, verified_at, boost_cbor)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                boost.receipt_hash.as_bytes().as_slice(),
-                boost.creation_author.as_bytes().as_slice(),
-                &boost.creation_slug,
-                boost.verified_at as i64,
-                cbor.as_slice()
-            ],
-        )
-        .map_err(|e| NodeError::Storage(format!("insert signed_boost: {e}")))?;
-
-        let channel = boost.creation_author;
-        let verified_at = boost.verified_at;
-        Self::append_sync_log(&conn, &channel, verified_at, &SyncRecord::SignedBoost(boost))
+        let _ = self.put_signed_boost_dedup(boost).await?;
+        Ok(())
     }
 
     async fn subscribe(&self, channel: ChannelId, auto_pin: bool) -> Result<(), NodeError> {

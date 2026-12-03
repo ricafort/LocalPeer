@@ -21,7 +21,9 @@ pub mod sync;
 pub mod wot_search;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use localpeer_proto::{
     BlobHash, ChannelId, ChannelProfile, CommentEntry, CreationManifest, LiveSegmentAnnouncement,
@@ -76,6 +78,75 @@ pub use wot_search::{
 /// cryptographically secure Ed25519 seeds without pulling an extra `rand` crate version.
 pub fn iroh_secret_key_random() -> [u8; 32] {
     iroh::SecretKey::generate().to_bytes()
+}
+
+static ATOMIC_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically writes `bytes` to `path` via a unique sibling temp file + `sync_all()` + `rename()`.
+///
+/// Why this helper exists:
+/// Direct `std::fs::write` truncates the target file in place, so a power loss, crash, or
+/// concurrent reader can observe a half-written JSON config (potentially wiping Family Mode or
+/// device revocations). Writing to a unique temporary file in the same directory, applying
+/// `0o600` permissions BEFORE writing sensitive bytes on Unix, flushing with `sync_all()`, and
+/// atomically renaming guarantees readers see either the old or new complete file.
+pub fn atomic_write_file(
+    path: &Path,
+    bytes: &[u8],
+    restrict_owner_only: bool,
+) -> Result<(), NodeError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| NodeError::Storage(format!("create dir {}: {e}", parent.display())))?;
+
+    let seq = ATOMIC_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("localpeer");
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if restrict_owner_only {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Set 0o600 at creation time so sensitive state is never world-readable even briefly.
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(NodeError::Storage(format!(
+            "atomic write temp {}: {err}",
+            tmp_path.display()
+        )));
+    }
+
+    // Explicitly tighten permissions on Unix in case process umask or platform quirks interacted.
+    #[cfg(unix)]
+    if restrict_owner_only {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = restrict_owner_only;
+
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(NodeError::Storage(format!(
+            "atomic rename to {}: {err}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// ALPN identifier for LocalPeer catch-up metadata/social state synchronization.

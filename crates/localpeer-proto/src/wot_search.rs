@@ -55,26 +55,46 @@ impl WotTrustTier {
 /// anchors so two curators endorsing the same page converge on the exact same `link_id`.
 pub fn canonicalize_curated_url(raw: &str) -> Result<String, ProtoError> {
     let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err(ProtoError::InvalidHandle(
-            "curated link URL must start with https:// or http://".into(),
-        ));
-    }
     if trimmed.chars().count() > MAX_CURATED_URL_CHARS {
         return Err(ProtoError::InvalidHandle(format!(
             "curated link URL exceeds {MAX_CURATED_URL_CHARS} characters"
         )));
     }
-    // Strip URL fragment (`#...`) and trailing slash on bare origins for deterministic link_id hashing.
-    let no_frag = trimmed.split('#').next().unwrap_or(trimmed).trim();
-    let clean = no_frag.trim_end_matches('/');
-    if clean.len() <= "https://".len() {
+    // Reject whitespace, quotes, angle brackets, and control chars so curated URLs can never
+    // break out of HTML attributes or smuggle malformed hosts.
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\'))
+    {
         return Err(ProtoError::InvalidHandle(
-            "curated link URL is missing a host".into(),
+            "curated link URL contains disallowed characters".into(),
         ));
     }
-    Ok(clean.to_string())
+
+    let (scheme, rest) = if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        ("https://", &trimmed[8..])
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        ("http://", &trimmed[7..])
+    } else {
+        return Err(ProtoError::InvalidHandle(
+            "curated link URL must start with https:// or http://".into(),
+        ));
+    };
+
+    // Strip URL fragment (`#...`), lowercase authority/host for deterministic `link_id`, and trim trailing `/`.
+    let no_frag = rest.split('#').next().unwrap_or(rest);
+    let (authority, suffix) = match no_frag.find(['/', '?']) {
+        Some(idx) => (&no_frag[..idx], &no_frag[idx..]),
+        None => (no_frag, ""),
+    };
+    let host_lower = authority.to_ascii_lowercase();
+    if host_lower.is_empty() || host_lower.contains('@') {
+        return Err(ProtoError::InvalidHandle(
+            "curated link URL is missing a valid host".into(),
+        ));
+    }
+    let clean_suffix = suffix.trim_end_matches('/');
+    Ok(format!("{scheme}{host_lower}{clean_suffix}"))
 }
 
 /// Computes the deterministic `BLAKE3` identifier for a canonicalized curated URL.

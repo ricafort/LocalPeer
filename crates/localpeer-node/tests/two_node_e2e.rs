@@ -242,7 +242,9 @@ async fn two_node_publish_autopin_http206_sponsor_and_pow_social_sync() {
         seq: 100,
         pow: None,
     };
-    let sub_binding = sub_entry.pow_binding_bytes().expect("sub pow binding");
+    let sub_binding = sub_entry
+        .pow_binding_bytes(&viewer_id.channel_id())
+        .expect("sub pow binding");
     sub_entry.pow = Some(localpeer_proto::compute_pow(&sub_binding, 12).expect("mine sub pow"));
     let signed_sub = SignedEnvelope::sign(&viewer_id, now, sub_entry).expect("sign sub");
 
@@ -291,7 +293,9 @@ async fn two_node_publish_autopin_http206_sponsor_and_pow_social_sync() {
         seq: 101,
         pow: None,
     };
-    let unsub_binding = unsub_entry.pow_binding_bytes().expect("unsub binding");
+    let unsub_binding = unsub_entry
+        .pow_binding_bytes(&viewer_id.channel_id())
+        .expect("unsub binding");
     unsub_entry.pow =
         Some(localpeer_proto::compute_pow(&unsub_binding, 12).expect("mine unsub pow"));
     let signed_unsub = SignedEnvelope::sign(&viewer_id, now + 1, unsub_entry).expect("sign unsub");

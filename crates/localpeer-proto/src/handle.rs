@@ -105,25 +105,27 @@ pub fn verify_handle_matches(handle: &ParsedHandle, channel: &ChannelId) -> bool
 /// Normalizes a 4-character Crockford Base32 tag (accepting standard Crockford confusion aliases).
 fn normalize_crockford_tag(raw: &str) -> Result<String, ProtoError> {
     let s = raw.trim().to_ascii_lowercase();
-    if s.len() != 4 {
+    // Enforce strict ASCII + 4-char length so multi-byte UTF-8 code points cannot alias ASCII bytes.
+    if !s.is_ascii() || s.len() != 4 {
         return Err(ProtoError::InvalidHandle(format!(
-            "handle tag must be exactly 4 Crockford Base32 chars, got {}",
-            s.len()
+            "handle tag must be exactly 4 ASCII Crockford Base32 chars, got '{}'",
+            raw.trim()
         )));
     }
     let mut normalized = String::with_capacity(4);
-    for ch in s.chars() {
-        let mapped = match ch {
-            'i' | 'l' => '1',
-            'o' => '0',
+    for byte in s.bytes() {
+        let mapped = match byte {
+            b'i' | b'l' => b'1',
+            b'o' => b'0',
             other => other,
         };
-        if !CROCKFORD_ALPHABET.contains(&(mapped as u8)) {
+        if !CROCKFORD_ALPHABET.contains(&mapped) {
             return Err(ProtoError::InvalidHandle(format!(
-                "invalid Crockford Base32 character '{ch}' in tag"
+                "invalid Crockford Base32 character '{}' in tag",
+                byte as char
             )));
         }
-        normalized.push(mapped);
+        normalized.push(mapped as char);
     }
     Ok(normalized)
 }

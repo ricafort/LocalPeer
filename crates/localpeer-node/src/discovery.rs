@@ -24,6 +24,16 @@ use tokio::sync::broadcast;
 /// Maximum wire size (256 KiB) accepted for a single discovery gossip broadcast message.
 pub const MAX_DISCOVERY_GOSSIP_BYTES: usize = 256 * 1024;
 
+/// Bounded in-memory discovery registry limits so a long-running node or gossip flood cannot
+/// exhaust RAM (`W1-P2-1`).
+const MAX_DISCOVERED_PEERS: usize = 2_048;
+const MAX_REMOTE_CREATIONS: usize = 4_096;
+const MAX_TRACKED_LIVE_STREAMS: usize = 256;
+const MAX_SEGMENTS_PER_LIVE_STREAM: usize = 2_048;
+const MAX_LIVE_SEGMENT_SEEDER_BLOBS: usize = 1_024;
+const MAX_LIVE_STREAM_SEEDER_ENTRIES: usize = 256;
+const MAX_SEEDERS_PER_LIVE_STREAM: usize = 256;
+
 /// Deterministic global `iroh-gossip` topic shared by all public LocalPeer discovery nodes.
 pub fn global_directory_topic_id() -> TopicId {
     let hash = blake3::hash(b"localpeer/discovery/global/v1\0");
@@ -118,6 +128,9 @@ pub struct DiscoveredPeer {
     /// Cached direct `EndpointAddr` when known (speeds up LAN/direct QUIC dialing).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub addr: Option<EndpointAddr>,
+    /// Highest verified `ChannelProfile.seq` ingested for this peer (prevents profile rollback).
+    #[serde(default)]
+    pub profile_seq: u64,
 }
 
 /// Result returned when explicitly resolving and syncing metadata from a remote peer.
@@ -233,7 +246,17 @@ impl NetworkDiscoveryState {
         }
         let now = unix_now();
         let updated = {
-            let mut guard = self.peers.write().expect("peers rwlock poisoned");
+            let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
+            if !guard.contains_key(&channel_id) && guard.len() >= MAX_DISCOVERED_PEERS {
+                // Evict the oldest offline peer first, falling back to oldest `last_seen_unix`.
+                if let Some(evict_id) = guard
+                    .iter()
+                    .min_by_key(|(_, p)| (p.online, p.last_seen_unix))
+                    .map(|(k, _)| *k)
+                {
+                    guard.remove(&evict_id);
+                }
+            }
             let entry = guard.entry(channel_id).or_insert_with(|| DiscoveredPeer {
                 channel_id,
                 handle: None,
@@ -243,6 +266,7 @@ impl NetworkDiscoveryState {
                 online,
                 last_seen_unix: now,
                 addr: addr.clone(),
+                profile_seq: 0,
             });
             entry.online = online;
             entry.last_seen_unix = now;
@@ -262,7 +286,7 @@ impl NetworkDiscoveryState {
     /// Mark a previously seen peer offline (e.g., on `NeighborDown` or mDNS expiry).
     pub(crate) fn mark_peer_offline(&self, channel_id: &ChannelId) {
         let maybe_updated = {
-            let mut guard = self.peers.write().expect("peers rwlock poisoned");
+            let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
             guard.get_mut(channel_id).map(|p| {
                 p.online = false;
                 p.clone()
@@ -276,6 +300,7 @@ impl NetworkDiscoveryState {
     }
 
     /// Verify and ingest a remote `ChannelProfile`, enriching the peer directory entry.
+    /// Rejects older/replayed profile revisions (`env.payload.seq <= existing.profile_seq`).
     pub(crate) fn ingest_profile(
         &self,
         env: SignedEnvelope<ChannelProfile>,
@@ -287,9 +312,25 @@ impl NetworkDiscoveryState {
         let handle = format_handle(&env.payload.slug, &env.author).ok();
         let display_name = Some(env.payload.display_name.clone());
         let avatar_blob = env.payload.avatar_blob;
+        let incoming_seq = env.payload.seq;
         let now = unix_now();
-        let updated = {
-            let mut guard = self.peers.write().expect("peers rwlock poisoned");
+        let maybe_updated = {
+            let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.get(&env.author)
+                && existing.profile_seq > 0
+                && incoming_seq <= existing.profile_seq
+            {
+                return false;
+            }
+            if !guard.contains_key(&env.author)
+                && guard.len() >= MAX_DISCOVERED_PEERS
+                && let Some(evict_id) = guard
+                    .iter()
+                    .min_by_key(|(_, p)| (p.online, p.last_seen_unix))
+                    .map(|(k, _)| *k)
+            {
+                guard.remove(&evict_id);
+            }
             let entry = guard.entry(env.author).or_insert_with(|| DiscoveredPeer {
                 channel_id: env.author,
                 handle: handle.clone(),
@@ -299,19 +340,23 @@ impl NetworkDiscoveryState {
                 online: true,
                 last_seen_unix: now,
                 addr: None,
+                profile_seq: incoming_seq,
             });
             entry.handle = handle;
             entry.display_name = display_name;
             if avatar_blob.is_some() {
                 entry.avatar_blob = avatar_blob;
             }
+            entry.profile_seq = incoming_seq;
             entry.online = true;
             entry.last_seen_unix = now;
-            entry.clone()
+            Some(entry.clone())
         };
-        let _ = self
-            .events_tx
-            .send(DiscoveryNotification::PeerUpdated(Box::new(updated)));
+        if let Some(updated) = maybe_updated {
+            let _ = self
+                .events_tx
+                .send(DiscoveryNotification::PeerUpdated(Box::new(updated)));
+        }
         true
     }
 
@@ -332,10 +377,19 @@ impl NetworkDiscoveryState {
             let mut guard = self
                 .remote_creations
                 .write()
-                .expect("remote_creations rwlock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
             match guard.get(&key) {
                 Some(existing) if existing.payload.updated_at >= env.payload.updated_at => false,
                 _ => {
+                    if !guard.contains_key(&key)
+                        && guard.len() >= MAX_REMOTE_CREATIONS
+                        && let Some(oldest_key) = guard
+                            .iter()
+                            .min_by_key(|(_, c)| c.payload.published_at)
+                            .map(|(k, _)| k.clone())
+                    {
+                        guard.remove(&oldest_key);
+                    }
                     guard.insert(key, env.clone());
                     true
                 }
@@ -353,7 +407,7 @@ impl NetworkDiscoveryState {
         let mut list: Vec<DiscoveredPeer> = self
             .peers
             .read()
-            .expect("peers rwlock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
@@ -369,7 +423,7 @@ impl NetworkDiscoveryState {
         let mut list: Vec<SignedEnvelope<CreationManifest>> = self
             .remote_creations
             .read()
-            .expect("remote_creations rwlock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
@@ -395,7 +449,17 @@ impl NetworkDiscoveryState {
             let mut guard = self
                 .live_streams
                 .write()
-                .expect("live_streams rwlock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
+            if !guard.contains_key(&key) && guard.len() >= MAX_TRACKED_LIVE_STREAMS {
+                // Evict ended streams first, then stalest `updated_at`.
+                if let Some(evict_key) = guard
+                    .iter()
+                    .min_by_key(|(_, s)| (!s.ended, s.updated_at))
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&evict_key);
+                }
+            }
             let entry = guard.entry(key).or_insert_with(|| TrackedLiveStream {
                 creator: env.author,
                 stream_slug: env.payload.stream_slug.clone(),
@@ -406,6 +470,9 @@ impl NetworkDiscoveryState {
             entry
                 .segments
                 .insert(env.payload.segment_seq, env.payload.segment_blob);
+            while entry.segments.len() > MAX_SEGMENTS_PER_LIVE_STREAM {
+                let _ = entry.segments.pop_first();
+            }
             if env.payload.is_final {
                 entry.ended = true;
             }
@@ -422,7 +489,7 @@ impl NetworkDiscoveryState {
         let guard = self
             .live_streams
             .read()
-            .expect("live_streams rwlock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         let mut out: Vec<LiveStreamSnapshot> = guard
             .values()
             .filter_map(|s| {
@@ -455,7 +522,7 @@ impl NetworkDiscoveryState {
         let guard = self
             .live_streams
             .read()
-            .expect("live_streams rwlock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         guard
             .get(&(*creator, stream_slug.to_string()))
             .map(|s| (s.segments.iter().map(|(&k, &v)| (k, v)).collect(), s.ended))
@@ -477,7 +544,13 @@ impl NetworkDiscoveryState {
             let mut guard = self
                 .live_segment_seeders
                 .write()
-                .expect("live_segment_seeders rwlock poisoned");
+                .unwrap_or_else(|e| e.into_inner());
+            if !guard.contains_key(&segment_blob)
+                && guard.len() >= MAX_LIVE_SEGMENT_SEEDER_BLOBS
+                && let Some(evict_blob) = guard.keys().next().copied()
+            {
+                guard.remove(&evict_blob);
+            }
             let list = guard.entry(segment_blob).or_default();
             if !list.contains(&seeder) {
                 if list.len() >= 32 {
@@ -490,11 +563,18 @@ impl NetworkDiscoveryState {
             let mut guard = self
                 .live_stream_seeders
                 .write()
-                .expect("live_stream_seeders rwlock poisoned");
-            guard
-                .entry((creator, stream_slug.to_string()))
-                .or_default()
-                .insert(seeder);
+                .unwrap_or_else(|e| e.into_inner());
+            let stream_key = (creator, stream_slug.to_string());
+            if !guard.contains_key(&stream_key)
+                && guard.len() >= MAX_LIVE_STREAM_SEEDER_ENTRIES
+                && let Some(evict_key) = guard.keys().next().cloned()
+            {
+                guard.remove(&evict_key);
+            }
+            let set = guard.entry(stream_key).or_default();
+            if set.len() < MAX_SEEDERS_PER_LIVE_STREAM {
+                set.insert(seeder);
+            }
         }
     }
 
@@ -503,7 +583,7 @@ impl NetworkDiscoveryState {
         let guard = self
             .live_segment_seeders
             .read()
-            .expect("live_segment_seeders rwlock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         guard
             .get(segment_blob)
             .map(|list| {
@@ -520,7 +600,7 @@ impl NetworkDiscoveryState {
         let guard = self
             .live_stream_seeders
             .read()
-            .expect("live_stream_seeders rwlock poisoned");
+            .unwrap_or_else(|e| e.into_inner());
         guard
             .get(&(*creator, stream_slug.to_string()))
             .map(HashSet::len)
@@ -530,7 +610,7 @@ impl NetworkDiscoveryState {
     pub(crate) fn known_peer_addr(&self, channel: &ChannelId) -> Option<EndpointAddr> {
         self.peers
             .read()
-            .expect("peers rwlock poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get(channel)
             .and_then(|p| p.addr.clone())
     }

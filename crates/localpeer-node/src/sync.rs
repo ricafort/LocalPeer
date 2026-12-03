@@ -6,6 +6,8 @@
 //! `LOCALPEER_SYNC_ALPN` (`b"localpeer/sync/1"`) so subscribers catch up via `RecordsSince`
 //! and push PoW-verified comments/reactions directly back to a creator's node.
 
+use std::time::Duration;
+
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh_gossip::TopicId;
@@ -23,6 +25,21 @@ use crate::store::SqliteReplicaStore;
 
 /// Hard framing ceiling (2 MiB) for a single batched `LOCALPEER_SYNC_ALPN` QUIC message.
 const MAX_WIRE_FRAME_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum sequential bidirectional sync streams served on a single QUIC connection.
+///
+/// Why > 1:
+/// `sync_channel_social` opens a `RecordsSince` stream followed by one or more `PushRecords`
+/// streams on the same connection. Serving up to 16 streams per connection avoids premature
+/// `ConnectionLost` errors while still bounding per-connection work.
+const MAX_SYNC_STREAMS_PER_CONN: usize = 16;
+
+/// Maximum signed records accepted in a single `PushRecords` request frame.
+const MAX_PUSH_RECORDS_PER_REQ: usize = 256;
+
+/// Per-stream I/O timeout guarding both server `accept()` and client `roundtrip_sync()` against
+/// slow-loris or half-open QUIC peers.
+const SYNC_STREAM_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Unified signed record synced across `iroh-gossip` and `LOCALPEER_SYNC_ALPN`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,13 +148,32 @@ impl LocalPeerSyncHandler {
                 }
             }
             SyncWireRequest::PushRecords { records } => {
+                if records.len() > MAX_PUSH_RECORDS_PER_REQ {
+                    return SyncWireResponse::Error(format!(
+                        "push batch too large ({} > {MAX_PUSH_RECORDS_PER_REQ})",
+                        records.len()
+                    ));
+                }
                 let mut accepted = 0usize;
                 let mut rejected = 0usize;
                 for rec in records {
-                    let boost_copy = match &rec {
-                        SyncRecord::SignedBoost(b) => Some(b.clone()),
-                        _ => None,
-                    };
+                    // Handle `SignedBoost` via `put_signed_boost_dedup` so replayed boosts over
+                    // `PushRecords` NEVER double-fire creator OBS SuperChat overlays.
+                    if let SyncRecord::SignedBoost(boost) = rec {
+                        match self.store.put_signed_boost_dedup(boost.clone()).await {
+                            Ok(is_new) => {
+                                accepted += 1;
+                                if is_new {
+                                    let _ = self.boost_tx.send(boost);
+                                }
+                            }
+                            Err(e) => {
+                                debug!("rejected inbound signed boost: {e}");
+                                rejected += 1;
+                            }
+                        }
+                        continue;
+                    }
                     match self
                         .store
                         .ingest_sync_record(rec, self.unknown_key_pow_bits)
@@ -145,10 +181,6 @@ impl LocalPeerSyncHandler {
                     {
                         Ok(()) => {
                             accepted += 1;
-                            // Only emit OBS SuperChat alerts AFTER ingest_sync_record verified countersig.
-                            if let Some(boost) = boost_copy {
-                                let _ = self.boost_tx.send(boost);
-                            }
                         }
                         Err(e) => {
                             debug!("rejected inbound sync record: {e}");
@@ -164,27 +196,62 @@ impl LocalPeerSyncHandler {
 
 impl ProtocolHandler for LocalPeerSyncHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let (mut send, mut recv) = connection.accept_bi().await?;
-        let raw_req = read_framed(&mut recv)
-            .await
-            .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+        let mut handled = 0usize;
+        while handled < MAX_SYNC_STREAMS_PER_CONN {
+            let accept_res =
+                tokio::time::timeout(SYNC_STREAM_IO_TIMEOUT, connection.accept_bi()).await;
+            let (mut send, mut recv) = match accept_res {
+                Ok(Ok(streams)) => streams,
+                // Clean peer close or idle timeout after handling at least one request is normal.
+                Ok(Err(_)) | Err(_) if handled > 0 => return Ok(()),
+                Ok(Err(e)) => return Err(e.into()),
+                Err(_) => return Ok(()),
+            };
+            handled += 1;
 
-        let response = match ciborium::from_reader::<SyncWireRequest, _>(raw_req.as_slice()) {
-            Ok(req) => self.handle_request(req).await,
-            Err(e) => {
-                warn!("malformed sync request CBOR: {e}");
-                SyncWireResponse::Error(format!("malformed request: {e}"))
+            let raw_req = match tokio::time::timeout(SYNC_STREAM_IO_TIMEOUT, read_framed(&mut recv))
+                .await
+            {
+                Ok(Ok(buf)) => buf,
+                Ok(Err(e)) => {
+                    return Err(AcceptError::from_err(std::io::Error::other(e.to_string())));
+                }
+                Err(_) => {
+                    return Err(AcceptError::from_err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "sync request read timed out",
+                    )));
+                }
+            };
+
+            let response = match ciborium::from_reader::<SyncWireRequest, _>(raw_req.as_slice()) {
+                Ok(req) => self.handle_request(req).await,
+                Err(e) => {
+                    warn!("malformed sync request CBOR: {e}");
+                    SyncWireResponse::Error(format!("malformed request: {e}"))
+                }
+            };
+
+            let raw_resp = canonical_cbor_bytes(&response)
+                .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+            match tokio::time::timeout(SYNC_STREAM_IO_TIMEOUT, write_framed(&mut send, &raw_resp))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    return Err(AcceptError::from_err(std::io::Error::other(e.to_string())));
+                }
+                Err(_) => {
+                    return Err(AcceptError::from_err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "sync response write timed out",
+                    )));
+                }
             }
-        };
-
-        let raw_resp = canonical_cbor_bytes(&response)
-            .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
-        write_framed(&mut send, &raw_resp)
-            .await
-            .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
-        let _ = send.finish();
-        // Wait briefly for the peer to finish reading before tearing down the connection.
-        let _ = send.stopped().await;
+            let _ = send.finish();
+            // Wait briefly for the peer to consume this response stream before accepting the next.
+            let _ = tokio::time::timeout(Duration::from_secs(3), send.stopped()).await;
+        }
         Ok(())
     }
 }
@@ -229,17 +296,21 @@ async fn roundtrip_sync(
     conn: &Connection,
     req: &SyncWireRequest,
 ) -> Result<SyncWireResponse, NodeError> {
-    let (mut send, mut recv) = conn
-        .open_bi()
-        .await
-        .map_err(|e| NodeError::Transport(format!("open sync bi-stream: {e}")))?;
-    let bytes = canonical_cbor_bytes(req)?;
-    write_framed(&mut send, &bytes).await?;
-    send.finish()
-        .map_err(|e| NodeError::Transport(format!("finish sync send stream: {e}")))?;
-    let resp_bytes = read_framed(&mut recv).await?;
-    ciborium::from_reader(resp_bytes.as_slice())
-        .map_err(|e| NodeError::Transport(format!("decode sync response: {e}")))
+    tokio::time::timeout(SYNC_STREAM_IO_TIMEOUT, async {
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| NodeError::Transport(format!("open sync bi-stream: {e}")))?;
+        let bytes = canonical_cbor_bytes(req)?;
+        write_framed(&mut send, &bytes).await?;
+        send.finish()
+            .map_err(|e| NodeError::Transport(format!("finish sync send stream: {e}")))?;
+        let resp_bytes = read_framed(&mut recv).await?;
+        ciborium::from_reader(resp_bytes.as_slice())
+            .map_err(|e| NodeError::Transport(format!("decode sync response: {e}")))
+    })
+    .await
+    .map_err(|_| NodeError::Transport("sync stream roundtrip timed out".to_string()))?
 }
 
 /// Writes a 4-byte big-endian length prefix followed by `payload`.

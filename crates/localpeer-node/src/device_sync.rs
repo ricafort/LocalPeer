@@ -195,8 +195,19 @@ pub fn open_sync_bundle(
     let key = derive_sync_bundle_key(&salt, passphrase);
     let plaintext = decrypt_member_blob(&key, &sealed)
         .map_err(|_| NodeError::Storage("wrong passphrase or corrupted .lpsync bundle".into()))?;
-    serde_json::from_slice(&plaintext)
-        .map_err(|e| NodeError::Storage(format!("parse decrypted .lpsync payload: {e}")))
+    let payload: SyncBundlePayload = serde_json::from_slice(&plaintext)
+        .map_err(|e| NodeError::Storage(format!("parse decrypted .lpsync payload: {e}")))?;
+    // Verify the unauthenticated outer header matches the authenticated inner payload so an
+    // attacker cannot spoof `source_channel` metadata on an encrypted `.lpsync` wrapper.
+    if !payload
+        .source_channel
+        .eq_ignore_ascii_case(&bundle.source_channel)
+    {
+        return Err(NodeError::Storage(
+            "mismatched source_channel between .lpsync envelope and decrypted payload".into(),
+        ));
+    }
+    Ok(payload)
 }
 
 /// Encodes an `EphemeralPairingPayload` into a portable `LPPAIR1-...` token string.
@@ -232,36 +243,32 @@ pub fn pairing_payload_sas(payload: &EphemeralPairingPayload) -> Result<String, 
     Ok(compute_pairing_sas_digits(&host, blob.as_bytes(), &secret))
 }
 
-/// Loads all verified `DeviceSubKeyGrant` envelopes persisted in `<data_dir>/device_grants.json`.
+/// Loads all verified `DeviceSubKeyGrant` envelopes persisted in `<data_dir>/device_grants.json`,
+/// deduplicating by `(root_channel, device_key)` to keep strictly the highest verified `seq`.
 pub fn load_device_grants(data_dir: &Path) -> Vec<SignedEnvelope<DeviceSubKeyGrant>> {
     let path = data_dir.join(DEVICE_GRANTS_FILENAME);
     let Ok(raw) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let mut grants: Vec<SignedEnvelope<DeviceSubKeyGrant>> =
+    let parsed: Vec<SignedEnvelope<DeviceSubKeyGrant>> =
         serde_json::from_str(&raw).unwrap_or_default();
-    grants.retain(|g| g.verify().is_ok() && g.author == g.payload.root_channel);
-    grants
+    let mut deduped = Vec::new();
+    for grant in parsed {
+        let _ = upsert_device_grant(&mut deduped, grant);
+    }
+    deduped
 }
 
-/// Persists `DeviceSubKeyGrant` envelopes into `<data_dir>/device_grants.json` (`0600` on Unix).
+/// Atomically persists `DeviceSubKeyGrant` envelopes into `<data_dir>/device_grants.json`
+/// (`0600` on Unix).
 pub fn save_device_grants(
     data_dir: &Path,
     grants: &[SignedEnvelope<DeviceSubKeyGrant>],
 ) -> Result<(), NodeError> {
-    std::fs::create_dir_all(data_dir)
-        .map_err(|e| NodeError::Storage(format!("create data_dir for device_grants: {e}")))?;
     let path = data_dir.join(DEVICE_GRANTS_FILENAME);
     let raw = serde_json::to_string_pretty(grants)
         .map_err(|e| NodeError::Storage(format!("serialize device_grants.json: {e}")))?;
-    std::fs::write(&path, raw)
-        .map_err(|e| NodeError::Storage(format!("write device_grants.json: {e}")))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::atomic_write_file(&path, raw.as_bytes(), true)
 }
 
 /// Merges a verified `DeviceSubKeyGrant` into `grants`, keeping the highest `seq` per
@@ -290,18 +297,29 @@ pub fn upsert_device_grant(
     Ok(true)
 }
 
-/// Returns `true` if `device_key` currently holds an active, unrevoked grant from `root_channel`.
+/// Returns `true` if `device_key`'s **highest-`seq` verified grant** from `root_channel` is
+/// currently active and unrevoked.
+///
+/// Why we take `max_by_key(seq)` instead of `.any(is_active)`:
+/// If a caller passes an un-deduplicated slice containing both an older active grant (`seq = 1`)
+/// and a newer revocation (`seq = 2, revoked = true`), `.any()` would bypass the revocation!
+/// Evaluating strictly the highest verified `seq` guarantees revocations always win.
 pub fn is_device_authorized(
     grants: &[SignedEnvelope<DeviceSubKeyGrant>],
     root_channel: &ChannelId,
     device_key: &ChannelId,
     now_unix: u64,
 ) -> bool {
-    grants.iter().any(|g| {
-        g.payload.root_channel == *root_channel
-            && g.payload.device_key == *device_key
-            && is_device_grant_active(g, now_unix)
-    })
+    grants
+        .iter()
+        .filter(|g| {
+            g.payload.root_channel == *root_channel
+                && g.payload.device_key == *device_key
+                && g.author == *root_channel
+                && g.verify().is_ok()
+        })
+        .max_by_key(|g| g.payload.seq)
+        .is_some_and(|latest| is_device_grant_active(latest, now_unix))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
