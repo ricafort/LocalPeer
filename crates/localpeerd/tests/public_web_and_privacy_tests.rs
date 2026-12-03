@@ -1553,3 +1553,278 @@ async fn channel_profile_persists_across_daemon_restart() {
     );
     daemon2.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn customization_settings_and_profile_survive_privacy_toggle_and_restart() {
+    use localpeer_node::ReplicaStore;
+    use localpeer_proto::PaymentMethod;
+
+    let dir = TempDir::new().unwrap();
+    let make_cfg = || NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        relay: RelaySetting::Disabled,
+        enable_mdns: false,
+        enable_mainline_dht: false,
+        unknown_key_pow_bits: 0,
+        public_discovery: true,
+        ..NodeConfig::default()
+    };
+
+    let d1 = LocalDaemon::start("creator".to_string(), make_cfg())
+        .await
+        .expect("start d1");
+    d1.node()
+        .publish_channel_profile_full(
+            "Demo User 2".to_string(),
+            "demouser2".to_string(),
+            "My custom bio stays intact!".to_string(),
+            None,
+            None,
+            vec![PaymentMethod::FiatLink {
+                label: "Ko-fi".to_string(),
+                url: "https://ko-fi.com/demouser2".to_string(),
+            }],
+        )
+        .await
+        .expect("publish profile");
+    d1.node()
+        .set_channel_vanity_domain(Some("github.com/ricafort/LocalPeer".to_string()))
+        .await
+        .expect("set vanity domain");
+    d1.node()
+        .set_blossom_mirrors(vec!["https://cdn.example.org/blobs".to_string()])
+        .await
+        .expect("set blossom mirror");
+    d1.node()
+        .set_public_discovery(false)
+        .await
+        .expect("persist public_discovery=false");
+    d1.node()
+        .join_topic_mesh("#local-ai", vec![])
+        .await
+        .expect("join #local-ai");
+    d1.node()
+        .update_vault_settings(42 * 1024 * 1024 * 1024, false)
+        .await
+        .expect("update vault settings");
+    let ch_id = d1.node().channel_id();
+    d1.shutdown().await.unwrap();
+
+    // Restart with default NodeConfig values and verify EVERY customization persisted!
+    let d2 = LocalDaemon::start("creator".to_string(), make_cfg())
+        .await
+        .expect("restart d2");
+    let saved = d2
+        .node()
+        .store()
+        .get_channel_profile(&ch_id)
+        .await
+        .unwrap()
+        .expect("profile persisted");
+    assert_eq!(saved.payload.display_name, "Demo User 2");
+    assert_eq!(saved.payload.slug, "demouser2");
+    assert_eq!(saved.payload.bio, "My custom bio stays intact!");
+    assert_eq!(saved.payload.payment_links.len(), 1);
+    assert_eq!(
+        saved.payload.vanity_domain.as_deref(),
+        Some("github.com/ricafort/LocalPeer")
+    );
+    assert_eq!(
+        saved.payload.blossom_mirrors,
+        vec!["https://cdn.example.org/blobs".to_string()]
+    );
+    assert!(
+        !d2.node().is_public_discovery_enabled(),
+        "public_discovery=false must persist across restarts"
+    );
+    assert!(
+        d2.node()
+            .subscribed_topics()
+            .await
+            .contains(&"local-ai".to_string()),
+        "subscribed #topic shards must persist across restarts"
+    );
+    assert_eq!(d2.node().vault_settings(), (42 * 1024 * 1024 * 1024, false));
+    d2.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn privacy_mode_sanitizes_ip_addrs_and_outbox_retries_views_likes_comments_and_subs() {
+    use localpeer_node::ReplicaStore;
+
+    // 1. Verify `relay_only` sanitizes IP addresses off cached `EndpointAddr`s while preserving relays.
+    let dir_priv = TempDir::new().unwrap();
+    let priv_node = LocalPeerNode::start(
+        SigningIdentity::from_seed([0x61; 32]),
+        NodeConfig {
+            data_dir: dir_priv.path().to_path_buf(),
+            relay: RelaySetting::Custom(vec!["http://127.0.0.1:3340".to_string()]),
+            relay_only: true,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start privacy mode node");
+    let dummy_id = SigningIdentity::from_seed([0x62; 32]).channel_id();
+    let mixed_ticket = serde_json::json!({
+        "id": dummy_id.to_hex(),
+        "addrs": [
+            { "Ip": "192.168.1.50:12345" },
+            { "Relay": "http://127.0.0.1:3340/" }
+        ]
+    })
+    .to_string();
+    let (_, mixed) = localpeer_node::node::parse_peer_target(&mixed_ticket).expect("parse mixed ticket");
+    let sanitized = priv_node.sanitize_peer_addr(mixed);
+    assert!(
+        sanitized.addrs.iter().all(|a| !a.is_ip()),
+        "relay_only must strip direct IP addresses before dialing"
+    );
+    assert!(
+        sanitized.addrs.iter().any(|a| a.is_relay()),
+        "relay_only must preserve RelayUrl transport addresses"
+    );
+    priv_node.shutdown().await.unwrap();
+
+    // 2. Durable outbox retry: Viewer posts Subscription, Like, Comment, and 30s ViewReceipt while
+    //    Creator is temporarily unreachable (simulating Privacy Mode cold DHT / sleeping creator),
+    //    then flushes automatically once Creator is reachable and Creator analytics reflect ALL 4!
+    let dir_c = TempDir::new().unwrap();
+    let dir_v = TempDir::new().unwrap();
+
+    let creator1 = LocalDaemon::start(
+        "outboxcreator".to_string(),
+        NodeConfig {
+            data_dir: dir_c.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start creator1");
+    let media_file = dir_c.path().join("outbox-demo.mp4");
+    std::fs::write(&media_file, vec![0x77u8; 4096]).unwrap();
+    creator1
+        .publish(PublishRequest {
+            file_path: media_file,
+            title: "Outbox Resilience Demo".to_string(),
+            description_md: "Tests durable retry of views, likes, comments & subs".to_string(),
+            kind: MediaKind::Video,
+            slug: Some("outbox-demo".to_string()),
+        })
+        .await
+        .expect("publish video");
+    let creator_ch = creator1.node().channel_id();
+    // Shut down Creator so immediate pushes fail and MUST queue in Viewer's durable SQLite outbox.
+    creator1.shutdown().await.unwrap();
+
+    let viewer = LocalDaemon::start(
+        "outboxviewer".to_string(),
+        NodeConfig {
+            data_dir: dir_v.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start viewer");
+
+    let (_, sub_ok) = viewer
+        .node()
+        .publish_subscription_receipt(creator_ch, true)
+        .await
+        .expect("queue sub");
+    let (_, like_ok) = viewer
+        .node()
+        .post_reaction_and_sync(creator_ch, "outbox-demo".to_string(), 1)
+        .await
+        .expect("queue like");
+    let (_, cmt_ok) = viewer
+        .node()
+        .post_comment_and_sync(creator_ch, "outbox-demo".to_string(), "Great video!".to_string())
+        .await
+        .expect("queue comment");
+    let view_res = viewer
+        .node()
+        .emit_view_receipt_and_sync(creator_ch, "outbox-demo".to_string(), 45, Some(120_000))
+        .await
+        .expect("queue view")
+        .expect("view qualified");
+    assert!(!sub_ok && !like_ok && !cmt_ok && !view_res.1);
+    assert_eq!(
+        viewer
+            .node()
+            .store()
+            .list_pending_social_pushes(50)
+            .unwrap()
+            .len(),
+        4,
+        "all 4 offline social actions must be durably queued in pending_social_outbox"
+    );
+
+    // Creator wakes up online!
+    let creator2 = LocalDaemon::start(
+        "outboxcreator".to_string(),
+        NodeConfig {
+            data_dir: dir_c.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("restart creator2");
+
+    // Viewer discovers/reconnects to Creator and flushes its pending social outbox.
+    viewer
+        .node()
+        .subscribe_and_sync(creator_ch, creator2.node().endpoint_addr(), false)
+        .await
+        .expect("reconnect to creator2");
+    let delivered = viewer.node().flush_pending_social_outbox().await;
+    assert_eq!(delivered, 4, "all 4 queued records must deliver to creator2");
+    assert!(
+        viewer
+            .node()
+            .store()
+            .list_pending_social_pushes(50)
+            .unwrap()
+            .is_empty(),
+        "outbox must be cleared after delivery"
+    );
+
+    // Creator's Dashboard & Analytics MUST reflect ALL 4 (1 view, 1 like, 1 comment, 1 subscriber)!
+    let summary = creator2
+        .node()
+        .store()
+        .channel_analytics_summary(&creator_ch)
+        .unwrap();
+    assert_eq!(summary.total_subscribers, 1);
+    assert_eq!(summary.total_likes, 1);
+    assert_eq!(summary.total_comments, 1);
+    assert_eq!(summary.total_swarm_views, 1);
+    assert_eq!(summary.total_views, 1);
+    assert_eq!(
+        creator2
+            .node()
+            .store()
+            .list_comments(&creator_ch, "outbox-demo")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    viewer.shutdown().await.unwrap();
+    creator2.shutdown().await.unwrap();
+}

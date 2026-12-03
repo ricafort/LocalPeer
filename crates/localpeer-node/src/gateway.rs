@@ -473,16 +473,25 @@ async fn get_or_connect_peer(
         guard.remove(&peer_ch);
     }
 
-    let peer_addr = match state.discovery.known_peer_addr(&peer_ch) {
+    let is_relay_only = state.endpoint.bound_sockets().is_empty();
+    let mut peer_addr = match state.discovery.known_peer_addr(&peer_ch) {
         Some(addr) => addr,
         None => match EndpointId::from_bytes(peer_ch.as_bytes()) {
             Ok(ep_id) => EndpointAddr::from(ep_id),
             Err(e) => return Err(format!("invalid EndpointId ({e})")),
         },
     };
+    if is_relay_only {
+        peer_addr.addrs.retain(|a| !a.is_ip());
+    }
+    let dial_timeout = if is_relay_only {
+        Duration::from_secs(12)
+    } else {
+        PEER_DIAL_TIMEOUT
+    };
 
     let conn = tokio::time::timeout(
-        PEER_DIAL_TIMEOUT,
+        dial_timeout,
         state.endpoint.connect(peer_addr, iroh_blobs::ALPN),
     )
     .await

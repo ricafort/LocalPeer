@@ -7776,8 +7776,10 @@ struct SaveNetworkSettingsReq {
     custom_relay_urls: Vec<String>,
     #[serde(default)]
     relay_only: bool,
+    /// Optional so partial network-settings saves (e.g. toggling Privacy Mode alone) never
+    /// accidentally overwrite saved Cloudflare R2 / Blossom fallback mirrors on `ChannelProfile`.
     #[serde(default)]
-    blossom_mirrors: Vec<String>,
+    blossom_mirrors: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -7871,10 +7873,21 @@ async fn api_save_network_settings(
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
 
-    // Apply passive Blossom / Cloudflare R2 fallback mirrors live onto the signed ChannelProfile.
-    let updated_mirrors = match node.set_blossom_mirrors(req.blossom_mirrors).await {
-        Ok(env) => env.payload.blossom_mirrors,
-        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    // Apply passive Blossom / Cloudflare R2 fallback mirrors live onto the signed ChannelProfile
+    // ONLY when explicitly provided (preserving existing R2/Blossom mirrors on partial saves).
+    let updated_mirrors = if let Some(mirrors) = req.blossom_mirrors {
+        match node.set_blossom_mirrors(mirrors).await {
+            Ok(env) => env.payload.blossom_mirrors,
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        }
+    } else {
+        node.store()
+            .get_channel_profile(&node.channel_id())
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.payload.blossom_mirrors)
+            .unwrap_or_default()
     };
 
     Json(serde_json::json!({

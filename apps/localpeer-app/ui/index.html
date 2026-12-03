@@ -1791,7 +1791,7 @@
                 <option value="disabled">LAN / Direct Only (Relays Disabled)</option>
               </select>
             </label>
-            <label class="pill" style="cursor:pointer" title="Hides your home IP from connected peers by disabling direct UDP hole-punching and routing all encrypted QUIC traffic strictly through your chosen iroh-relay.">
+            <label class="pill" style="cursor:pointer" title="Hides your home IP from peers by disabling direct UDP hole-punching and routing all encrypted QUIC traffic strictly through relays. Views, likes, comments &amp; subscriptions still sync through the relay (to opt out of view receipts, use Watch Privately in Safety settings).">
               <input type="checkbox" id="net-relay-only" style="width:auto" />
               Privacy Mode: Hide Home IP (Relay-Only)
             </label>
@@ -3772,6 +3772,13 @@
     }
     document.getElementById("btn-refresh-disputes").addEventListener("click", loadDisputes);
 
+    let profileFormDirty = false;
+    ["prof-name", "prof-slug", "prof-bio", "prof-fiat-url", "prof-bolt12", "prof-vanity-domain"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("input", () => {
+        profileFormDirty = true;
+      });
+    });
+
     async function refresh() {
       const res = await fetch("/api/status");
       statusData = await res.json();
@@ -3783,11 +3790,14 @@
       document.getElementById("stat-creations").textContent = statusData.creations.length;
       document.getElementById("encoder-pill").textContent = "HW: " + (statusData.top_encoder || "CPU");
       document.getElementById("toggle-public-discovery").checked = !!statusData.public_discovery;
-      document.getElementById("prof-name").value = statusData.display_name || "";
-      document.getElementById("prof-slug").value = (statusData.handle || "").replace(/^@/, "").split("#")[0];
-      document.getElementById("prof-bio").value = statusData.bio || "";
+      // Preserve unsaved edits in the Customization profile form during background refreshes.
+      if (!profileFormDirty) {
+        document.getElementById("prof-name").value = statusData.display_name || "";
+        document.getElementById("prof-slug").value = (statusData.handle || "").replace(/^@/, "").split("#")[0];
+        document.getElementById("prof-bio").value = statusData.bio || "";
+      }
       const domInput = document.getElementById("prof-vanity-domain");
-      if (domInput && statusData.vanity_domain) {
+      if (domInput && statusData.vanity_domain && !profileFormDirty) {
         domInput.value = statusData.vanity_domain;
         const lowDom = statusData.vanity_domain.toLowerCase();
         if (lowDom.includes("github.com/")) selectVerifyTab("github");
@@ -3812,8 +3822,10 @@
       }
       const fiat = (statusData.payment_links || []).find((p) => p.kind === "fiat");
       const b12 = (statusData.payment_links || []).find((p) => p.kind === "bolt12");
-      document.getElementById("prof-fiat-url").value = fiat ? fiat.value : "";
-      document.getElementById("prof-bolt12").value = b12 ? b12.value : "";
+      if (!profileFormDirty) {
+        document.getElementById("prof-fiat-url").value = fiat ? fiat.value : "";
+        document.getElementById("prof-bolt12").value = b12 ? b12.value : "";
+      }
       document.getElementById("channel-id-box").value = statusData.channel_id;
       document.getElementById("lifeboat-snippet").value = statusData.lifeboat_bio_snippet;
       document.getElementById("peer-ticket-box").value = statusData.peer_ticket;
@@ -4362,6 +4374,7 @@
         if (!res.ok) throw new Error(await res.text());
         document.getElementById("prof-avatar-file").value = "";
         document.getElementById("prof-banner-file").value = "";
+        profileFormDirty = false;
         out.textContent = "Channel saved & broadcast to P2P network!";
         await refresh();
       } catch (err) { out.textContent = "Error: " + err.message; }

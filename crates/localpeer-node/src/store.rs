@@ -346,6 +346,15 @@ impl SqliteReplicaStore {
                 PRIMARY KEY (author, version)
             );
 
+            CREATE TABLE IF NOT EXISTS pending_social_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_channel BLOB NOT NULL,
+                record_cbor BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_outbox_target
+                ON pending_social_outbox (target_channel, id);
+
             CREATE TABLE IF NOT EXISTS dispute_notices (
                 dispute_id BLOB PRIMARY KEY,
                 target_creator BLOB NOT NULL,
@@ -782,6 +791,80 @@ impl SqliteReplicaStore {
             let _ = Self::append_sync_log(&conn, &ch, created_at, &SyncRecord::ViewReceipt(envelope));
         }
         Ok(inserted > 0)
+    }
+
+    /// Enqueue a signed social record (view receipt, like/dislike, comment, subscription) for
+    /// automatic background retry when a creator's node is temporarily unreachable or slow to
+    /// resolve over DHT/relay (e.g., in Privacy Mode). Bounded to 500 newest rows.
+    pub fn enqueue_pending_social_push(
+        &self,
+        target: &ChannelId,
+        record: &SyncRecord,
+        created_at: u64,
+    ) -> Result<(), NodeError> {
+        let cbor = canonical_cbor_bytes(record)?;
+        if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
+            return Err(NodeError::Storage("outbox record exceeds max size".to_string()));
+        }
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO pending_social_outbox (target_channel, record_cbor, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![target.as_bytes().as_slice(), cbor.as_slice(), created_at as i64],
+        )
+        .map_err(|e| NodeError::Storage(format!("insert pending_social_outbox: {e}")))?;
+        // Keep the outbox strictly bounded so unreachable channels never bloat SQLite.
+        let _ = conn.execute(
+            "DELETE FROM pending_social_outbox
+             WHERE id NOT IN (SELECT id FROM pending_social_outbox ORDER BY id DESC LIMIT 500)",
+            [],
+        );
+        Ok(())
+    }
+
+    /// Return up to `limit` pending outbound social records waiting to be pushed to their creators.
+    pub fn list_pending_social_pushes(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(i64, ChannelId, SyncRecord)>, NodeError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, target_channel, record_cbor FROM pending_social_outbox
+                 ORDER BY id ASC LIMIT ?1",
+            )
+            .map_err(|e| NodeError::Storage(format!("prepare list_pending_social_pushes: {e}")))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(|e| NodeError::Storage(format!("query list_pending_social_pushes: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok((id, ch_bytes, rec_bytes)) = row
+                && let Ok(arr) = <[u8; 32]>::try_from(ch_bytes.as_slice())
+                && let Ok(rec) = ciborium::from_reader::<SyncRecord, _>(rec_bytes.as_slice())
+            {
+                out.push((id, ChannelId::from_bytes(arr), rec));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remove successfully delivered social outbox rows by primary key ID.
+    pub fn delete_pending_social_pushes(&self, ids: &[i64]) -> Result<(), NodeError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let conn = self.lock_conn()?;
+        for &id in ids {
+            let _ = conn.execute("DELETE FROM pending_social_outbox WHERE id = ?1", params![id]);
+        }
+        Ok(())
     }
 
     /// Store an Ed25519-verified dual-rail `ReleaseManifest` (peer-seeded software update metadata).

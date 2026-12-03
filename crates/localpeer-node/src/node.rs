@@ -197,7 +197,19 @@ impl LocalPeerNode {
             .spawn();
 
         let local_channel = identity.channel_id();
-        let discovery = NetworkDiscoveryState::new(local_channel, config.public_discovery);
+        // Restore persisted `public_discovery` preference across restarts (while honoring
+        // explicit `--private-channel` CLI override when `config.public_discovery` is false).
+        let effective_public_discovery = if !config.public_discovery {
+            false
+        } else {
+            store
+                .get_setting("public_discovery")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<bool>().ok())
+                .unwrap_or(config.public_discovery)
+        };
+        let discovery = NetworkDiscoveryState::new(local_channel, effective_public_discovery);
         let bytes_fetched = Arc::new(AtomicU64::new(0));
         let blobs_fetched = Arc::new(AtomicU64::new(0));
 
@@ -531,6 +543,30 @@ impl LocalPeerNode {
             "LocalPeerNode started"
         );
 
+        // Background social outbox retry loop: automatically flushes any queued ViewReceipts,
+        // Likes/Dislikes, Comments, or Subscription receipts that couldn't reach a creator
+        // immediately (e.g., creator's PC was asleep or Privacy Mode cold DHT+relay lookup took >15s).
+        {
+            let outbox_store = store.clone();
+            let outbox_ep = endpoint.clone();
+            let outbox_disc = discovery.clone();
+            let outbox_relay_only = config.relay_only;
+            bg_tasks.push(tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(30));
+                ticker.tick().await; // skip immediate tick at t=0
+                loop {
+                    ticker.tick().await;
+                    let _ = flush_pending_outbox_inner(
+                        &outbox_store,
+                        &outbox_ep,
+                        &outbox_disc,
+                        outbox_relay_only,
+                    )
+                    .await;
+                }
+            }));
+        }
+
         let live = ChunkedBlobLive::new(blobs.clone());
         let active_live = Arc::new(RwLock::new(None));
 
@@ -548,7 +584,7 @@ impl LocalPeerNode {
             .and_then(|v| v.parse::<bool>().ok())
             .unwrap_or(config.auto_pin_enabled);
 
-        Ok(Self {
+        let node = Self {
             identity,
             config,
             endpoint,
@@ -568,7 +604,22 @@ impl LocalPeerNode {
             auto_pin_budget_bytes: Arc::new(AtomicU64::new(persisted_budget)),
             auto_pin_enabled: Arc::new(AtomicBool::new(persisted_enabled)),
             bg_tasks,
-        })
+        };
+
+        // Rejoin any previously persisted `#topic` discovery shards so custom topic subscriptions
+        // survive restarts automatically.
+        let saved_topics: Vec<String> = node
+            .store
+            .get_setting("subscribed_topics")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+        for tag in saved_topics {
+            let _ = node.join_topic_mesh(&tag, Vec::new()).await;
+        }
+
+        Ok(node)
     }
 
     /// Current runtime auto-pin disk budget (bytes) and co-seeding enabled toggle.
@@ -674,9 +725,12 @@ impl LocalPeerNode {
         self.discovery.is_public_broadcast_enabled()
     }
 
-    /// Enable or disable broadcasting this channel's signed metadata to the global P2P mesh.
+    /// Enable or disable broadcasting this channel's signed metadata to the global P2P mesh
+    /// and persist the preference in SQLite so it survives restarts.
     pub async fn set_public_discovery(&self, enabled: bool) -> Result<(), NodeError> {
         self.discovery.set_public_broadcast(enabled);
+        self.store
+            .set_setting("public_discovery", &enabled.to_string())?;
         if enabled {
             let _ = self.broadcast_local_catalog().await?;
         }
@@ -2052,6 +2106,22 @@ impl LocalPeerNode {
         let (tx, mut rx) = topic.split();
         self.discovery.set_topic_sender(norm.clone(), tx.clone()).await;
 
+        // Persist joined `#topic` shards in SQLite so custom discovery rooms survive restarts.
+        let mut persisted_topics: Vec<String> = self
+            .store
+            .get_setting("subscribed_topics")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default();
+        if !persisted_topics.iter().any(|t| t == &norm) {
+            persisted_topics.push(norm.clone());
+            persisted_topics.sort();
+            if let Ok(json) = serde_json::to_string(&persisted_topics) {
+                let _ = self.store.set_setting("subscribed_topics", &json);
+            }
+        }
+
         let disc = self.discovery.clone();
         let ep = self.endpoint.clone();
         let st = self.store.clone();
@@ -2565,11 +2635,32 @@ impl LocalPeerNode {
     ) -> Result<SubscribeSyncSummary, NodeError> {
         self.store.subscribe(channel, auto_pin).await?;
 
-        let sync_conn = self
-            .endpoint
-            .connect(peer_addr.clone(), LOCALPEER_SYNC_ALPN)
-            .await
-            .map_err(|e| NodeError::Transport(format!("dial sync peer: {e}")))?;
+        // Strip direct IP addresses in Privacy Mode (`relay_only`) and cache the peer's address
+        // in both `memory_lookup` and `discovery` so immediately following subscription receipts,
+        // likes, comments, and view receipts reuse the creator's relay URL instead of timing out
+        // on a cold Mainline DHT lookup.
+        let dial_addr = self.sanitize_peer_addr(peer_addr);
+        if !dial_addr.addrs.is_empty() {
+            self.memory_lookup.add_endpoint_info(dial_addr.clone());
+        }
+        self.discovery
+            .upsert_peer(channel, "subscribe", true, Some(dial_addr.clone()));
+
+        if self.config.relay_only {
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.endpoint.online()).await;
+        }
+        let connect_timeout = if self.config.relay_only {
+            Duration::from_secs(15)
+        } else {
+            Duration::from_secs(8)
+        };
+        let sync_conn = tokio::time::timeout(
+            connect_timeout,
+            self.endpoint.connect(dial_addr.clone(), LOCALPEER_SYNC_ALPN),
+        )
+        .await
+        .map_err(|_| NodeError::Transport("timeout dialing sync peer".to_string()))?
+        .map_err(|e| NodeError::Transport(format!("dial sync peer: {e}")))?;
 
         let (records, _next_seq) = fetch_records_since(&sync_conn, channel, 0, 500).await?;
         let mut records_ingested = 0usize;
@@ -2604,7 +2695,7 @@ impl LocalPeerNode {
         if auto_pin && self.auto_pin_enabled.load(Ordering::Relaxed) && !blobs_to_pin.is_empty() {
             let blob_conn = self
                 .endpoint
-                .connect(peer_addr, iroh_blobs::ALPN)
+                .connect(dial_addr, iroh_blobs::ALPN)
                 .await
                 .map_err(|e| NodeError::Transport(format!("dial blobs peer: {e}")))?;
 
@@ -2761,10 +2852,20 @@ impl LocalPeerNode {
         )
     }
 
+    /// Strip direct IPv4/IPv6 transport addresses when Privacy Mode (`relay_only`) is active so
+    /// dialing never stalls or fails on missing local UDP sockets (preserving any `RelayUrl` or
+    /// letting `DhtAddressLookup` resolve the peer's home relay cleanly).
+    pub fn sanitize_peer_addr(&self, mut addr: EndpointAddr) -> EndpointAddr {
+        if self.config.relay_only {
+            addr.addrs.retain(|a| !a.is_ip());
+        }
+        addr
+    }
+
     /// Resolve a peer's `EndpointAddr` from local discovery cache or bare `EndpointId` (DHT + relay).
     pub fn resolve_peer_addr(&self, peer: ChannelId) -> Result<EndpointAddr, NodeError> {
         if let Some(addr) = self.discovery.known_peer_addr(&peer) {
-            return Ok(addr);
+            return Ok(self.sanitize_peer_addr(addr));
         }
         let ep_id = EndpointId::from_bytes(peer.as_bytes())
             .map_err(|e| NodeError::Transport(format!("invalid peer EndpointId: {e}")))?;
@@ -3781,18 +3882,14 @@ impl LocalPeerNode {
         let env = SignedEnvelope::sign(&view_identity, unix_now(), receipt)?;
         self.store.put_view_receipt(env.clone(), pow_bits)?;
 
-        // Push directly to the creator's node if online (and not watching own local video).
-        let mut delivered = creation_author == self.identity.channel_id();
-        if !delivered
-            && let Ok(addr) = self.resolve_peer_addr(creation_author)
-            && let Ok(Ok((accepted, _))) = tokio::time::timeout(
-                Duration::from_secs(5),
-                self.push_records_to_peer(addr, vec![SyncRecord::ViewReceipt(env.clone())]),
-            )
-            .await
-        {
-            delivered = accepted > 0;
-        }
+        // Push directly to the creator's node (or queue in durable SQLite outbox if temporarily
+        // unreachable or slow on cold Privacy Mode DHT+relay lookup).
+        let delivered = if creation_author == self.identity.channel_id() {
+            true
+        } else {
+            self.push_social_record_or_queue(creation_author, SyncRecord::ViewReceipt(env.clone()))
+                .await
+        };
         Ok(Some((env, delivered)))
     }
 
@@ -3945,17 +4042,9 @@ impl LocalPeerNode {
             return Ok((env, true));
         }
 
-        let synced = match self.resolve_peer_addr(creation_author) {
-            Ok(addr) => matches!(
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    self.push_records_to_peer(addr, vec![SyncRecord::Comment(env.clone())]),
-                )
-                .await,
-                Ok(Ok((accepted, _))) if accepted > 0
-            ),
-            Err(_) => false,
-        };
+        let synced = self
+            .push_social_record_or_queue(creation_author, SyncRecord::Comment(env.clone()))
+            .await;
         Ok((env, synced))
     }
 
@@ -3997,17 +4086,9 @@ impl LocalPeerNode {
             return Ok((env, true));
         }
 
-        let synced = match self.resolve_peer_addr(creation_author) {
-            Ok(addr) => matches!(
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    self.push_records_to_peer(addr, vec![SyncRecord::Reaction(env.clone())]),
-                )
-                .await,
-                Ok(Ok((accepted, _))) if accepted > 0
-            ),
-            Err(_) => false,
-        };
+        let synced = self
+            .push_social_record_or_queue(creation_author, SyncRecord::Reaction(env.clone()))
+            .await;
         Ok((env, synced))
     }
 
@@ -4050,17 +4131,9 @@ impl LocalPeerNode {
         let env = SignedEnvelope::sign(&self.identity, now, entry)?;
         self.store.put_subscriber_receipt(env.clone(), 0).await?;
 
-        let synced = match self.resolve_peer_addr(creator) {
-            Ok(addr) => matches!(
-                tokio::time::timeout(
-                    Duration::from_secs(5),
-                    self.push_records_to_peer(addr, vec![SyncRecord::Subscription(env.clone())]),
-                )
-                .await,
-                Ok(Ok((accepted, _))) if accepted > 0
-            ),
-            Err(_) => false,
-        };
+        let synced = self
+            .push_social_record_or_queue(creator, SyncRecord::Subscription(env.clone()))
+            .await;
         Ok((env, synced))
     }
 
@@ -4079,14 +4152,23 @@ impl LocalPeerNode {
     }
 
     /// Pull latest verified social records (comments, likes/dislikes, thread moderation, sponsors,
-    /// and profile) from a remote creator over `LOCALPEER_SYNC_ALPN` with a short bounded timeout.
+    /// and profile) from a remote creator over `LOCALPEER_SYNC_ALPN` with a bounded timeout, and
+    /// flush any pending outbound views/likes/comments/subscriptions queued for this creator.
     pub async fn sync_channel_social(&self, creator: ChannelId) -> Result<usize, NodeError> {
         if creator == self.identity.channel_id() {
             return Ok(0);
         }
+        if self.config.relay_only {
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.endpoint.online()).await;
+        }
         let addr = self.resolve_peer_addr(creator)?;
+        let dial_timeout = if self.config.relay_only {
+            Duration::from_secs(12)
+        } else {
+            Duration::from_secs(5)
+        };
         let conn = tokio::time::timeout(
-            Duration::from_secs(3),
+            dial_timeout,
             self.endpoint.connect(addr, LOCALPEER_SYNC_ALPN),
         )
         .await
@@ -4094,6 +4176,23 @@ impl LocalPeerNode {
         .map_err(|e| NodeError::Transport(format!("dial creator social sync: {e}")))?;
 
         let (records, _) = fetch_records_since(&conn, creator, 0, 500).await?;
+        // Also flush any queued outbound social records for this creator over the already-open QUIC conn!
+        if let Ok(queued) = self.store.list_pending_social_pushes(200) {
+            let mut ids = Vec::new();
+            let mut batch = Vec::new();
+            for (id, target, rec) in queued {
+                if target == creator {
+                    ids.push(id);
+                    batch.push(rec);
+                }
+            }
+            if !batch.is_empty()
+                && let Ok((accepted, _)) = push_records(&conn, batch).await
+                && accepted > 0
+            {
+                let _ = self.store.delete_pending_social_pushes(&ids);
+            }
+        }
         conn.close(0u32.into(), b"social-sync-done");
 
         let mut ingested = 0usize;
@@ -4115,15 +4214,60 @@ impl LocalPeerNode {
         Ok(ingested)
     }
 
+    /// Push a signed social record (view receipt, like/dislike, comment, or subscription) to
+    /// `target` over `LOCALPEER_SYNC_ALPN` using relay-safe peer resolution and generous timeouts
+    /// in Privacy Mode (`relay_only`). If `target` is currently unreachable, durably enqueues the
+    /// record in SQLite `pending_social_outbox` for automatic background retry.
+    async fn push_social_record_or_queue(&self, target: ChannelId, record: SyncRecord) -> bool {
+        if self.config.relay_only {
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.endpoint.online()).await;
+        }
+        let push_timeout = if self.config.relay_only {
+            Duration::from_secs(15)
+        } else {
+            Duration::from_secs(8)
+        };
+        let delivered = match self.resolve_peer_addr(target) {
+            Ok(addr) => matches!(
+                tokio::time::timeout(
+                    push_timeout,
+                    self.push_records_to_peer(addr, vec![record.clone()]),
+                )
+                .await,
+                Ok(Ok((accepted, _))) if accepted > 0
+            ),
+            Err(_) => false,
+        };
+        if !delivered {
+            let _ = self
+                .store
+                .enqueue_pending_social_push(&target, &record, unix_now());
+        }
+        delivered
+    }
+
+    /// Immediately attempt to flush all queued outbound social records (views, likes, comments,
+    /// subscriptions) to their target creator nodes. Returns the number of delivered rows.
+    pub async fn flush_pending_social_outbox(&self) -> usize {
+        flush_pending_outbox_inner(
+            &self.store,
+            &self.endpoint,
+            &self.discovery,
+            self.config.relay_only,
+        )
+        .await
+    }
+
     /// Push arbitrary signed records to a peer over `LOCALPEER_SYNC_ALPN` and return `(accepted, rejected)`.
     pub async fn push_records_to_peer(
         &self,
         peer_addr: EndpointAddr,
         records: Vec<SyncRecord>,
     ) -> Result<(usize, usize), NodeError> {
+        let dial_addr = self.sanitize_peer_addr(peer_addr);
         let conn = self
             .endpoint
-            .connect(peer_addr, LOCALPEER_SYNC_ALPN)
+            .connect(dial_addr, LOCALPEER_SYNC_ALPN)
             .await
             .map_err(|e| NodeError::Transport(format!("dial push peer: {e}")))?;
         let ack = push_records(&conn, records).await?;
@@ -4286,4 +4430,65 @@ fn guess_mime(path: &Path, kind: &MediaKind) -> String {
             MediaKind::AssetBundle => "application/octet-stream".to_string(),
         },
     }
+}
+
+/// Flush pending outbound social records (views, likes, comments, subscriptions) grouped by
+/// target creator channel over `LOCALPEER_SYNC_ALPN`. Deletes delivered rows from SQLite.
+async fn flush_pending_outbox_inner(
+    store: &SqliteReplicaStore,
+    endpoint: &Endpoint,
+    discovery: &NetworkDiscoveryState,
+    relay_only: bool,
+) -> usize {
+    let Ok(rows) = store.list_pending_social_pushes(200) else {
+        return 0;
+    };
+    if rows.is_empty() {
+        return 0;
+    }
+    if relay_only {
+        let _ = tokio::time::timeout(Duration::from_secs(3), endpoint.online()).await;
+    }
+
+    let mut grouped: std::collections::HashMap<ChannelId, (Vec<i64>, Vec<SyncRecord>)> =
+        std::collections::HashMap::new();
+    for (id, target, rec) in rows {
+        let entry = grouped.entry(target).or_default();
+        entry.0.push(id);
+        entry.1.push(rec);
+    }
+
+    let timeout = if relay_only {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_secs(8)
+    };
+    let mut delivered_total = 0usize;
+    for (target, (ids, batch)) in grouped {
+        let mut addr = match discovery.known_peer_addr(&target) {
+            Some(a) => a,
+            None => match EndpointId::from_bytes(target.as_bytes()) {
+                Ok(ep_id) => EndpointAddr::from(ep_id),
+                Err(_) => continue,
+            },
+        };
+        if relay_only {
+            addr.addrs.retain(|a| !a.is_ip());
+        }
+        let pushed = tokio::time::timeout(timeout, async {
+            let conn = endpoint.connect(addr, LOCALPEER_SYNC_ALPN).await.ok()?;
+            let ack = push_records(&conn, batch).await.ok()?;
+            conn.close(0u32.into(), b"outbox-flush-done");
+            Some(ack)
+        })
+        .await;
+        if let Ok(Some((accepted, rejected))) = pushed
+            && (accepted > 0 || rejected > 0)
+        {
+            // Clear rows once the creator's node processed the batch (accepted or already-known/deduped).
+            let _ = store.delete_pending_social_pushes(&ids);
+            delivered_total += ids.len();
+        }
+    }
+    delivered_total
 }
