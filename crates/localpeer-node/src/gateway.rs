@@ -132,7 +132,10 @@ struct GatewayState {
 pub struct HttpRangeGateway {
     addr: SocketAddr,
     state: GatewayState,
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    // Interior mutability lets `LocalPeerNode::shutdown_in_place(&self)` stop and await
+    // the gateway task deterministically even when `LocalPeerNode` lives behind an `Arc`.
+    shutdown_tx: StdMutex<Option<oneshot::Sender<()>>>,
+    server_handle: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     sse_shutdown_tx: watch::Sender<bool>,
 }
 
@@ -185,7 +188,7 @@ impl HttpRangeGateway {
             .with_state(state.clone());
 
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-        tokio::spawn(async move {
+        let server_handle = tokio::spawn(async move {
             let server = axum::serve(listener, app).with_graceful_shutdown(async move {
                 let _ = shutdown_rx.await;
             });
@@ -195,7 +198,8 @@ impl HttpRangeGateway {
         Ok(Self {
             addr: local_addr,
             state,
-            shutdown_tx: Some(shutdown_tx),
+            shutdown_tx: StdMutex::new(Some(shutdown_tx)),
+            server_handle: StdMutex::new(Some(server_handle)),
             sse_shutdown_tx,
         })
     }
@@ -290,17 +294,39 @@ impl HttpRangeGateway {
         format!("http://{}/blob/{}", self.addr, hash.to_hex())
     }
 
-    /// Gracefully stop the loopback HTTP gateway, terminate open OBS SSE streams, and close any
-    /// pooled peer QUIC connections.
-    pub fn shutdown(&mut self) {
+    /// Signal the loopback HTTP gateway to stop, terminate open OBS SSE streams, and close any
+    /// pooled peer QUIC connections (non-blocking, safe to call from `Drop`).
+    pub fn shutdown(&self) {
         let _ = self.sse_shutdown_tx.send(true);
         if let Ok(mut guard) = self.state.peer_conns.lock() {
             for (_, conn) in guard.drain() {
                 conn.close(0u32.into(), b"gateway-shutdown");
             }
         }
-        if let Some(tx) = self.shutdown_tx.take() {
+        if let Ok(mut guard) = self.shutdown_tx.lock()
+            && let Some(tx) = guard.take()
+        {
             let _ = tx.send(());
+        }
+    }
+
+    /// Gracefully stop the loopback HTTP gateway and await its server task so its `iroh-blobs`
+    /// `Store` handle is dropped before `FsStore` closes its database lock.
+    pub async fn shutdown_and_wait(&self) {
+        self.shutdown();
+        let handle = self
+            .server_handle
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(mut handle) = handle
+            && tokio::time::timeout(std::time::Duration::from_secs(2), &mut handle)
+                .await
+                .is_err()
+        {
+            // A lingering browser keep-alive socket shouldn't stall shutdown indefinitely.
+            handle.abort();
+            let _ = handle.await;
         }
     }
 }

@@ -173,6 +173,11 @@ impl LocalDaemon {
         &self.node
     }
 
+    /// Gracefully shut down the daemon in place (safe to invoke through `Arc<UiState>`).
+    pub async fn shutdown_in_place(&self) -> Result<(), NodeError> {
+        self.node.shutdown_in_place().await
+    }
+
     /// Gracefully shut down the daemon.
     pub async fn shutdown(self) -> Result<(), NodeError> {
         self.node.shutdown().await

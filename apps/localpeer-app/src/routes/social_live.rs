@@ -1119,6 +1119,7 @@ pub(crate) async fn stop_running_rtmp(state: &UiState) {
     let mut guard = state.rtmp_ingest.lock().await;
     if let Some(mut running) = guard.take() {
         running.watcher.abort();
+        let _ = running.watcher.await;
         running.ingest.stop().await;
     }
 }

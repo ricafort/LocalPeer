@@ -771,19 +771,38 @@ impl LocalPeerNode {
         Ok(EndpointAddr::from(ep_id))
     }
 
-    /// Gracefully shut down background discovery tasks, HTTP gateway, iroh router, and `FsStore`.
-    pub async fn shutdown(mut self) -> Result<(), NodeError> {
-        if let Ok(mut tasks) = self.bg_tasks.lock() {
-            for task in tasks.drain(..) {
-                task.abort();
-            }
+    /// Gracefully shut down background discovery tasks, HTTP gateway, iroh router, and `FsStore`
+    /// in place (safe to call through `Arc<LocalPeerNode>` / `Arc<UiState>`).
+    ///
+    /// Why `&self` + explicit `blobs.shutdown().await`:
+    /// `iroh-blobs`'s `FsStore` owns a dedicated runtime and `redb::Database` file lock. Relying
+    /// on sync `Drop` (or skipping shutdown if a transient `Arc` clone still exists on an HTTP
+    /// connection task) closes `redb` asynchronously in the background, causing immediate restarts
+    /// on Windows (`LockFileEx`) and macOS (`flock`) to fail with `Database already open`.
+    pub async fn shutdown_in_place(&self) -> Result<(), NodeError> {
+        let tasks: Vec<_> = self
+            .bg_tasks
+            .lock()
+            .map(|mut guard| guard.drain(..).collect())
+            .unwrap_or_default();
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
         }
-        self.gateway.shutdown();
+        self.gateway.shutdown_and_wait().await;
         self.router
             .shutdown()
             .await
             .map_err(|e| NodeError::Transport(format!("router shutdown: {e}")))?;
+        // Belt-and-suspenders: ensure the `FsStore` database actor finishes closing and releases
+        // its OS file lock before returning (idempotent if `router.shutdown()` already closed it).
+        let _ = self.blobs.shutdown().await;
         Ok(())
+    }
+
+    /// Gracefully shut down background discovery tasks, HTTP gateway, iroh router, and `FsStore`.
+    pub async fn shutdown(self) -> Result<(), NodeError> {
+        self.shutdown_in_place().await
     }
 }
 

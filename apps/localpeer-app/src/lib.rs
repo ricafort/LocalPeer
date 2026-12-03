@@ -503,13 +503,17 @@ pub async fn serve_local_shell_with_shutdown(
 
         // Clean teardown after HTTP server stops accepting connections:
         disc_bg.abort();
+        let _ = disc_bg.await;
         stop_running_rtmp(&state).await;
         if let Some(running) = state.lan_companion.lock().await.take() {
             running.handle.abort();
+            let _ = running.handle.await;
         }
-        if let Ok(owned_state) = Arc::try_unwrap(state) {
-            let _ = owned_state.daemon.shutdown().await;
-        }
+        // Always shut down the daemon/node in place instead of gating on `Arc::try_unwrap(state)`:
+        // a brief lingering HTTP keep-alive connection task can hold a second `Arc<UiState>` clone
+        // after `server.await`, which previously skipped `Router::shutdown` + `FsStore::shutdown`
+        // and left redb's OS file lock held on Windows/macOS during immediate restarts.
+        let _ = state.daemon.shutdown_in_place().await;
     });
     Ok((addr, handle))
 }

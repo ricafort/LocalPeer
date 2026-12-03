@@ -323,6 +323,7 @@ pub(crate) async fn api_lan_pair_toggle(
     if !body.enabled {
         if let Some(running) = guard.take() {
             running.handle.abort();
+            let _ = running.handle.await;
         }
         return (
             StatusCode::OK,
