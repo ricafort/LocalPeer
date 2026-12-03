@@ -71,6 +71,46 @@ pub use wot_search::{
     search_pack_mount_dir, search_pack_zip_path, upsert_curated_link, upsert_search_pack,
 };
 
+/// Shared lowercase hex encoder for `localpeer-node` submodules.
+///
+/// Why centralized here:
+/// Eliminates duplicated hex codecs across `device_sync`, `safety`, and `node` while avoiding
+/// an extra crate dependency.
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(LUT[(b >> 4) as usize] as char);
+        out.push(LUT[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Shared strict hex decoder for `localpeer-node` submodules (accepts upper/lowercase hex,
+/// trims surrounding ASCII whitespace, rejects odd lengths or non-hex bytes).
+pub(crate) fn hex_decode(s: &str) -> Result<Vec<u8>, ()> {
+    let bytes = s.trim().as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Result<u8, ()> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        _ => Err(()),
+    }
+}
+
 /// Generate 32 OS-CSPRNG random seed bytes using `iroh::SecretKey::generate`.
 ///
 /// Why this helper lives in `localpeer-node`:
@@ -376,6 +416,4 @@ pub trait LiveTransport: Send + Sync {
     ) -> impl Future<Output = Result<BlobHash, NodeError>> + Send;
 }
 
-// TODO(M1B): Implement `SqliteReplicaStore`, `LocalPeerNode` (iroh 1.5 Router + iroh-blobs +
-// iroh-gossip + localpeer/sync/1), `HttpRangeGateway` (127.0.0.1 HTTP 206), and `AutoPinWorker`.
-// TODO(M4): Implement `ChunkedBlobLive` and `MoqIrohLive` (`iroh-live`) adapters for `LiveTransport`.
+// TODO(v0.8+): Add optional `MoqIrohLive` (`iroh-live` Media-over-QUIC) adapter for `LiveTransport`.

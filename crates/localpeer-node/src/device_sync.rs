@@ -23,7 +23,10 @@ use localpeer_proto::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{LocalSafetyPolicy, NodeError, decrypt_member_blob, encrypt_member_blob, iroh_secret_key_random};
+use crate::{
+    LocalSafetyPolicy, NodeError, decrypt_member_blob, encrypt_member_blob, hex_decode, hex_encode,
+    iroh_secret_key_random,
+};
 
 /// Filename inside `<data_dir>` storing signed revocable `DeviceSubKeyGrant` envelopes.
 pub const DEVICE_GRANTS_FILENAME: &str = "device_grants.json";
@@ -320,37 +323,4 @@ pub fn is_device_authorized(
         })
         .max_by_key(|g| g.payload.seq)
         .is_some_and(|latest| is_device_grant_active(latest, now_unix))
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const LUT: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(LUT[(b >> 4) as usize] as char);
-        out.push(LUT[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
-fn hex_decode(s: &str) -> Result<Vec<u8>, ()> {
-    let bytes = s.trim().as_bytes();
-    if !bytes.len().is_multiple_of(2) {
-        return Err(());
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.as_chunks::<2>().0 {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
-fn hex_nibble(b: u8) -> Result<u8, ()> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(()),
-    }
 }

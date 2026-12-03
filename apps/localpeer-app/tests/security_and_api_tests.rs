@@ -120,6 +120,35 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         Some("nosniff")
     );
     assert!(ok.headers().get("content-security-policy").is_some());
+    // W6-P3-3: CSP drops `script-src 'unsafe-inline'` permanently; static CSS & JS serve cleanly.
+    let csp = ok
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(csp.contains("script-src 'self';"));
+    assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
+
+    let css_resp = client.get(format!("{base}/assets/app.css")).send().await.expect("css");
+    assert_eq!(css_resp.status(), reqwest::StatusCode::OK);
+    assert!(
+        css_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .starts_with("text/css")
+    );
+    let js_resp = client.get(format!("{base}/assets/app.js")).send().await.expect("js");
+    assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
+    assert!(
+        js_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .starts_with("application/javascript")
+    );
 
     // 4. `javascript:` XSS sponsor CTA URL MUST be rejected with 400 Bad Request.
     let bad_sponsor = client
@@ -1637,29 +1666,34 @@ async fn wave3_p0_security_xss_dns_rebinding_csrf_pna_family_pin_lan_and_gracefu
 #[test]
 fn wave4_ui_navigation_persistence_and_firefox_mv3_companion_invariants() {
     let ui_html = include_str!("../ui/index.html").replace("\r\n", "\n");
+    let ui_js = include_str!("../ui/assets/app.js").replace("\r\n", "\n");
+    // W6-P3-3: HTML loads external /assets/app.css & /assets/app.js with zero inline scripts/handlers.
+    assert!(ui_html.contains("<link rel=\"stylesheet\" href=\"/assets/app.css\" />"));
+    assert!(ui_html.contains("<script src=\"/assets/app.js\" defer></script>"));
+    assert!(!ui_html.contains("onclick="));
     // W4-P1-1: F5 refresh navigation persistence + Back/Forward history listeners.
-    assert!(ui_html.contains("function setRouteHash("));
-    assert!(ui_html.contains("#studio/${hashTab}"));
-    assert!(ui_html.contains("#viewer/${tab}"));
-    assert!(ui_html.contains("window.addEventListener(\"hashchange\""));
-    assert!(ui_html.contains("window.addEventListener(\"popstate\""));
+    assert!(ui_js.contains("function setRouteHash("));
+    assert!(ui_js.contains("#studio/${hashTab}"));
+    assert!(ui_js.contains("#viewer/${tab}"));
+    assert!(ui_js.contains("window.addEventListener(\"hashchange\""));
+    assert!(ui_js.contains("window.addEventListener(\"popstate\""));
     // W4-P1-3: Playlist capture listener calls stopPropagation().
-    assert!(ui_html.contains("e.stopPropagation();\n            activePlaylist = pl;"));
+    assert!(ui_js.contains("e.stopPropagation();\n            activePlaylist = pl;"));
     // W4-P1-4: Upload modal resets generatedVttPath and preserves pre-filled pub-title.
-    assert!(ui_html.contains("generatedVttPath = null;"));
-    assert!(ui_html.contains("if (!titleEl.value.trim())"));
+    assert!(ui_js.contains("generatedVttPath = null;"));
+    assert!(ui_js.contains("if (!titleEl.value.trim())"));
     // W4-P1-5: Per-video upload visibility never toggles channel-wide /api/discovery-settings.
     assert!(
-        !ui_html.contains("public_discovery: visibility === \"public\""),
+        !ui_js.contains("public_discovery: visibility === \"public\""),
         "per-video visibility dropdown must not overwrite channel-wide public_discovery"
     );
     // W4-P1-6: Video hotkeys scoped strictly to active #tab-viewer and closed modals.
-    assert!(ui_html.contains("if (!document.getElementById(\"tab-viewer\")?.classList.contains(\"active\")) return;"));
+    assert!(ui_js.contains("if (!document.getElementById(\"tab-viewer\")?.classList.contains(\"active\")) return;"));
     // W4-P1-7: Profile save preserves non-fiat/non-bolt12 payment links.
-    assert!(ui_html.contains("p.kind !== \"fiat\" && p.kind !== \"bolt12\""));
+    assert!(ui_js.contains("p.kind !== \"fiat\" && p.kind !== \"bolt12\""));
     // W4-P1-8: loadCreation race guard & livePollInFlight overlap guard.
-    assert!(ui_html.contains("const mySeq = ++loadCreationSeq;"));
-    assert!(ui_html.contains("if (!watchingLive || livePollInFlight) return;"));
+    assert!(ui_js.contains("const mySeq = ++loadCreationSeq;"));
+    assert!(ui_js.contains("if (!watchingLive || livePollInFlight) return;"));
 
     // W4-P1-2: Firefox MV3 Promise API, 4780..4795 scan, channel_id verification, and dynamic timestamp.
     let bg_js = include_str!("../../../extensions/browser-companion/background.js");

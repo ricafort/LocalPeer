@@ -16,7 +16,6 @@ serde_json.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
 tokio.workspace = true
-tracing.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

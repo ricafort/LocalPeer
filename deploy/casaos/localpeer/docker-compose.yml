@@ -1,7 +1,7 @@
 name: localpeer
 services:
   localpeer:
-    image: ghcr.io/ricafort/localpeerd:0.6.9
+    image: ghcr.io/ricafort/localpeerd:0.7.0
     container_name: localpeer-seedbox
     # Why user 0:0 here: CasaOS auto-creates `/DATA/AppData/$AppID/vault` as root:root on first boot.
     # Our `/usr/local/bin/docker-entrypoint.sh` fixes `/data` ownership to 1000:1000 and immediately
@@ -86,7 +86,7 @@ x-casaos:
   port_map: "4780"
   scheme: http
   index: /
-  version: "0.6.9"
+  version: "0.7.0"
   update_at: "2026-12-03"
   release_notes:
     en_US: |-

@@ -160,8 +160,3 @@ pub trait SyndicationTarget: Send + Sync {
         req: &SyndicationRequest,
     ) -> impl Future<Output = Result<SyndicationReceipt, BridgeError>> + Send;
 }
-
-// TODO(M2): Implement `ZipTakeoutImporter`, `CsvNewPipeFreeTubeOpmlImporter`,
-// `UnauthenticatedAtomPoller`, and `ResumableUploadClient` tested against `mock-youtube`.
-// TODO(M4): Add local RTMP-to-P2P single-encode simulcast splitter (`127.0.0.1:19350`) and
-// optional Nostr NIP-71 + Blossom BUD-01/04 exporter.

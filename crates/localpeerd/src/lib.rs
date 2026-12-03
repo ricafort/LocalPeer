@@ -245,4 +245,4 @@ impl DaemonRpc for LocalDaemon {
     }
 }
 
-// TODO(M3): Expose `DaemonRpc` over `irpc 1.0` (`LOCALPEER_RPC_ALPN`) and `localpeerd mcp` stdio server.
+// TODO(v0.8+): Expose remote `DaemonRpc` over `irpc 1.0` (`LOCALPEER_RPC_ALPN`) alongside existing `localpeerd mcp` stdio.

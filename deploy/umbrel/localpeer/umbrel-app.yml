@@ -28,7 +28,7 @@ environment:
     note: Set to true to enable Privacy Mode (route all encrypted QUIC P2P connections through relays to hide your home IP).
 category: media
 name: LocalPeer Seedbox
-version: "0.6.9"
+version: "0.7.0"
 tagline: Zero-server 24/7 P2P video & creator channel seedbox built on iroh 1.5
 description: >-
   LocalPeer Seedbox keeps your sovereign video channels, 4K uploads, Markdown devlogs, and signed asset drops online 24/7 from your own Umbrel — with zero cloud hosting bills, zero platform bans, and zero viewer tracking cookies.

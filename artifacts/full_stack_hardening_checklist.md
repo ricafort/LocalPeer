@@ -141,11 +141,11 @@
 
 ---
 
-## Wave 6 — Structural Modularity & Technical Debt Refactoring (P3 — Post-Hardening)
+## Wave 6 — Structural Modularity & Technical Debt Refactoring (P3 — Post-Hardening) — **COMPLETE (`v0.7.0`, 89/89 offline tests)**
 
-- [ ] **W6-P3-1 · Split `crates/localpeer-node/src/node.rs` (4,494 lines)** into domain submodules & consolidate 4 duplicated hex codecs + duplicated gossip/DHT loops.
-- [ ] **W6-P3-2 · Split `apps/localpeer-app/src/lib.rs` (9,276 lines)** into `middleware.rs`, `dto.rs`, `persistence.rs`, and domain `routes/*.rs`.
-- [ ] **W6-P3-3 · Split `apps/localpeer-app/ui/index.html` (7,263 lines)** into static `/assets/app.css` + `/assets/*.js` so CSP can drop `script-src 'unsafe-inline'` permanently.
-- [ ] **W6-P3-4 · Split `crates/localpeer-node/src/store.rs` (2,526 lines)** by domain & add periodic compaction/retention for `sync_log` and view tables.
-- [ ] **W6-P3-5 · Remove Unused Direct Dependencies & Stale TODOs** (`localpeer-node`, `localpeerd`, `localpeer-bridge`, `mock-youtube`).
-- [ ] **W6-P3-6 · Pin GitHub Actions to Full Commit SHAs** + add `timeout-minutes` & `concurrency` to `ci.yml`.
+- [x] **W6-P3-1 · Split `crates/localpeer-node/src/node.rs` (4,718 lines)** into `node/{mod,live,publishing,discovery_sync,safety_wot}.rs`, consolidated duplicated hex codecs into `localpeer-node/src/lib.rs`, and unified global + `#topic` gossip loops into `run_discovery_gossip_loop`.
+- [x] **W6-P3-2 · Split `apps/localpeer-app/src/lib.rs` (9,800 lines)** into `lib.rs`, `middleware.rs`, `dto.rs`, `persistence.rs`, and `routes/{studio_core,social_live,network_sync,safety_wot}.rs`.
+- [x] **W6-P3-3 · Split `apps/localpeer-app/ui/index.html` (7,451 lines)** into static `/assets/app.css` + `/assets/app.js`, eliminated the last inline `onclick`, and dropped `script-src 'unsafe-inline'` permanently from Studio CSP.
+- [x] **W6-P3-4 · Split `crates/localpeer-node/src/store.rs` (2,800 lines)** into `store/{mod,social,analytics,vault,replica}.rs` & added `compact_retention_logs` + unit tests for `sync_log` and view tables.
+- [x] **W6-P3-5 · Remove Unused Direct Dependencies & Stale TODOs** (`localpeer-node`, `localpeerd`, `localpeer-bridge`, `mock-youtube`).
+- [x] **W6-P3-6 · Pin GitHub Actions to Full Commit SHAs** across all 5 workflows + added `timeout-minutes` & `concurrency` to `ci.yml`.
