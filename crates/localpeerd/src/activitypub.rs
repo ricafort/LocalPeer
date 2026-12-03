@@ -142,6 +142,91 @@ pub(crate) fn build_actor_json(
     })
 }
 
+/// Build a single W3C ActivityPub `Note` object document (`/ap/items/{slug}`) so Mastodon,
+/// PeerTube, and Fediverse resolvers dereferencing `outbox.orderedItems[*].object.id` get a
+/// valid ActivityStreams `Note` instead of a 404.
+pub(crate) fn build_note_object_json(
+    public_base_url: Option<&str>,
+    it: &ApOutboxItem,
+    include_context: bool,
+) -> Value {
+    let base = clean_base(public_base_url);
+    let actor_url = join_base(&base, "/ap/actor.json");
+    let published = format_rfc3339_utc(it.published_unix);
+    let note_id = join_base(&base, &format!("/ap/items/{}", it.slug));
+
+    let mut attachments = Vec::new();
+    if let Some(ref thumb) = it.thumb_url {
+        attachments.push(json!({
+            "type": "Image",
+            "name": it.title,
+            "url": thumb
+        }));
+    }
+    if let Some(ref media) = it.media_url {
+        attachments.push(json!({
+            "type": "Document",
+            "mediaType": it.media_mime.as_deref().unwrap_or("video/mp4"),
+            "name": it.title,
+            "url": media
+        }));
+    }
+
+    let tags: Vec<Value> = it
+        .tags
+        .iter()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| {
+            let clean = t.trim().trim_start_matches('#');
+            json!({
+                "type": "Hashtag",
+                "href": join_base(&base, &format!("/?tag={clean}")),
+                "name": format!("#{clean}")
+            })
+        })
+        .collect();
+
+    let summary_snippet = if it.summary.trim().is_empty() {
+        String::new()
+    } else {
+        format!("<p>{}</p>", escape_html_basic(&it.summary))
+    };
+    let content = format!(
+        "<p><strong>{}</strong></p>{summary_snippet}<p>Watch: <a href=\"{}\">{}</a> · P2P: <code>{}</code></p>",
+        escape_html_basic(&it.title),
+        escape_html_basic(&it.watch_url),
+        escape_html_basic(&it.watch_url),
+        escape_html_basic(&it.localpeer_uri),
+    );
+
+    if include_context {
+        json!({
+            "@context": "https://www.w3.org/ns/activitystreams",
+            "id": note_id,
+            "type": "Note",
+            "published": published,
+            "attributedTo": actor_url,
+            "to": ["https://www.w3.org/ns/activitystreams#Public"],
+            "url": it.watch_url,
+            "content": content,
+            "attachment": attachments,
+            "tag": tags
+        })
+    } else {
+        json!({
+            "id": note_id,
+            "type": "Note",
+            "published": published,
+            "attributedTo": actor_url,
+            "to": ["https://www.w3.org/ns/activitystreams#Public"],
+            "url": it.watch_url,
+            "content": content,
+            "attachment": attachments,
+            "tag": tags
+        })
+    }
+}
+
 /// Build a W3C ActivityPub `OrderedCollection` outbox (`/ap/outbox.json`) listing public videos.
 pub(crate) fn build_outbox_json(
     public_base_url: Option<&str>,
@@ -157,50 +242,7 @@ pub(crate) fn build_outbox_json(
             let published = format_rfc3339_utc(it.published_unix);
             let note_id = join_base(&base, &format!("/ap/items/{}", it.slug));
             let create_id = format!("{note_id}#create");
-
-            let mut attachments = Vec::new();
-            if let Some(ref thumb) = it.thumb_url {
-                attachments.push(json!({
-                    "type": "Image",
-                    "name": it.title,
-                    "url": thumb
-                }));
-            }
-            if let Some(ref media) = it.media_url {
-                attachments.push(json!({
-                    "type": "Document",
-                    "mediaType": it.media_mime.as_deref().unwrap_or("video/mp4"),
-                    "name": it.title,
-                    "url": media
-                }));
-            }
-
-            let tags: Vec<Value> = it
-                .tags
-                .iter()
-                .filter(|t| !t.trim().is_empty())
-                .map(|t| {
-                    let clean = t.trim().trim_start_matches('#');
-                    json!({
-                        "type": "Hashtag",
-                        "href": join_base(&base, &format!("/?tag={clean}")),
-                        "name": format!("#{clean}")
-                    })
-                })
-                .collect();
-
-            let summary_snippet = if it.summary.trim().is_empty() {
-                String::new()
-            } else {
-                format!("<p>{}</p>", escape_html_basic(&it.summary))
-            };
-            let content = format!(
-                "<p><strong>{}</strong></p>{summary_snippet}<p>Watch: <a href=\"{}\">{}</a> · P2P: <code>{}</code></p>",
-                escape_html_basic(&it.title),
-                escape_html_basic(&it.watch_url),
-                escape_html_basic(&it.watch_url),
-                escape_html_basic(&it.localpeer_uri),
-            );
+            let note_obj = build_note_object_json(public_base_url, it, false);
 
             json!({
                 "id": create_id,
@@ -208,17 +250,7 @@ pub(crate) fn build_outbox_json(
                 "actor": actor_url,
                 "published": published,
                 "to": ["https://www.w3.org/ns/activitystreams#Public"],
-                "object": {
-                    "id": note_id,
-                    "type": "Note",
-                    "published": published,
-                    "attributedTo": actor_url,
-                    "to": ["https://www.w3.org/ns/activitystreams#Public"],
-                    "url": it.watch_url,
-                    "content": content,
-                    "attachment": attachments,
-                    "tag": tags
-                }
+                "object": note_obj
             })
         })
         .collect();
@@ -264,11 +296,33 @@ pub(crate) fn outbox_item_from_creation(
     })
 }
 
+/// Strictly validates an optional `public_base_url` (`http://` or `https://`, valid host,
+/// no embedded credentials, no quotes/angle-brackets/whitespace/query/fragment) so untrusted or
+/// misconfigured CLI/env values can never inject HTML attributes or malformed URLs.
+pub(crate) fn sanitize_public_base_url(public_base_url: Option<&str>) -> Option<String> {
+    let raw = public_base_url?.trim().trim_end_matches('/');
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    Some(parsed.as_str().trim_end_matches('/').to_string())
+}
+
 fn clean_base(public_base_url: Option<&str>) -> String {
-    public_base_url
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
-        .unwrap_or_default()
+    sanitize_public_base_url(public_base_url).unwrap_or_default()
 }
 
 fn join_base(base: &str, path: &str) -> String {

@@ -1086,6 +1086,21 @@ async fn sniff_blob_content_type(blobs: &Store, iroh_hash: iroh_blobs::Hash) -> 
     if b.starts_with(b"ID3") || (b.len() >= 2 && b[0] == 0xFF && (b[1] & 0xE0) == 0xE0) {
         return "audio/mpeg";
     }
+    // Safe raster image formats (avatars, banners, video thumbnails).
+    // Why never sniff `text/html` or `image/svg+xml`: browsers execute embedded scripts inside
+    // SVG/HTML when served directly, so untrusted blobs must never be promoted to active types.
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png";
+    }
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
     // WebVTT subtitles
     if b.starts_with(b"WEBVTT") {
         return "text/vtt; charset=utf-8";

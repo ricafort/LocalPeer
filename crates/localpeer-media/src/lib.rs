@@ -195,21 +195,17 @@ impl FfmpegMediaPipeline {
         input: &Path,
         output_jpg: &Path,
     ) -> Result<PathBuf, MediaError> {
+        const THUMB_FILTER: &str =
+            "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2";
         if let Some(parent) = output_jpg.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
         let out = Command::new(&self.ffmpeg_bin)
-            .args(["-y", "-hide_banner", "-ss", "1.5", "-i"])
+            .args(["-nostdin", "-y", "-hide_banner", "-ss", "1.5", "-i"])
             .arg(input)
-            .args([
-                "-vframes",
-                "1",
-                "-vf",
-                "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
-                "-q:v",
-                "3",
-            ])
+            .args(["-vframes", "1", "-vf", THUMB_FILTER, "-q:v", "3"])
             .arg(output_jpg)
+            .kill_on_drop(true)
             .output()
             .await
             .map_err(|e| {
@@ -220,12 +216,13 @@ impl FfmpegMediaPipeline {
                 }
             })?;
         if !out.status.success() || !output_jpg.exists() {
-            // Retry at 0.0s in case the clip is shorter than 1.5s.
+            // Retry at 0.0s in case the clip is shorter than 1.5s, preserving 640x360 scaling.
             let retry = Command::new(&self.ffmpeg_bin)
-                .args(["-y", "-hide_banner", "-ss", "0", "-i"])
+                .args(["-nostdin", "-y", "-hide_banner", "-ss", "0", "-i"])
                 .arg(input)
-                .args(["-vframes", "1", "-q:v", "3"])
+                .args(["-vframes", "1", "-vf", THUMB_FILTER, "-q:v", "3"])
                 .arg(output_jpg)
+                .kill_on_drop(true)
                 .output()
                 .await?;
             if !retry.status.success() || !output_jpg.exists() {
@@ -238,10 +235,63 @@ impl FfmpegMediaPipeline {
     }
 }
 
+/// Sanitizes an output filename component (`stem` or `profile.label`) strictly to `[a-zA-Z0-9_-]`
+/// so untrusted labels can never traverse directories outside `output_dir` (`W2-P0-1`).
+pub fn sanitize_filename_component(raw: &str, fallback: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    let trimmed = clean.trim_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Validates an external RTMP/RTMPS simulcast destination against FFmpeg `tee` muxer injection
+/// (`W2-P0-1`). Rejects `|`, `[`, `]`, quotes, backslashes, control characters, and whitespace.
+pub fn validate_simulcast_rtmp_url(raw: &str) -> Result<String, MediaError> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("rtmp://")
+        .or_else(|| trimmed.strip_prefix("rtmps://"))
+        .ok_or_else(|| {
+            MediaError::ProcessingFailed(
+                "simulcast_rtmp_url must start with rtmp:// or rtmps://".to_string(),
+            )
+        })?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err(MediaError::ProcessingFailed(
+            "simulcast_rtmp_url is missing a destination host".to_string(),
+        ));
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '|' | '[' | ']' | '\'' | '"' | '\\' | ';')
+    }) {
+        return Err(MediaError::ProcessingFailed(
+            "simulcast_rtmp_url contains forbidden FFmpeg tee/shell metacharacters".to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 impl MediaPipeline for FfmpegMediaPipeline {
     async fn probe_encoders(&self) -> Result<Vec<HardwareEncoder>, MediaError> {
         let output = Command::new(&self.ffmpeg_bin)
-            .args(["-hide_banner", "-encoders"])
+            .args(["-nostdin", "-hide_banner", "-encoders"])
+            .kill_on_drop(true)
             .output()
             .await
             .map_err(|e| {
@@ -267,48 +317,74 @@ impl MediaPipeline for FfmpegMediaPipeline {
         profile: &EncodeProfile,
     ) -> Result<PackagedMedia, MediaError> {
         tokio::fs::create_dir_all(output_dir).await?;
-        let stem = input
+        let raw_stem = input
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("creation");
-        let output_path = output_dir.join(format!("{stem}-{}.mp4", profile.label));
+        let safe_stem = sanitize_filename_component(raw_stem, "creation");
+        let safe_label = sanitize_filename_component(&profile.label, "vod");
+        let output_path = output_dir.join(format!("{safe_stem}-{safe_label}.mp4"));
 
         let probed = self.probe_encoders().await?;
-        let encoder = probed
+        let mut encoder = probed
             .first()
             .copied()
             .unwrap_or(HardwareEncoder::X264Software);
 
-        let mut cmd = Command::new(&self.ffmpeg_bin);
-        cmd.arg("-y").arg("-hide_banner").arg("-i").arg(input);
+        let run_encode = |chosen: HardwareEncoder| {
+            let ffmpeg_bin = self.ffmpeg_bin.clone();
+            let input_p = input.to_path_buf();
+            let out_p = output_path.clone();
+            let prof = profile.clone();
+            async move {
+                let mut cmd = Command::new(&ffmpeg_bin);
+                cmd.args(["-nostdin", "-y", "-hide_banner", "-i"])
+                    .arg(&input_p)
+                    .kill_on_drop(true);
 
-        if profile.stream_copy {
-            cmd.args(["-c", "copy"]);
-        } else {
-            cmd.args(["-c:v", encoder.ffmpeg_name()]);
-            if profile.target_bitrate_bps > 0 {
-                cmd.args(["-b:v", &profile.target_bitrate_bps.to_string()]);
+                if prof.stream_copy {
+                    cmd.args(["-c", "copy"]);
+                } else {
+                    cmd.args(["-c:v", chosen.ffmpeg_name()]);
+                    if prof.target_bitrate_bps > 0 {
+                        cmd.args(["-b:v", &prof.target_bitrate_bps.to_string()]);
+                    }
+                    if let (Some(w), Some(h)) = (prof.max_width, prof.max_height) {
+                        // `force_divisible_by=2` prevents YUV420p encoders from failing on odd heights.
+                        cmd.args([
+                            "-vf",
+                            &format!(
+                                "scale=min(iw\\,{w}):min(ih\\,{h}):force_original_aspect_ratio=decrease:force_divisible_by=2"
+                            ),
+                        ]);
+                    }
+                    cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+                }
+
+                // Critical for P2P HTTP 206 seeking: places the MP4 `moov` atom at byte 0 so players
+                // never have to download tail chunks before playback starts (`SPEC.md` §8.5).
+                cmd.args(["-movflags", "+faststart"]).arg(&out_p);
+
+                cmd.output().await.map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        MediaError::FfmpegNotFound
+                    } else {
+                        MediaError::Io(e)
+                    }
+                })
             }
-            if let (Some(w), Some(h)) = (profile.max_width, profile.max_height) {
-                cmd.args([
-                    "-vf",
-                    &format!("scale=min(iw\\,{w}):min(ih\\,{h}):force_original_aspect_ratio=decrease"),
-                ]);
-            }
-            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        };
+
+        let mut out = run_encode(encoder).await?;
+        // If a probed GPU encoder fails at runtime (e.g., driver compiled in without hardware
+        // present), automatically fall back to portable CPU `libx264` (`W2-P1-2`).
+        if !out.status.success()
+            && !profile.stream_copy
+            && encoder != HardwareEncoder::X264Software
+        {
+            encoder = HardwareEncoder::X264Software;
+            out = run_encode(encoder).await?;
         }
-
-        // Critical for P2P HTTP 206 seeking: places the MP4 `moov` atom at byte 0 so players
-        // never have to download tail chunks before playback starts (`SPEC.md` §8.5).
-        cmd.args(["-movflags", "+faststart"]).arg(&output_path);
-
-        let out = cmd.output().await.map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                MediaError::FfmpegNotFound
-            } else {
-                MediaError::Io(e)
-            }
-        })?;
         if !out.status.success() {
             return Err(MediaError::ProcessingFailed(
                 String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -365,6 +441,7 @@ pub fn build_rtmp_ingest_args(cfg: &LiveIngestConfig) -> Vec<String> {
         .replace('\\', "/");
 
     let mut args = vec![
+        "-nostdin".to_string(),
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
         "warning".to_string(),
@@ -376,22 +453,24 @@ pub fn build_rtmp_ingest_args(cfg: &LiveIngestConfig) -> Vec<String> {
         "copy".to_string(),
     ];
 
-    if let Some(ref ext) = cfg.simulcast_rtmp_url {
-        let trimmed = ext.trim();
-        if trimmed.starts_with("rtmp://") || trimmed.starts_with("rtmps://") {
-            // Single-encode `tee` muxer: splits OBS bitstream to local CMAF + external RTMP at 0% extra GPU cost.
-            let tee_spec = format!(
-                "[f=hls:hls_time={seg_secs}:hls_segment_type=fmp4:hls_fmp4_init_filename=init.mp4:hls_segment_filename={seg_pattern}]{playlist_path}|[f=flv:onfail=ignore]{trimmed}"
-            );
-            args.extend([
-                "-map".to_string(),
-                "0".to_string(),
-                "-f".to_string(),
-                "tee".to_string(),
-                tee_spec,
-            ]);
-            return args;
-        }
+    if let Some(ref ext) = cfg.simulcast_rtmp_url
+        && let Ok(safe_rtmp) = validate_simulcast_rtmp_url(ext)
+    {
+        // Escape `:` inside FFmpeg `tee` bracket options so Windows drive letters (`C:/...`)
+        // aren't misparsed as option delimiters, and include `hls_list_size=0` so VOD playlists
+        // keep all segments (`W2-P0-1`, `W2-P1-2`).
+        let tee_seg_pattern = seg_pattern.replace(':', "\\:");
+        let tee_spec = format!(
+            "[f=hls:hls_time={seg_secs}:hls_list_size=0:hls_segment_type=fmp4:hls_fmp4_init_filename=init.mp4:hls_segment_filename={tee_seg_pattern}]{playlist_path}|[f=flv:onfail=ignore]{safe_rtmp}"
+        );
+        args.extend([
+            "-map".to_string(),
+            "0".to_string(),
+            "-f".to_string(),
+            "tee".to_string(),
+            tee_spec,
+        ]);
+        return args;
     }
 
     args.extend([
@@ -421,6 +500,11 @@ pub struct FfmpegLiveIngest {
 impl FfmpegLiveIngest {
     /// Spawn a local FFmpeg RTMP listener (`-listen 1`) writing 2s CMAF chunks into `cfg.output_dir`.
     pub async fn spawn(ffmpeg_bin: &str, cfg: &LiveIngestConfig) -> Result<Self, MediaError> {
+        if let Some(ref ext) = cfg.simulcast_rtmp_url
+            && !ext.trim().is_empty()
+        {
+            let _ = validate_simulcast_rtmp_url(ext)?;
+        }
         tokio::fs::create_dir_all(&cfg.output_dir).await?;
         let args = build_rtmp_ingest_args(cfg);
         let child = Command::new(ffmpeg_bin)
@@ -491,8 +575,82 @@ impl DefaultPerceptualHasher {
 }
 
 impl PerceptualHasher for DefaultPerceptualHasher {
+    /// Streams `input` in 64 KiB chunks so multi-GB 4K VODs never buffer the entire file in RAM
+    /// (`W2-P2-1`), producing a bit-for-bit identical 16-byte dHash to `Self::hash_bytes`.
     async fn compute_phash(&self, input: &Path) -> Result<PerceptualHash, MediaError> {
-        let data = tokio::fs::read(input).await?;
-        Ok(Self::hash_bytes(&data))
+        let path = input.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            use std::io::Read;
+            let meta = std::fs::metadata(&path)?;
+            let total_len = meta.len();
+            if total_len == 0 {
+                return Ok(PerceptualHash::from_bytes([0u8; 16]));
+            }
+            // Small files (<= 1 MiB) fit trivially in memory and may have overlapping 1-byte windows.
+            if total_len <= 1024 * 1024 {
+                let data = std::fs::read(&path)?;
+                return Ok(Self::hash_bytes(&data));
+            }
+
+            const WINDOWS: usize = 129;
+            let mut sums = [0u128; WINDOWS];
+            let mut counts = [0u64; WINDOWS];
+            let mut boundaries = [(0u64, 0u64); WINDOWS];
+            for (i, slot) in boundaries.iter_mut().enumerate() {
+                let start = ((i as u128 * total_len as u128) / WINDOWS as u128) as u64;
+                let end = ((((i + 1) as u128 * total_len as u128) / WINDOWS as u128) as u64)
+                    .max(start + 1)
+                    .min(total_len);
+                *slot = (start, end);
+            }
+
+            let mut file = std::fs::File::open(&path)?;
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut offset = 0u64;
+            let mut win_idx = 0usize;
+
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                let chunk_start = offset;
+                let chunk_end = offset + n as u64;
+                while win_idx < WINDOWS && boundaries[win_idx].1 <= chunk_start {
+                    win_idx += 1;
+                }
+                let mut idx = win_idx;
+                while idx < WINDOWS && boundaries[idx].0 < chunk_end {
+                    let lo = boundaries[idx].0.max(chunk_start);
+                    let hi = boundaries[idx].1.min(chunk_end);
+                    let slice = &buf[(lo - chunk_start) as usize..(hi - chunk_start) as usize];
+                    let part_sum: u128 = slice.iter().map(|&b| b as u128).sum();
+                    sums[idx] += part_sum;
+                    counts[idx] += slice.len() as u64;
+                    if boundaries[idx].1 <= chunk_end {
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                offset = chunk_end;
+            }
+
+            let mut means = [0u128; WINDOWS];
+            for i in 0..WINDOWS {
+                if counts[i] > 0 {
+                    means[i] = (sums[i] * 1024) / (counts[i] as u128);
+                }
+            }
+            let mut digest = [0u8; 16];
+            for bit in 0..128 {
+                if means[bit] >= means[bit + 1] {
+                    digest[bit / 8] |= 1u8 << (7 - (bit % 8));
+                }
+            }
+            Ok(PerceptualHash::from_bytes(digest))
+        })
+        .await
+        .map_err(|e| MediaError::ProcessingFailed(format!("phash task join: {e}")))?
     }
 }

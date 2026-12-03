@@ -104,4 +104,83 @@ fn rtmp_live_ingest_args_support_cmaf_and_single_encode_simulcast_tee() {
             .iter()
             .any(|a| a.contains("[f=flv:onfail=ignore]rtmp://127.0.0.1:1935/live/mock-yt"))
     );
+    assert!(
+        tee_args.iter().any(|a| a.contains("hls_list_size=0")),
+        "tee HLS branch must keep hls_list_size=0 so VOD playlists never drop segments"
+    );
+}
+
+#[tokio::test]
+async fn simulcast_rtmp_url_blocks_tee_injection_and_escapes_windows_drive_colon() {
+    use localpeer_media::FfmpegLiveIngest;
+
+    // 1. Hostile FFmpeg `tee` separator / option injection MUST be rejected.
+    for hostile in [
+        "rtmp://127.0.0.1:1935/live/k|[f=rawvideo]/tmp/pwn",
+        "rtmp://127.0.0.1:1935/live/k[f=flv]",
+        "rtmp://127.0.0.1:1935/live/k'evil",
+        "rtmp://127.0.0.1:1935/live/k\nnewline",
+        "http://127.0.0.1:1935/live/wrong-scheme",
+    ] {
+        let cfg = LiveIngestConfig {
+            rtmp_base_url: "rtmp://127.0.0.1:19350/live".to_string(),
+            stream_key: "lp_live_test".to_string(),
+            output_dir: std::path::PathBuf::from("live_out"),
+            segment_secs: 2,
+            simulcast_rtmp_url: Some(hostile.to_string()),
+        };
+        let args = build_rtmp_ingest_args(&cfg);
+        assert!(
+            !args.contains(&"tee".to_string()),
+            "hostile simulcast URL `{hostile}` must never reach FFmpeg tee muxer"
+        );
+        let spawn_err = FfmpegLiveIngest::spawn("ffmpeg-does-not-need-to-exist", &cfg).await;
+        assert!(
+            spawn_err.is_err(),
+            "FfmpegLiveIngest::spawn must reject hostile simulcast URL `{hostile}`"
+        );
+    }
+
+    // 2. Windows drive-letter colon inside `hls_segment_filename` MUST be escaped as `\:` in `tee`.
+    let win_cfg = LiveIngestConfig {
+        rtmp_base_url: "rtmp://127.0.0.1:19350/live".to_string(),
+        stream_key: "lp_win".to_string(),
+        output_dir: std::path::PathBuf::from("C:/Users/creator/live_out"),
+        segment_secs: 2,
+        simulcast_rtmp_url: Some("rtmp://127.0.0.1:1935/live/safe".to_string()),
+    };
+    let win_args = build_rtmp_ingest_args(&win_cfg);
+    assert!(
+        win_args
+            .iter()
+            .any(|a| a.contains("hls_segment_filename=C\\:/Users/creator/live_out/seg_%06d.m4s")),
+        "expected escaped drive colon in tee args: {win_args:?}"
+    );
+}
+
+#[tokio::test]
+async fn streaming_perceptual_hash_matches_in_memory_hash_on_large_file() {
+    use localpeer_media::PerceptualHasher;
+
+    // Exceed the 1 MiB streaming threshold (`1.5 MiB`) so `compute_phash` exercises chunked streaming.
+    let bytes: Vec<u8> = (0..(1536 * 1024usize))
+        .map(|i| (((i as f64 * 0.017).sin() + 1.0) * 120.0) as u8)
+        .collect();
+    let expected = DefaultPerceptualHasher::hash_bytes(&bytes);
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "localpeer-phash-stream-{}.bin",
+        std::process::id()
+    ));
+    tokio::fs::write(&tmp_path, &bytes).await.unwrap();
+    let streamed = DefaultPerceptualHasher
+        .compute_phash(&tmp_path)
+        .await
+        .expect("streaming compute_phash");
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+
+    assert_eq!(
+        streamed, expected,
+        "streaming compute_phash on >1 MiB file must match hash_bytes bit-for-bit"
+    );
 }

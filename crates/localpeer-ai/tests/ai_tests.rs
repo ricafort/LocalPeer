@@ -215,3 +215,144 @@ fn offline_tantivy_knowledge_pack_builds_mounts_and_queries_fast() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn vtt_short_fractional_ms_and_lenient_tantivy_queries_work() {
+    // 1. Short fractional VTT decimals (`.5` = 500ms, `,25` = 250ms) must scale properly.
+    let vtt = "\
+WEBVTT
+
+00:00:01.5 --> 00:00:03.0
+Opening Benchmark
+
+00:00:08,25 --> 00:00:12.00
+Second Chapter After Pause
+";
+    let chapters = HeuristicChapterSuggester
+        .suggest_chapters(vtt)
+        .await
+        .expect("suggest chapters");
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters[0].start_ms, 1_500);
+    assert_eq!(chapters[1].start_ms, 8_250);
+
+    // 2. Lenient Tantivy search tolerates unmatched quotes, colons, and brackets.
+    let idx = TantivySearchIndex::open_in_memory().expect("open in-memory tantivy");
+    let creator = SigningIdentity::from_seed([0x29; 32]).channel_id();
+    let manifest = CreationManifest {
+        slug: "lenient-query-demo".to_string(),
+        kind: MediaKind::Video,
+        title: "C++: [Rust & QUIC] \"Zero-Copy\" Guide".to_string(),
+        description_md: "Local search resilience test".to_string(),
+        published_at: 2000,
+        updated_at: 2000,
+        duration_ms: None,
+        renditions: vec![],
+        thumbnail_blob: None,
+        captions: vec![],
+        chapters: vec![],
+        tags: vec!["rust".to_string()],
+        license: LicenseKind::CcBy4,
+        provenance_phash: None,
+        remixed_from: vec![],
+        member_tier_key_id: None,
+        youtube_mirror_video_id: None,
+    };
+    idx.index_creation(creator, &manifest, None)
+        .await
+        .expect("index");
+    let hits = idx
+        .search("\"Rust: [QUIC", 5)
+        .await
+        .expect("lenient search must not error on unbalanced syntax");
+    assert_eq!(hits.len(), 1);
+}
+
+#[test]
+fn knowledge_pack_rejects_reserved_names_and_wot_retraction_overrides_endorsement() {
+    use std::io::Write;
+    use localpeer_ai::{MountedKnowledgePack, search_curated_links_wot};
+    use localpeer_proto::{
+        CuratedLinkEntry, SignedEnvelope, SigningIdentity, WotTrustTier, curated_link_id,
+    };
+
+    let tmp = std::env::temp_dir().join(format!(
+        "lp-ai-sec-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Zip archive containing Windows reserved device filename `CON` MUST be rejected.
+    let bad_zip = tmp.join("bad-pack.zip");
+    {
+        let f = std::fs::File::create(&bad_zip).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        zw.start_file("CON", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"evil").unwrap();
+        zw.finish().unwrap();
+    }
+    let mount_err = MountedKnowledgePack::extract_and_mount(
+        &bad_zip,
+        &tmp.join("mount-bad"),
+        "bad-pack",
+        "Bad Pack",
+    );
+    assert!(
+        mount_err.is_err(),
+        "reserved Windows filename inside Knowledge Pack zip must be rejected"
+    );
+
+    // 2. WoT search deduplicates `(author, link_id)` keeping strictly highest `seq` so a
+    //    retraction (`seq = 2, endorsed = false`) suppresses an earlier endorsement (`seq = 1`).
+    let curator = SigningIdentity::from_seed([0xB1; 32]);
+    let url = "https://example.org/retracted-guide";
+    let lid = curated_link_id(url);
+    let endorsed = SignedEnvelope::sign(
+        &curator,
+        1_765_000_000,
+        CuratedLinkEntry {
+            link_id: lid,
+            url: url.to_string(),
+            title: "Retracted Rust Guide".to_string(),
+            snippet: "Old endorsement".to_string(),
+            tags: vec!["rust".to_string()],
+            endorsed: true,
+            seq: 1,
+        },
+    )
+    .unwrap();
+    let retracted = SignedEnvelope::sign(
+        &curator,
+        1_765_000_010,
+        CuratedLinkEntry {
+            link_id: lid,
+            url: url.to_string(),
+            title: "Retracted Rust Guide".to_string(),
+            snippet: "Retracted".to_string(),
+            tags: vec!["rust".to_string()],
+            endorsed: false,
+            seq: 2,
+        },
+    )
+    .unwrap();
+
+    let hits = search_curated_links_wot(
+        &[endorsed, retracted],
+        "Retracted Rust Guide",
+        10,
+        false,
+        |_| WotTrustTier::DirectSubscription,
+    )
+    .expect("wot search");
+    assert!(
+        hits.is_empty(),
+        "retraction at seq=2 must override endorsement at seq=1"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

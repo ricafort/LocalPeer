@@ -1828,3 +1828,193 @@ async fn privacy_mode_sanitizes_ip_addrs_and_outbox_retries_views_likes_comments
     viewer.shutdown().await.unwrap();
     creator2.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn wave2_public_web_csp_ap_items_head_plays_and_gateway_image_mime() {
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "wave2web".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+
+    let video_path = dir.path().join("clip.mp4");
+    let png_path = dir.path().join("thumb.png");
+    let html_path = dir.path().join("not-html.bin");
+    std::fs::write(&video_path, b"\x00\x00\x00\x18ftypisomWAVE2VIDEO").unwrap();
+    std::fs::write(&png_path, b"\x89PNG\r\n\x1a\nFAKEPNGPAYLOAD").unwrap();
+    std::fs::write(&html_path, b"<html><script>alert(1)</script></html>").unwrap();
+
+    let pub_env = daemon
+        .node()
+        .publish_media_full(
+            &video_path,
+            Some(&png_path),
+            None,
+            "Wave 2 Public Web Test".to_string(),
+            "Hardened CSP + AP Note + MIME sniffing".to_string(),
+            MediaKind::Video,
+            Some("wave2-demo".to_string()),
+            vec!["security".to_string()],
+            Some(12_000),
+            vec![],
+        )
+        .await
+        .expect("publish public video");
+    let video_blob = pub_env.payload.renditions[0].blob;
+    let thumb_blob = pub_env.payload.thumbnail_blob.expect("thumb blob");
+
+    // Store raw HTML bytes as a blob and verify gateway NEVER sniffs `text/html`.
+    let html_env = daemon
+        .publish(PublishRequest {
+            file_path: html_path,
+            title: "Raw Bundle".to_string(),
+            description_md: String::new(),
+            kind: MediaKind::AssetBundle,
+            slug: Some("raw-html-bundle".to_string()),
+        })
+        .await
+        .expect("publish html bytes");
+    let html_blob = html_env.payload.renditions[0].blob;
+
+    let client = reqwest::Client::new();
+
+    // 1. Gateway image MIME sniffing returns `image/png`, never `text/html`.
+    let png_resp = client
+        .get(daemon.node().http_blob_url(&thumb_blob))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        png_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    let html_resp = client
+        .get(daemon.node().http_blob_url(&html_blob))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        html_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/octet-stream"),
+        "gateway MUST NEVER sniff untrusted blobs as text/html or image/svg+xml"
+    );
+
+    // 2. Hostile `public_base_url` with attribute injection MUST be rejected cleanly.
+    let (addr, web_handle) = serve_public_web(
+        daemon.node(),
+        "127.0.0.1:0".parse().unwrap(),
+        Some("https://evil.test\" onclick=\"alert(1)".to_string()),
+    )
+    .await
+    .expect("serve public web");
+    let base = format!("http://{addr}");
+
+    let home = client.get(format!("{base}/")).send().await.unwrap();
+    let csp = home
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        csp.contains("script-src 'self'"),
+        "expected script-src 'self' CSP for /sw-register.js, got: {csp}"
+    );
+    let home_html = home.text().await.unwrap();
+    assert!(!home_html.contains("onclick=\"alert(1)"));
+    assert!(home_html.contains("<script src=\"/sw-register.js\" defer></script>"));
+
+    let sw_reg = client
+        .get(format!("{base}/sw-register.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sw_reg.status(), reqwest::StatusCode::OK);
+    assert!(sw_reg.text().await.unwrap().contains("serviceWorker"));
+
+    // 3. `/ap/items/wave2-demo` resolves the ActivityPub Note referenced by `/ap/outbox.json`.
+    let ap_item = client
+        .get(format!("{base}/ap/items/wave2-demo"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ap_item.status(), reqwest::StatusCode::OK);
+    let ap_json: serde_json::Value = ap_item.json().await.unwrap();
+    assert_eq!(ap_json["type"], "Note");
+    assert_eq!(ap_json["id"], "/ap/items/wave2-demo");
+
+    // 4. `HEAD /media/<blob>` MUST NOT increment Web Portal play counts; `GET` increments by 1.
+    let head_resp = client
+        .head(format!("{base}/media/{}", video_blob.to_hex()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head_resp.status(), reqwest::StatusCode::OK);
+    let stats_after_head = daemon
+        .node()
+        .store()
+        .video_view_stats(&daemon.node().channel_id(), "wave2-demo")
+        .unwrap();
+    assert_eq!(
+        stats_after_head.web_portal_views, 0,
+        "HEAD probes must never inflate Web Portal play counts"
+    );
+
+    let get_resp = client
+        .get(format!("{base}/media/{}", video_blob.to_hex()))
+        .header("Range", "bytes=0-15")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    let stats_after_get = daemon
+        .node()
+        .store()
+        .video_view_stats(&daemon.node().channel_id(), "wave2-demo")
+        .unwrap();
+    assert_eq!(stats_after_get.web_portal_views, 1);
+
+    // 5. Static export signs ONLY pure hostname (`ricafort.github.io`) in `.well-known/localpeer.json`
+    //    and emits `ap/items/wave2-demo.json`.
+    let export_dir = dir.path().join("wave2_export");
+    localpeerd::static_export::export_static_channel_site(
+        daemon.node(),
+        localpeerd::static_export::StaticSiteExportOptions {
+            output_dir: export_dir.clone(),
+            public_base_url: Some("https://ricafort.github.io/LocalPeer".to_string()),
+            bundle_media_max_mb: 0,
+            ads_txt: None,
+            web_banner_html: None,
+        },
+    )
+    .await
+    .expect("static export");
+    let wk_raw = std::fs::read_to_string(export_dir.join(".well-known/localpeer.json")).unwrap();
+    assert!(
+        wk_raw.contains("\"ricafort.github.io\""),
+        "expected pure hostname in domain proof, got: {wk_raw}"
+    );
+    assert!(
+        !wk_raw.contains("ricafort.github.io/LocalPeer"),
+        "domain proof must not include subpath"
+    );
+    assert!(export_dir.join("ap/items/wave2-demo.json").exists());
+
+    web_handle.abort();
+    daemon.shutdown().await.unwrap();
+}

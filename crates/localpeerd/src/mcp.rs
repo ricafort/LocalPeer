@@ -5,34 +5,99 @@
 //! media files, list creations, post comments, and swap `SponsorSlotManifest` campaigns
 //! cleanly via standard MCP tools (`initialize`, `tools/list`, `tools/call`) with zero GUI.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use localpeer_node::ReplicaStore;
 use localpeer_proto::{ChannelId, MediaKind, SponsorSlotManifest, SponsorTarget};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::{DaemonRpc, LocalDaemon, PublishRequest};
+
+/// Hard ceiling (2 MiB) on a single newline-delimited JSON-RPC frame over `stdin`.
+/// Prevents a misbehaving or hostile MCP client from triggering unbounded RAM growth.
+const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Custom deserializer distinguishing an omitted `id` field (JSON-RPC notification -> `None`)
+/// from an explicit `"id": null` (`Some(Value::Null)` -> request requiring a response).
+fn deserialize_optional_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Value::deserialize(deserializer)?))
+}
 
 #[derive(Deserialize)]
 struct JsonRpcRequest {
     #[allow(dead_code)]
     jsonrpc: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_id")]
     id: Option<Value>,
     method: String,
     #[serde(default)]
     params: Value,
 }
 
-/// Runs the newline-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout`.
+/// Runs the newline-delimited JSON-RPC 2.0 MCP server over `stdin`/`stdout` with a strict
+/// per-line byte ceiling (`MAX_MCP_LINE_BYTES`).
 pub async fn run_stdio_server(daemon: &LocalDaemon) -> Result<(), Box<dyn std::error::Error>> {
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let mut lines = BufReader::new(stdin).lines();
+    let mut reader = BufReader::new(stdin);
+    let mut buf = Vec::with_capacity(4096);
 
-    while let Some(line) = lines.next_line().await? {
+    loop {
+        buf.clear();
+        // Read at most `MAX_MCP_LINE_BYTES + 1` bytes up to `\n` so an oversized frame cannot OOM.
+        let mut limited = (&mut reader).take((MAX_MCP_LINE_BYTES + 1) as u64);
+        let n = limited.read_until(b'\n', &mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_MCP_LINE_BYTES {
+            // Drain the remainder of the oversized line until `\n` or EOF before replying.
+            if !buf.ends_with(b"\n") {
+                let mut discard = Vec::new();
+                loop {
+                    discard.clear();
+                    let drained = (&mut reader).take(65_536).read_until(b'\n', &mut discard).await?;
+                    if drained == 0 || discard.ends_with(b"\n") {
+                        break;
+                    }
+                }
+            }
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": format!("request line exceeds {MAX_MCP_LINE_BYTES} byte limit")
+                }
+            });
+            let mut encoded = serde_json::to_string(&err_resp)?;
+            encoded.push('\n');
+            stdout.write_all(encoded.as_bytes()).await?;
+            stdout.flush().await?;
+            continue;
+        }
+
+        let line = match std::str::from_utf8(&buf) {
+            Ok(s) => s,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("invalid utf-8: {e}") }
+                });
+                let mut encoded = serde_json::to_string(&err_resp)?;
+                encoded.push('\n');
+                stdout.write_all(encoded.as_bytes()).await?;
+                stdout.flush().await?;
+                continue;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -60,7 +125,12 @@ pub async fn handle_jsonrpc_line(daemon: &LocalDaemon, line: &str) -> Option<Val
         }
     };
 
-    // JSON-RPC notifications omit `id` and expect no reply.
+    // Standard MCP lifecycle notification (`notifications/initialized`, etc.): never emit a reply.
+    if req.method == "notifications/initialized" || req.method.starts_with("notifications/") {
+        return None;
+    }
+
+    // JSON-RPC notifications omit `id` and expect no reply; explicit `"id": null` IS a request.
     let id = req.id?;
 
     let result = match req.method.as_str() {
@@ -72,6 +142,7 @@ pub async fn handle_jsonrpc_line(daemon: &LocalDaemon, line: &str) -> Option<Val
                 "version": env!("CARGO_PKG_VERSION")
             }
         })),
+        "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({
             "tools": [
                 {
@@ -166,6 +237,39 @@ pub async fn handle_jsonrpc_line(daemon: &LocalDaemon, line: &str) -> Option<Val
     })
 }
 
+/// Rejects publishing any file located inside the daemon's private vault directory (e.g.,
+/// `identity.key`, `replica.sqlite`, `mirror_upload.json`, `safety_policy.json`, or raw blobs)
+/// so a prompt-injected MCP agent cannot exfiltrate private keys to the public P2P swarm.
+fn validate_publish_path_outside_vault(
+    vault_dir: &Path,
+    file_path: &Path,
+) -> Result<PathBuf, String> {
+    let canonical_file = std::fs::canonicalize(file_path)
+        .map_err(|e| format!("cannot resolve publish file '{}': {e}", file_path.display()))?;
+    if !canonical_file.is_file() {
+        return Err(format!(
+            "publish path '{}' is not a regular file",
+            file_path.display()
+        ));
+    }
+    if let Ok(canonical_vault) = std::fs::canonicalize(vault_dir)
+        && canonical_file.starts_with(&canonical_vault)
+    {
+        return Err(
+            "refused to publish a file inside the private LocalPeer vault directory (protects identity.key and secret configs)"
+                .to_string(),
+        );
+    }
+    Ok(canonical_file)
+}
+
+fn mcp_tool_error(msg: String) -> Value {
+    json!({
+        "isError": true,
+        "content": [{ "type": "text", "text": msg }]
+    })
+}
+
 async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Value, (i32, String)> {
     let name = params
         .get("name")
@@ -175,7 +279,10 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
 
     let payload = match name {
         "localpeer_status" => {
-            let st = daemon.status().await.map_err(|e| (-32000, e.to_string()))?;
+            let st = match daemon.status().await {
+                Ok(s) => s,
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            };
             json!({
                 "channel_id": st.channel_id.to_hex(),
                 "handle": st.handle,
@@ -185,12 +292,10 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
         }
         "localpeer_list_creations" => {
             let cid = daemon.node().channel_id();
-            let list = daemon
-                .node()
-                .store()
-                .list_creations(&cid)
-                .await
-                .map_err(|e| (-32000, e.to_string()))?;
+            let list = match daemon.node().store().list_creations(&cid).await {
+                Ok(l) => l,
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            };
             let items: Vec<_> = list
                 .into_iter()
                 .map(|e| json!({ "slug": e.payload.slug, "title": e.payload.title }))
@@ -211,19 +316,35 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let env = daemon
+            let safe_path = match validate_publish_path_outside_vault(
+                daemon.node().data_dir(),
+                Path::new(file_path),
+            ) {
+                Ok(p) => p,
+                Err(msg) => return Ok(mcp_tool_error(msg)),
+            };
+            let env = match daemon
                 .publish(PublishRequest {
-                    file_path: PathBuf::from(file_path),
+                    file_path: safe_path,
                     title: title.to_string(),
                     description_md,
                     kind: MediaKind::Video,
                     slug: None,
                 })
                 .await
-                .map_err(|e| (-32000, e.to_string()))?;
+            {
+                Ok(e) => e,
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            };
+            let blob_hex = env
+                .payload
+                .renditions
+                .first()
+                .map(|r| r.blob.to_hex())
+                .unwrap_or_default();
             json!({
                 "slug": env.payload.slug,
-                "blob": env.payload.renditions[0].blob.to_hex(),
+                "blob": blob_hex,
             })
         }
         "localpeer_post_comment" => {
@@ -239,10 +360,13 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                 Some(hex) => ChannelId::from_hex(hex).map_err(|e| (-32602, e.to_string()))?,
                 None => daemon.node().channel_id(),
             };
-            let env = daemon
+            let env = match daemon
                 .post_comment(author, slug.to_string(), body_md.to_string())
                 .await
-                .map_err(|e| (-32000, e.to_string()))?;
+            {
+                Ok(e) => e,
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            };
             json!({ "comment_id": env.payload.comment_id.to_hex() })
         }
         "localpeer_set_sponsor_slot" => {
@@ -279,7 +403,7 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                 .and_then(|v| v.as_u64())
                 .ok_or((-32602, "missing expires_at".to_string()))?;
 
-            let env = daemon
+            let env = match daemon
                 .set_sponsor_slot(SponsorSlotManifest {
                     campaign_id,
                     target: SponsorTarget::AllCatalog,
@@ -295,7 +419,10 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                     seq: now,
                 })
                 .await
-                .map_err(|e| (-32000, e.to_string()))?;
+            {
+                Ok(e) => e,
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            };
             json!({ "campaign_id": env.payload.campaign_id, "expires_at": env.payload.expires_at })
         }
         "localpeer_analytics" => {
@@ -360,15 +487,24 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                         .collect()
                 })
                 .unwrap_or_default();
-            let env = daemon
+            let env = match daemon
                 .node()
                 .publish_article_post(title, body_md, tags, None)
                 .await
-                .map_err(|e| (-32000, e.to_string()))?;
+            {
+                Ok(e) => e,
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            };
+            let blob_hex = env
+                .payload
+                .renditions
+                .first()
+                .map(|r| r.blob.to_hex())
+                .unwrap_or_default();
             json!({
                 "slug": env.payload.slug,
                 "kind": "article",
-                "blob": env.payload.renditions[0].blob.to_hex(),
+                "blob": blob_hex,
             })
         }
         other => return Err((-32602, format!("unknown tool: {other}"))),

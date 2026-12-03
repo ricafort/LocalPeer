@@ -15,6 +15,7 @@
 //!   `x-amz-content-sha256: UNSIGNED-PAYLOAD` so 4K VODs never buffer into RAM.
 //! - Allowlists `https://` and `http://` endpoints only and never logs secret keys.
 
+use std::fmt;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -41,7 +42,7 @@ pub enum MirrorUploadMode {
 ///
 /// Stored strictly inside the creator's local `<data_dir>/mirror_upload.json` and NEVER
 /// exported to `public-web`, static site exports, or gossip announcements.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorUploadConfig {
     /// Master switch: when `true`, newly published public media/thumbnails/captions are
     /// automatically mirrored to the creator's own bucket after local `iroh-blobs` import.
@@ -78,24 +79,89 @@ pub struct MirrorUploadConfig {
     pub auth_header: String,
 }
 
+impl fmt::Debug for MirrorUploadConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MirrorUploadConfig")
+            .field("enabled", &self.enabled)
+            .field("mode", &self.mode)
+            .field("endpoint_url", &self.endpoint_url)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("public_base_url", &self.public_base_url)
+            .field("access_key_id", &self.access_key_id)
+            .field(
+                "secret_access_key",
+                &if self.secret_access_key.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field(
+                "auth_header",
+                &if self.auth_header.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .finish()
+    }
+}
+
 fn default_r2_region() -> String {
     "auto".to_string()
 }
 
+fn is_loopback_mirror_url(url: &reqwest::Url) -> bool {
+    match url.host_str() {
+        Some(h) if h.eq_ignore_ascii_case("localhost") => true,
+        Some(h) => h
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
+}
+
 impl MirrorUploadConfig {
     /// Validate that required URLs and credentials are well-formed before saving or uploading.
+    /// Enforces `https://` for non-loopback credentialed endpoints (`W2-P0-4`).
     pub fn validate(&self) -> Result<(), BridgeError> {
         let ep = self.endpoint_url.trim();
-        if !is_http_url(ep) {
+        let parsed_ep = reqwest::Url::parse(ep)
+            .map_err(|e| BridgeError::InvalidFormat(format!("invalid endpoint_url: {e}")))?;
+        if !parsed_ep.username().is_empty() || parsed_ep.password().is_some() {
             return Err(BridgeError::InvalidFormat(
-                "endpoint_url must start with https:// or http://".to_string(),
+                "endpoint_url must not contain embedded credentials".to_string(),
             ));
         }
+        let has_creds = self.mode == MirrorUploadMode::S3R2 || !self.auth_header.trim().is_empty();
+        match parsed_ep.scheme() {
+            "https" => {}
+            "http" if is_loopback_mirror_url(&parsed_ep) || !has_creds => {}
+            "http" => {
+                return Err(BridgeError::InvalidFormat(
+                    "non-loopback credentialed mirror endpoint_url must use https://".to_string(),
+                ));
+            }
+            _ => {
+                return Err(BridgeError::InvalidFormat(
+                    "endpoint_url must start with https:// or http://".to_string(),
+                ));
+            }
+        }
         let pub_url = self.public_base_url.trim();
-        if !pub_url.is_empty() && !is_http_url(pub_url) {
-            return Err(BridgeError::InvalidFormat(
-                "public_base_url must start with https:// or http://".to_string(),
-            ));
+        if !pub_url.is_empty() {
+            let parsed_pub = reqwest::Url::parse(pub_url).map_err(|e| {
+                BridgeError::InvalidFormat(format!("invalid public_base_url: {e}"))
+            })?;
+            if !matches!(parsed_pub.scheme(), "https" | "http") {
+                return Err(BridgeError::InvalidFormat(
+                    "public_base_url must start with https:// or http://".to_string(),
+                ));
+            }
         }
         if self.mode == MirrorUploadMode::S3R2 {
             let bucket = self.bucket.trim();
@@ -154,9 +220,11 @@ impl Default for MirrorUploader {
 }
 
 impl MirrorUploader {
-    /// Construct a new uploader with generous streaming timeouts for multi-hundred-MB VODs.
+    /// Construct a new uploader with generous streaming timeouts and redirects disabled so
+    /// S3/R2/Blossom credentials can never leak across origins (`W2-P0-4`).
     pub fn new() -> Self {
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(600))
             .build()
@@ -256,7 +324,17 @@ impl MirrorUploader {
             .send()
             .await
             .map_err(|e| BridgeError::Http(format!("mirror HEAD {key} failed: {e}")))?;
-        Ok(resp.status().is_success())
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(true);
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        // Surface 401/403/5xx auth or endpoint failures instead of falsely reporting "not found" (`W2-P1-7`).
+        Err(BridgeError::Http(format!(
+            "mirror HEAD {key} returned HTTP {status}"
+        )))
     }
 
     async fn execute_put(
@@ -333,14 +411,23 @@ impl MirrorUploader {
     }
 }
 
-fn is_http_url(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
-}
-
 fn effective_region(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty() { "auto" } else { trimmed }
+}
+
+/// AWS SigV4 RFC 3986 path-segment percent-encoding (preserves `/` and unreserved `A-Za-z0-9-_.~`).
+fn aws_uri_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 /// Builds `(full_url, host_header, canonical_uri)` for `PUT`/`HEAD` against `cfg`.
@@ -360,15 +447,16 @@ fn build_target_url(
     };
 
     let base_path = parsed.path().trim_end_matches('/');
-    let canonical_uri = match cfg.mode {
+    let raw_uri = match cfg.mode {
         MirrorUploadMode::S3R2 => format!("{base_path}/{}/{object_key}", cfg.bucket.trim()),
         MirrorUploadMode::BlossomPut => format!("{base_path}/{object_key}"),
     };
-    let canonical_uri = if canonical_uri.starts_with('/') {
-        canonical_uri
+    let normalized_uri = if raw_uri.starts_with('/') {
+        raw_uri
     } else {
-        format!("/{canonical_uri}")
+        format!("/{raw_uri}")
     };
+    let canonical_uri = aws_uri_encode_path(&normalized_uri);
 
     let scheme = parsed.scheme();
     let full_url = format!("{scheme}://{host_header}{canonical_uri}");

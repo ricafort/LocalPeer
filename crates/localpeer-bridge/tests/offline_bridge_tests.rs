@@ -287,3 +287,143 @@ async fn offline_mastodon_announcer_posts_bearer_status_to_loopback_mock() {
     assert!(captured.contains("\"visibility\":\"unlisted\""));
     assert!(captured.contains("Why LocalPeer Works With Everyone"));
 }
+
+#[tokio::test]
+async fn wave2_bridge_hardening_parsers_redaction_and_cross_origin_redirect_guard() {
+    use localpeer_bridge::{
+        MirrorUploadConfig, MirrorUploadMode, MirrorUploader, SocialAnnounceConfig, parse_atom_xml,
+        parse_opml,
+    };
+    use localpeer_proto::BlobHash;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. XML entity unescaping must NOT double-decode `&amp;lt;` into `<`.
+    let opml = r#"<opml version="1.1"><body><outline text="A &amp;lt; B" title="A &amp;lt; B" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=UC999"/></body></opml>"#;
+    let subs = parse_opml(opml).expect("parse opml");
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].title, "A &lt; B");
+
+    // 2. Atom XML parser handles attributes on `<entry>`/`<title>`, single-quoted `href`, and CDATA.
+    let atom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+  <entry xml:lang="en">
+    <yt:videoId>vid12345</yt:videoId>
+    <yt:channelId>UCtest123</yt:channelId>
+    <title type="text"><![CDATA[Rust & P2P <Zero Server>]]></title>
+    <published>2026-12-01T12:00:00Z</published>
+    <link rel='alternate' href='https://www.youtube.com/watch?v=vid12345'/>
+  </entry>
+</feed>"#;
+    let parsed_atom = parse_atom_xml(atom).expect("parse atom");
+    assert_eq!(parsed_atom.len(), 1);
+    assert_eq!(parsed_atom[0].video_id, "vid12345");
+    assert_eq!(parsed_atom[0].title, "Rust & P2P <Zero Server>");
+    assert_eq!(
+        parsed_atom[0].watch_url,
+        "https://www.youtube.com/watch?v=vid12345"
+    );
+
+    // 3. Secret fields MUST be redacted in `Debug` output, and non-loopback `http://` rejected.
+    let mirror_cfg = MirrorUploadConfig {
+        enabled: true,
+        mode: MirrorUploadMode::S3R2,
+        endpoint_url: "http://example.org".to_string(),
+        bucket: "b".to_string(),
+        region: "auto".to_string(),
+        public_base_url: "https://pub.example.org".to_string(),
+        access_key_id: "AKIA_TEST".to_string(),
+        secret_access_key: "SUPER_SECRET_R2_KEY".to_string(),
+        auth_header: "Bearer TOP_SECRET_BLOSSOM".to_string(),
+    };
+    let dbg_mirror = format!("{mirror_cfg:?}");
+    assert!(!dbg_mirror.contains("SUPER_SECRET_R2_KEY"));
+    assert!(!dbg_mirror.contains("TOP_SECRET_BLOSSOM"));
+    assert!(
+        mirror_cfg.validate().is_err(),
+        "non-loopback http:// endpoint with credentials must be rejected"
+    );
+
+    let social_cfg = SocialAnnounceConfig {
+        mastodon_instance_url: "http://mastodon.example.org".to_string(),
+        mastodon_access_token: "SUPER_SECRET_MASTODON_TOK".to_string(),
+        visibility: "public".to_string(),
+        public_base_url: String::new(),
+        auto_announce_on_publish: false,
+    };
+    assert!(!format!("{social_cfg:?}").contains("SUPER_SECRET_MASTODON_TOK"));
+    assert!(
+        localpeer_bridge::MastodonAnnouncer::new()
+            .post_status(&social_cfg, "test")
+            .await
+            .is_err(),
+        "non-loopback http:// Mastodon instance with bearer token must be rejected before network IO"
+    );
+
+    // 4. `ResumableUploadClient` MUST reject a cross-origin `Location` header from Step 1.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let resp = "HTTP/1.1 200 OK\r\nLocation: https://attacker.invalid/steal-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+    let dir = TempDir::new().unwrap();
+    let fpath = dir.path().join("demo.mp4");
+    tokio::fs::write(&fpath, b"demo-bytes").await.unwrap();
+    let client = ResumableUploadClient::new(
+        "test-cross-origin",
+        format!("http://{addr}"),
+        Some("SECRET_BEARER".to_string()),
+    );
+    assert!(!format!("{client:?}").contains("SECRET_BEARER"));
+    let upload_res = client
+        .upload_resumable(
+            &fpath,
+            &SyndicationRequest {
+                title: "Test".to_string(),
+                description: String::new(),
+                tags: vec![],
+                mime_type: "video/mp4".to_string(),
+                privacy_status: "public".to_string(),
+            },
+        )
+        .await;
+    assert!(
+        upload_res.is_err(),
+        "cross-origin Location redirect must be rejected before transmitting bearer token"
+    );
+
+    // 5. `MirrorUploader::head_exists` MUST return `Err` on HTTP 403 (not silently `Ok(false)`).
+    let l403 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a403 = l403.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = l403.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+    let head_cfg = MirrorUploadConfig {
+        enabled: true,
+        mode: MirrorUploadMode::S3R2,
+        endpoint_url: format!("http://{a403}"),
+        bucket: "test-bucket".to_string(),
+        region: "auto".to_string(),
+        public_base_url: format!("http://{a403}/test-bucket"),
+        access_key_id: "K".to_string(),
+        secret_access_key: "S".to_string(),
+        auth_header: String::new(),
+    };
+    let head_res = MirrorUploader::new()
+        .head_exists(&head_cfg, &BlobHash::of_bytes(b"hello"))
+        .await;
+    assert!(
+        head_res.is_err(),
+        "HTTP 403 on HEAD must return Err instead of Ok(false)"
+    );
+}

@@ -41,7 +41,8 @@ pub fn load_mirror_upload_config(data_dir: &Path) -> MirrorUploadConfig {
 }
 
 /// Persist `<data_dir>/mirror_upload.json` strictly inside the creator's private local vault.
-/// Sets `0600` permissions on Unix because the file may contain creator-supplied R2/S3 keys.
+/// Uses atomic write with `0600` permissions on Unix BEFORE writing because the file may contain
+/// creator-supplied R2/S3 keys.
 pub fn save_mirror_upload_config(
     data_dir: &Path,
     cfg: &MirrorUploadConfig,
@@ -51,14 +52,7 @@ pub fn save_mirror_upload_config(
     let path = data_dir.join("mirror_upload.json");
     let raw = serde_json::to_string_pretty(cfg)
         .map_err(|e| NodeError::Storage(format!("serialize mirror_upload.json: {e}")))?;
-    std::fs::write(&path, raw)
-        .map_err(|e| NodeError::Storage(format!("write mirror_upload.json: {e}")))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    localpeer_node::atomic_write_file(&path, raw.as_bytes(), true)?;
     Ok(())
 }
 
@@ -198,6 +192,16 @@ pub async fn mirror_all_public_creations(
     Ok(report)
 }
 
+/// RAII cleanup guard ensuring temporary mirror staging files are deleted even if an async
+/// task is cancelled mid-export or mid-upload.
+struct TempFileDrop(PathBuf);
+
+impl Drop for TempFileDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 async fn sync_blob_list(
     node: &LocalPeerNode,
     uploader: &MirrorUploader,
@@ -213,6 +217,7 @@ async fn sync_blob_list(
         }
 
         let tmp_path = temp_stage_path(blob);
+        let _cleanup_guard = TempFileDrop(tmp_path.clone());
         let export_res = node.export_local_blob_to_path(*blob, &tmp_path).await;
         match export_res {
             Ok(_) => {
@@ -238,7 +243,7 @@ async fn sync_blob_list(
                 report.errors.push(format!("{}: {e}", &blob.to_hex()[..12]));
             }
         }
-        // Always clean up staged temp file regardless of upload result.
+        // Best-effort async removal before drop guard runs synchronously.
         let _ = tokio::fs::remove_file(&tmp_path).await;
     }
 }

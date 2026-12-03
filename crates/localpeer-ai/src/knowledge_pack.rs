@@ -12,6 +12,50 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Security ceilings guarding Knowledge Pack `.zip` extraction against decompression bombs (`W2-P0-2`).
+const MAX_PACK_ZIP_ENTRIES: usize = 256;
+const MAX_PACK_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PACK_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_DOC_RECURSION_DEPTH: usize = 32;
+const MAX_PACK_SOURCE_DOCS: usize = 100_000;
+
+static PACK_EXTRACT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Rejects Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`)
+/// and hidden dotfiles so malicious archives cannot create device files or overwrite dotfiles.
+fn is_safe_flat_zip_filename(name: &str) -> bool {
+    if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
 
 use localpeer_proto::{
     CuratedLinkEntry, SignedEnvelope, WotTrustTier, score_curated_link,
@@ -223,10 +267,21 @@ pub fn build_knowledge_pack_from_path(
         .filter(|s| !s.is_empty())
         .map(|s| s.trim_end_matches('/').to_string());
 
-    if source_path.is_file() {
+    let meta = fs::symlink_metadata(source_path).map_err(|_| {
+        AiError::Index(format!(
+            "knowledge pack source path does not exist: {}",
+            source_path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(AiError::Index(
+            "knowledge pack source path cannot be a symlink".into(),
+        ));
+    }
+    if meta.is_file() {
         collect_docs_from_file(source_path, source_path.parent().unwrap_or(source_path), base.as_deref(), &mut docs)?;
-    } else if source_path.is_dir() {
-        collect_docs_recursive(source_path, source_path, base.as_deref(), &mut docs)?;
+    } else if meta.is_dir() {
+        collect_docs_recursive(source_path, source_path, base.as_deref(), &mut docs, 0)?;
     } else {
         return Err(AiError::Index(format!(
             "knowledge pack source path does not exist: {}",
@@ -242,7 +297,11 @@ fn collect_docs_recursive(
     dir: &Path,
     base_url: Option<&str>,
     out: &mut Vec<KnowledgeDoc>,
+    depth: usize,
 ) -> Result<(), AiError> {
+    if depth > MAX_DOC_RECURSION_DEPTH || out.len() >= MAX_PACK_SOURCE_DOCS {
+        return Ok(());
+    }
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .map_err(|e| AiError::Index(format!("read source dir {}: {e}", dir.display())))?
         .filter_map(|e| e.ok().map(|x| x.path()))
@@ -250,6 +309,9 @@ fn collect_docs_recursive(
     entries.sort();
 
     for path in entries {
+        if out.len() >= MAX_PACK_SOURCE_DOCS {
+            break;
+        }
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -257,9 +319,16 @@ fn collect_docs_recursive(
         if name.starts_with('.') || name == "target" || name == "node_modules" {
             continue;
         }
-        if path.is_dir() {
-            collect_docs_recursive(root, &path, base_url, out)?;
-        } else if path.is_file() {
+        // Use `symlink_metadata` so symlinks are never followed out of the corpus directory (`W2-P0-2`).
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_docs_recursive(root, &path, base_url, out, depth + 1)?;
+        } else if meta.is_file() {
             collect_docs_from_file(&path, root, base_url, out)?;
         }
     }
@@ -332,6 +401,7 @@ pub struct MountedKnowledgePack {
     pack_slug: String,
     pack_title: String,
     index: Index,
+    reader: tantivy::IndexReader,
     f_url: Field,
     f_title: Field,
     f_body: Field,
@@ -340,8 +410,9 @@ pub struct MountedKnowledgePack {
 }
 
 impl MountedKnowledgePack {
-    /// Extracts a BLAKE3-verified `.zip` Knowledge Pack into `mount_dir` with strict zip-slip
-    /// path traversal protection and opens it read-only via `MmapDirectory`.
+    /// Atomically extracts a BLAKE3-verified `.zip` Knowledge Pack into `mount_dir` with strict
+    /// zip-slip, reserved-name, and decompression-bomb guards (`W2-P0-2`, `W2-P1-5`), then opens
+    /// it read-only via `MmapDirectory` with a persistent reusable `IndexReader`.
     pub fn extract_and_mount(
         zip_path: &Path,
         mount_dir: &Path,
@@ -350,29 +421,84 @@ impl MountedKnowledgePack {
     ) -> Result<Self, AiError> {
         let meta_marker = mount_dir.join("meta.json");
         if !meta_marker.exists() {
-            fs::create_dir_all(mount_dir)
-                .map_err(|e| AiError::Index(format!("create mount dir: {e}")))?;
-            let f = File::open(zip_path)
-                .map_err(|e| AiError::Index(format!("open pack zip: {e}")))?;
-            let mut archive = ZipArchive::new(f)
-                .map_err(|e| AiError::Index(format!("read pack zip archive: {e}")))?;
+            let parent = mount_dir.parent().unwrap_or_else(|| Path::new("."));
+            fs::create_dir_all(parent)
+                .map_err(|e| AiError::Index(format!("create mount parent dir: {e}")))?;
+            let seq = PACK_EXTRACT_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir_name = mount_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("pack");
+            let stage_dir = parent.join(format!(".{dir_name}.extract.{}.{seq}", std::process::id()));
+            fs::create_dir_all(&stage_dir)
+                .map_err(|e| AiError::Index(format!("create pack extract stage dir: {e}")))?;
 
-            for i in 0..archive.len() {
-                let mut entry = archive
-                    .by_index(i)
-                    .map_err(|e| AiError::Index(format!("zip entry {i}: {e}")))?;
-                // Strict zip-slip guard: reject `..` traversal or nested subdirectories.
-                let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
-                    continue;
-                };
-                if enclosed.components().count() != 1 || entry.is_dir() {
-                    continue;
+            let extract_res = (|| -> Result<(), AiError> {
+                let f = File::open(zip_path)
+                    .map_err(|e| AiError::Index(format!("open pack zip: {e}")))?;
+                let mut archive = ZipArchive::new(f)
+                    .map_err(|e| AiError::Index(format!("read pack zip archive: {e}")))?;
+                if archive.len() > MAX_PACK_ZIP_ENTRIES {
+                    return Err(AiError::Index(format!(
+                        "pack zip exceeds max entries ({} > {MAX_PACK_ZIP_ENTRIES})",
+                        archive.len()
+                    )));
                 }
-                let dest = mount_dir.join(&enclosed);
-                let mut out_f = File::create(&dest)
-                    .map_err(|e| AiError::Index(format!("extract {}: {e}", enclosed.display())))?;
-                std::io::copy(&mut entry, &mut out_f)
-                    .map_err(|e| AiError::Index(format!("copy {}: {e}", enclosed.display())))?;
+
+                let mut total_written = 0u64;
+                for i in 0..archive.len() {
+                    let entry = archive
+                        .by_index(i)
+                        .map_err(|e| AiError::Index(format!("zip entry {i}: {e}")))?;
+                    // Strict zip-slip guard: reject `..`, nested dirs, dotfiles, and Windows reserved names.
+                    let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                        continue;
+                    };
+                    if enclosed.components().count() != 1 || entry.is_dir() || entry.is_symlink() {
+                        continue;
+                    }
+                    let Some(fname) = enclosed.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if !is_safe_flat_zip_filename(fname) {
+                        continue;
+                    }
+
+                    let remaining_total = MAX_PACK_TOTAL_BYTES.saturating_sub(total_written);
+                    let entry_limit = MAX_PACK_ENTRY_BYTES.min(remaining_total);
+                    let dest = stage_dir.join(fname);
+                    let mut out_f = File::create(&dest)
+                        .map_err(|e| AiError::Index(format!("extract {fname}: {e}")))?;
+                    // Read at most `entry_limit + 1` bytes so a zip bomb with forged headers aborts immediately.
+                    let mut bounded = entry.take(entry_limit.saturating_add(1));
+                    let written = std::io::copy(&mut bounded, &mut out_f)
+                        .map_err(|e| AiError::Index(format!("copy {fname}: {e}")))?;
+                    if written > entry_limit {
+                        return Err(AiError::Index(format!(
+                            "pack zip entry '{fname}' exceeded decompression safety limit"
+                        )));
+                    }
+                    total_written = total_written.saturating_add(written);
+                }
+
+                if !stage_dir.join("meta.json").exists() {
+                    return Err(AiError::Index(
+                        "extracted pack archive is missing tantivy meta.json".into(),
+                    ));
+                }
+
+                // Atomically publish the verified stage directory into `mount_dir`.
+                if mount_dir.exists() {
+                    let _ = fs::remove_dir_all(mount_dir);
+                }
+                fs::rename(&stage_dir, mount_dir)
+                    .map_err(|e| AiError::Index(format!("commit extracted pack dir: {e}")))?;
+                Ok(())
+            })();
+
+            if let Err(err) = extract_res {
+                let _ = fs::remove_dir_all(&stage_dir);
+                return Err(err);
             }
         }
 
@@ -380,6 +506,11 @@ impl MountedKnowledgePack {
             .map_err(|e| AiError::Index(format!("open mounted pack mmap dir: {e}")))?;
         let index = Index::open(dir)
             .map_err(|e| AiError::Index(format!("open mounted tantivy pack: {e}")))?;
+        let reader = index
+            .reader_builder()
+            .reload_policy(tantivy::ReloadPolicy::Manual)
+            .try_into()
+            .map_err(|e| AiError::Index(format!("open pack reader: {e}")))?;
         let schema = index.schema();
         let f_url = schema
             .get_field("url")
@@ -401,6 +532,7 @@ impl MountedKnowledgePack {
             pack_slug: pack_slug.to_string(),
             pack_title: pack_title.to_string(),
             index,
+            reader,
             f_url,
             f_title,
             f_body,
@@ -414,11 +546,7 @@ impl MountedKnowledgePack {
         if query.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let reader = self
-            .index
-            .reader()
-            .map_err(|e| AiError::Index(format!("pack reader: {e}")))?;
-        let searcher = reader.searcher();
+        let searcher = self.reader.searcher();
         let mut parser =
             QueryParser::for_index(&self.index, vec![self.f_title, self.f_body, self.f_tags]);
         parser.set_field_boost(self.f_title, 2.5);
@@ -488,10 +616,30 @@ where
         return Ok(Vec::new());
     }
 
+    // Deduplicate verified envelopes by `(author, link_id)` keeping strictly the highest `seq`
+    // so one author cannot inflate `endorser_count` via duplicate entries AND a higher-`seq`
+    // retraction (`endorsed = false`) cleanly suppresses older `endorsed = true` entries (`W2-P1-8`).
+    let mut latest_by_author_link: std::collections::HashMap<
+        (localpeer_proto::ChannelId, localpeer_proto::BlobHash),
+        &SignedEnvelope<CuratedLinkEntry>,
+    > = std::collections::HashMap::new();
+    for env in entries {
+        if env.verify().is_err() {
+            continue;
+        }
+        let key = (env.author, env.payload.link_id);
+        match latest_by_author_link.get(&key) {
+            Some(prev) if prev.payload.seq >= env.payload.seq => {}
+            _ => {
+                latest_by_author_link.insert(key, env);
+            }
+        }
+    }
+
     // Filter strictly to active, signature-verified endorsements whose author passes WoT policy.
-    let active: Vec<(&SignedEnvelope<CuratedLinkEntry>, WotTrustTier)> = entries
-        .iter()
-        .filter(|env| env.payload.endorsed && env.verify().is_ok())
+    let active: Vec<(&SignedEnvelope<CuratedLinkEntry>, WotTrustTier)> = latest_by_author_link
+        .into_values()
+        .filter(|env| env.payload.endorsed)
         .filter_map(|env| {
             let tier = trust_for_author(&env.author);
             score_curated_link(1.0, tier, include_unverified).map(|_| (env, tier))

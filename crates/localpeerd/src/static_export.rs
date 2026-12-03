@@ -110,14 +110,13 @@ pub async fn export_static_channel_site(
             .map_err(|e| NodeError::Storage(format!("create export dir {}: {e}", dir.display())))?;
     }
 
-    let clean_base = opts
-        .public_base_url
-        .as_deref()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
+    let clean_base = crate::activitypub::sanitize_public_base_url(opts.public_base_url.as_deref());
 
     // Optional Bring-Your-Own static website banner slot (ONLY rendered on the creator's own
     // exported public website; native P2P desktop app remains 100% ad-free & spyware-free).
+    // Security note: this field is intentionally creator-authored raw HTML for self-hosted
+    // sponsor/ad widgets (e.g., EthicalAds/Carbon) on the creator's own static domain; callers
+    // MUST NEVER populate it from untrusted remote P2P payloads.
     let byo_banner_block = opts
         .web_banner_html
         .as_deref()
@@ -164,14 +163,12 @@ pub async fn export_static_channel_site(
     files_written.push(".nojekyll".to_string());
 
     // 2. Write signed `.well-known/localpeer.json` for automatic Layer-2 verification.
+    // Extract ONLY the pure hostname (dropping any GitHub Pages subpath like `/LocalPeer`)
+    // so domain-verification proofs match DNS/TLS hostnames strictly.
     let domain_for_proof = clean_base
         .as_deref()
-        .map(|u| {
-            u.trim_start_matches("https://")
-                .trim_start_matches("http://")
-                .trim_end_matches('/')
-                .to_string()
-        })
+        .and_then(|u| reqwest::Url::parse(u).ok())
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
         .or_else(|| profile.as_ref().and_then(|p| p.vanity_domain.clone()))
         .unwrap_or_else(|| "yourdomain.com".to_string());
     if let Ok((_dns, _cbor, wk_json)) = node.generate_domain_verification_proof(&domain_for_proof) {
@@ -244,7 +241,7 @@ pub async fn export_static_channel_site(
         }
 
         // Export first WebVTT caption file + extract plain text for Google Search indexing (bounded at 2 MiB).
-        let mut vtt_rel: Option<String> = None;
+        let mut vtt_rel: Option<(String, String, String)> = None;
         let mut transcript_plain = String::new();
         if let Some(cap) = env.payload.captions.first()
             && let Ok(bytes) = node
@@ -256,7 +253,17 @@ pub async fn export_static_channel_site(
             tokio::fs::write(vtt_dir.join(&fname), text.as_bytes())
                 .await
                 .map_err(|e| NodeError::Storage(format!("write vtt {fname}: {e}")))?;
-            vtt_rel = Some(format!("vtt/{fname}"));
+            let cap_label = if cap.label.trim().is_empty() {
+                "Subtitles".to_string()
+            } else {
+                cap.label.clone()
+            };
+            let cap_lang = if cap.lang.trim().is_empty() {
+                "en".to_string()
+            } else {
+                cap.lang.clone()
+            };
+            vtt_rel = Some((format!("vtt/{fname}"), cap_label, cap_lang));
             transcript_plain = strip_vtt_to_plain_text(&text);
             files_written.push(format!("vtt/{fname}"));
             captions_written += 1;
@@ -299,10 +306,12 @@ pub async fn export_static_channel_site(
             .or_else(|| first_mirror.as_deref().map(|m| format!("{m}/{blob_hex}")));
 
         let track_tag = vtt_rel
-            .as_deref()
-            .map(|r| {
+            .as_ref()
+            .map(|(r, label, lang)| {
                 format!(
-                    "<track kind=\"subtitles\" label=\"English\" srclang=\"en\" src=\"../{r}\" default />"
+                    "<track kind=\"subtitles\" label=\"{}\" srclang=\"{}\" src=\"../{r}\" default />",
+                    escape_html(label),
+                    escape_html(lang),
                 )
             })
             .unwrap_or_default();
@@ -390,9 +399,19 @@ pub async fn export_static_channel_site(
 
         let watch_rel = format!("watch/{safe_slug}.html");
         let watch_abs = abs_url(clean_base.as_deref(), &format!("/{watch_rel}"));
+        // Inside `watch/{safe_slug}.html`, relative URLs resolve from `watch/`, so when no
+        // `public_base_url` is configured use `{safe_slug}.html` and `../thumbs/...` instead of
+        // `watch/{safe_slug}.html` (which would resolve to `watch/watch/...`).
+        let watch_page_url = match clean_base.as_deref() {
+            Some(_) => watch_abs.clone(),
+            None => format!("{safe_slug}.html"),
+        };
         let og_image_meta = match &thumb_rel {
             Some(r) => {
-                let abs_img = abs_url(clean_base.as_deref(), &format!("/{r}"));
+                let abs_img = match clean_base.as_deref() {
+                    Some(_) => abs_url(clean_base.as_deref(), &format!("/{r}")),
+                    None => format!("../{r}"),
+                };
                 let img_esc = escape_html(&abs_img);
                 format!(
                     "<meta property=\"og:image\" content=\"{img_esc}\" />\n<meta name=\"twitter:card\" content=\"summary_large_image\" />\n<meta name=\"twitter:image\" content=\"{img_esc}\" />"
@@ -447,7 +466,7 @@ pub async fn export_static_channel_site(
   <a href="{launcher_esc}">Open in LocalPeer Web Launcher</a>
 </footer>
 </div></body></html>"##,
-            watch_abs_esc = escape_html(&watch_abs),
+            watch_abs_esc = escape_html(&watch_page_url),
             launcher_esc = escape_html(&launcher_url),
         );
 
@@ -661,6 +680,31 @@ pub async fn export_static_channel_site(
     .map_err(|e| NodeError::Storage(format!("write ap/outbox.json: {e}")))?;
     files_written.push("ap/outbox.json".to_string());
 
+    // Also emit individual ActivityPub `Note` documents (`ap/items/{safe_slug}.json`) for
+    // static-host Fediverse inspection without leaking any members-only items.
+    if !ap_items.is_empty() {
+        let ap_items_dir = ap_dir.join("items");
+        tokio::fs::create_dir_all(&ap_items_dir)
+            .await
+            .map_err(|e| NodeError::Storage(format!("create ap/items export dir: {e}")))?;
+        for it in &ap_items {
+            let safe = sanitize_filename_slug(&it.slug);
+            if safe.is_empty() {
+                continue;
+            }
+            let note_json =
+                crate::activitypub::build_note_object_json(clean_base.as_deref(), it, true);
+            let rel_name = format!("ap/items/{safe}.json");
+            tokio::fs::write(
+                ap_items_dir.join(format!("{safe}.json")),
+                serde_json::to_string_pretty(&note_json).unwrap_or_default(),
+            )
+            .await
+            .map_err(|e| NodeError::Storage(format!("write {rel_name}: {e}")))?;
+            files_written.push(rel_name);
+        }
+    }
+
     Ok(StaticSiteExportReport {
         output_dir: out.to_string_lossy().into_owned(),
         public_base_url: clean_base,
@@ -799,22 +843,25 @@ fn percent_encode(raw: &str) -> String {
     out
 }
 
+/// Hard bounds on static-site zip packaging so symlinks or oversized directories cannot exhaust
+/// host memory or exfiltrate files outside the exported static site directory.
+const MAX_EXPORT_ZIP_DEPTH: usize = 16;
+const MAX_EXPORT_ZIP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+
 /// Package an exported static site directory into an in-memory `.zip` archive so Studio users
 /// can click **Download Ready-to-Host .zip** directly in the browser!
 pub fn zip_directory_to_bytes(root: &Path) -> Result<Vec<u8>, NodeError> {
-    use std::io::Write;
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        add_dir_recursive(&mut zip, root, root, options)?;
+        let mut total_bytes = 0u64;
+        add_dir_recursive(&mut zip, root, root, options, 0, &mut total_bytes)?;
         zip.finish()
             .map_err(|e| NodeError::Storage(format!("finish static site zip: {e}")))?;
     }
-    let bytes = cursor.into_inner();
-    let _ = std::io::sink().write(&[]);
-    Ok(bytes)
+    Ok(cursor.into_inner())
 }
 
 fn add_dir_recursive<W: std::io::Write + std::io::Seek>(
@@ -822,15 +869,35 @@ fn add_dir_recursive<W: std::io::Write + std::io::Seek>(
     root: &Path,
     current: &Path,
     options: zip::write::SimpleFileOptions,
+    depth: usize,
+    total_bytes: &mut u64,
 ) -> Result<(), NodeError> {
+    if depth > MAX_EXPORT_ZIP_DEPTH {
+        return Err(NodeError::Storage(format!(
+            "static site export directory nesting exceeded max depth {MAX_EXPORT_ZIP_DEPTH}"
+        )));
+    }
     let entries = std::fs::read_dir(current)
         .map_err(|e| NodeError::Storage(format!("read_dir {}: {e}", current.display())))?;
     for entry in entries {
         let entry = entry.map_err(|e| NodeError::Storage(format!("dir entry: {e}")))?;
         let path = entry.path();
-        if path.is_dir() {
-            add_dir_recursive(zip, root, &path, options)?;
-        } else if path.is_file() {
+        // Use `symlink_metadata` so symlinks inside the export directory are never followed
+        // (prevents directory-loop recursion or archiving files outside `root`).
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| NodeError::Storage(format!("metadata {}: {e}", path.display())))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            add_dir_recursive(zip, root, &path, options, depth + 1, total_bytes)?;
+        } else if meta.is_file() {
+            let next_total = total_bytes.saturating_add(meta.len());
+            if next_total > MAX_EXPORT_ZIP_TOTAL_BYTES {
+                return Err(NodeError::Storage(format!(
+                    "static site zip exceeds {MAX_EXPORT_ZIP_TOTAL_BYTES} byte safety cap"
+                )));
+            }
             let rel = path
                 .strip_prefix(root)
                 .map_err(|e| NodeError::Storage(format!("strip_prefix: {e}")))?;
@@ -838,10 +905,16 @@ fn add_dir_recursive<W: std::io::Write + std::io::Seek>(
             let name = rel.to_string_lossy().replace('\\', "/");
             zip.start_file(&name, options)
                 .map_err(|e| NodeError::Storage(format!("zip start_file {name}: {e}")))?;
-            let data = std::fs::read(&path)
-                .map_err(|e| NodeError::Storage(format!("read {}: {e}", path.display())))?;
-            std::io::Write::write_all(zip, &data)
+            let mut file = std::fs::File::open(&path)
+                .map_err(|e| NodeError::Storage(format!("open {}: {e}", path.display())))?;
+            let copied = std::io::copy(&mut file, zip)
                 .map_err(|e| NodeError::Storage(format!("zip write {name}: {e}")))?;
+            *total_bytes = total_bytes.saturating_add(copied);
+            if *total_bytes > MAX_EXPORT_ZIP_TOTAL_BYTES {
+                return Err(NodeError::Storage(format!(
+                    "static site zip exceeds {MAX_EXPORT_ZIP_TOTAL_BYTES} byte safety cap"
+                )));
+            }
         }
     }
     Ok(())

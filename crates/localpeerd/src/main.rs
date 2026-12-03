@@ -82,8 +82,8 @@ enum Command {
     Subscribe {
         /// Target channel ID in hex.
         channel_hex: String,
-        /// Automatically pin and co-seed newest uploads within the configured disk budget.
-        #[arg(long, default_value_t = true)]
+        /// Automatically pin and co-seed newest uploads within the configured disk budget (`true`/`false`).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         auto_pin: bool,
     },
     /// Post a signed, micro-PoW-stamped Markdown comment on a creation.
@@ -269,18 +269,18 @@ enum WotCommand {
 enum DeviceSyncCommand {
     /// Export an XChaCha20-Poly1305 encrypted `.lpsync` library bundle (never exports root LP1 key).
     Export {
-        /// Passphrase protecting the encrypted `.lpsync` file (min 4 chars).
+        /// Passphrase protecting the encrypted `.lpsync` file (min 4 chars; prefers `LOCALPEER_SYNC_PASSPHRASE` env var to avoid process-list exposure).
         #[arg(long)]
-        passphrase: String,
+        passphrase: Option<String>,
         /// Destination file path (e.g. `my-library.lpsync`).
         #[arg(long)]
         out: PathBuf,
     },
     /// Decrypt and idempotently merge an `.lpsync` library bundle into this vault.
     Import {
-        /// Passphrase used when exporting the `.lpsync` file.
+        /// Passphrase used when exporting the `.lpsync` file (or set `LOCALPEER_SYNC_PASSPHRASE`).
         #[arg(long)]
-        passphrase: String,
+        passphrase: Option<String>,
         /// Source `.lpsync` file path.
         #[arg(long)]
         file: PathBuf,
@@ -335,29 +335,29 @@ enum SafetyCommand {
     /// Enable or disable default Safe Mode (blurs NSFW/scam items from unsubscribed channels).
     SetSafeMode {
         /// Whether Safe Mode is enabled (`true` or `false`).
-        #[arg(long)]
+        #[arg(long, action = clap::ArgAction::Set)]
         enabled: bool,
     },
     /// Enable Family / Kids PIN Mode (allowlist-only viewing, hides comments & disables global search).
     EnableFamilyMode {
-        /// Parental PIN (4..16 characters; stored only as salted 65,536-round BLAKE3 hash).
+        /// Parental PIN (4..16 characters; prefers `LOCALPEER_FAMILY_PIN` env var; stored only as salted 65,536-round BLAKE3 hash).
         #[arg(long)]
-        pin: String,
+        pin: Option<String>,
         /// Allowed 64-hex ChannelIds (repeatable).
         #[arg(long = "allow")]
         allow: Vec<String>,
-        /// Keep comments hidden while Family Mode is active (default: true).
-        #[arg(long, default_value_t = true)]
+        /// Keep comments hidden while Family Mode is active (`true`/`false`, default: true).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         hide_comments: bool,
-        /// Disable global internet DHT search while Family Mode is active (default: true).
-        #[arg(long, default_value_t = true)]
+        /// Disable global internet DHT search while Family Mode is active (`true`/`false`, default: true).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         disable_global_search: bool,
     },
     /// Unlock and disable Family / Kids Mode by verifying the configured PIN.
     DisableFamilyMode {
-        /// Parental PIN to verify.
+        /// Parental PIN to verify (or set `LOCALPEER_FAMILY_PIN` env var).
         #[arg(long)]
-        pin: String,
+        pin: Option<String>,
     },
     /// Locally mute a 64-hex ChannelId on this device only (never bans globally).
     MuteChannel {
@@ -555,7 +555,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("  Privacy:     Relay-Only (direct IP transports cleared)");
             }
 
-            let _public_web_handle = if let Some(bind_addr) = effective_public_web {
+            let public_web_handle = if let Some(bind_addr) = effective_public_web {
                 let (bound, handle) = localpeerd::public_web::serve_public_web(
                     daemon.node(),
                     bind_addr,
@@ -574,9 +574,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             // every 60s so newly published creator uploads stay co-seeded 24/7.
             let mut mirror_targets = Vec::new();
             for raw in &mirror_channels {
-                if let Ok((ch, addr)) = localpeer_node::node::parse_peer_target(raw) {
-                    println!("  Mirroring:   {ch} (auto-pin enabled)");
-                    mirror_targets.push((ch, addr));
+                match localpeer_node::node::parse_peer_target(raw) {
+                    Ok((ch, addr)) => {
+                        println!("  Mirroring:   {ch} (auto-pin enabled)");
+                        mirror_targets.push((ch, addr));
+                    }
+                    Err(err) => {
+                        eprintln!("  Warning: ignoring invalid --mirror target `{raw}`: {err}");
+                    }
                 }
             }
             if !mirror_targets.is_empty() {
@@ -585,18 +590,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            println!("Press Ctrl+C to shut down cleanly.");
+            println!("Press Ctrl+C (or send SIGTERM) to shut down cleanly.");
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
             ticker.tick().await;
+            let shutdown_sig = wait_for_shutdown_signal();
+            tokio::pin!(shutdown_sig);
             loop {
                 tokio::select! {
-                    _ = tokio::signal::ctrl_c() => break,
+                    _ = &mut shutdown_sig => break,
                     _ = ticker.tick(), if !mirror_targets.is_empty() => {
                         for (ch, addr) in &mirror_targets {
                             let _ = daemon.node().subscribe_and_sync(*ch, addr.clone(), true).await;
                         }
                     }
                 }
+            }
+            if let Some(handle) = public_web_handle {
+                handle.abort();
             }
             daemon.shutdown().await?;
         }
@@ -631,7 +641,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     slug: None,
                 })
                 .await?;
-            let blob = env.payload.renditions[0].blob;
+            let blob = env
+                .payload
+                .renditions
+                .first()
+                .map(|r| r.blob.to_hex())
+                .unwrap_or_else(|| "<none>".to_string());
             println!("Published creation:");
             println!("  Slug: {}", env.payload.slug);
             println!("  Blob: {blob}");
@@ -858,12 +873,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .node()
                 .replace_creation_media(&creation_slug, &file, None, None)
                 .await?;
+            let (new_blob, new_bytes) = env
+                .payload
+                .renditions
+                .first()
+                .map(|r| (r.blob.to_hex(), r.byte_len))
+                .unwrap_or_else(|| ("<none>".to_string(), 0));
             println!(
                 "Replaced media in-place for '{}' -> new BLAKE3 {} ({} bytes, updated_at={})",
-                env.payload.slug,
-                env.payload.renditions[0].blob.to_hex(),
-                env.payload.renditions[0].byte_len,
-                env.payload.updated_at,
+                env.payload.slug, new_blob, new_bytes, env.payload.updated_at,
             );
             daemon.shutdown().await?;
         }
@@ -895,6 +913,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         "creation '{creation_slug}' not found"
                     ))
                 })?;
+            // Guard privacy boundary: never accidentally announce encrypted members-only releases
+            // onto a public Mastodon / Fediverse timeline.
+            if env.payload.member_tier_key_id.is_some() {
+                let _ = daemon.shutdown().await;
+                return Err(format!(
+                    "refused to announce members-only creation '{}' to public Fediverse",
+                    env.payload.slug
+                )
+                .into());
+            }
             let watch_url = if let Some(base) = public_base_url {
                 format!("{}/watch/{}", base.trim().trim_end_matches('/'), env.payload.slug)
             } else {
@@ -965,7 +993,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     hide_comments,
                     disable_global_search,
                 } => {
-                    policy.enable_family_mode(&pin, allow, hide_comments, disable_global_search)?;
+                    let effective_pin = pin
+                        .or_else(|| std::env::var("LOCALPEER_FAMILY_PIN").ok())
+                        .filter(|s| !s.is_empty())
+                        .ok_or("missing --pin (or set LOCALPEER_FAMILY_PIN env var)")?;
+                    policy.enable_family_mode(
+                        &effective_pin,
+                        allow,
+                        hide_comments,
+                        disable_global_search,
+                    )?;
                     policy.save_to_dir(&cli.vault)?;
                     println!(
                         "Family PIN Mode ENABLED ({} allowlisted channel(s), hide_comments={}, disable_global_search={})",
@@ -975,7 +1012,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 SafetyCommand::DisableFamilyMode { pin } => {
-                    policy.disable_family_mode(&pin)?;
+                    let effective_pin = pin
+                        .or_else(|| std::env::var("LOCALPEER_FAMILY_PIN").ok())
+                        .filter(|s| !s.is_empty())
+                        .ok_or("missing --pin (or set LOCALPEER_FAMILY_PIN env var)")?;
+                    policy.disable_family_mode(&effective_pin)?;
                     policy.save_to_dir(&cli.vault)?;
                     println!("Family PIN Mode DISABLED.");
                 }
@@ -1078,8 +1119,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             match action {
                 DeviceSyncCommand::Export { passphrase, out } => {
+                    let effective_pass = passphrase
+                        .or_else(|| std::env::var("LOCALPEER_SYNC_PASSPHRASE").ok())
+                        .filter(|s| !s.is_empty())
+                        .ok_or("missing --passphrase (or set LOCALPEER_SYNC_PASSPHRASE env var)")?;
                     let daemon = LocalDaemon::start(slug, offline_cfg).await?;
-                    let bundle = daemon.node().export_encrypted_sync_bundle(&passphrase).await?;
+                    let bundle = daemon
+                        .node()
+                        .export_encrypted_sync_bundle(&effective_pass)
+                        .await?;
                     let raw = serde_json::to_string_pretty(&bundle)?;
                     std::fs::write(&out, raw)?;
                     println!(
@@ -1090,12 +1138,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     daemon.shutdown().await?;
                 }
                 DeviceSyncCommand::Import { passphrase, file } => {
+                    let effective_pass = passphrase
+                        .or_else(|| std::env::var("LOCALPEER_SYNC_PASSPHRASE").ok())
+                        .filter(|s| !s.is_empty())
+                        .ok_or("missing --passphrase (or set LOCALPEER_SYNC_PASSPHRASE env var)")?;
                     let raw = std::fs::read_to_string(&file)?;
                     let bundle: localpeer_node::EncryptedSyncBundle = serde_json::from_str(&raw)?;
                     let daemon = LocalDaemon::start(slug, offline_cfg).await?;
                     let rep = daemon
                         .node()
-                        .import_encrypted_sync_bundle(&bundle, &passphrase)
+                        .import_encrypted_sync_bundle(&bundle, &effective_pass)
                         .await?;
                     println!(
                         "Imported .lpsync from {}: {} sub(s), {} playlist(s), {} watch-later, {} history, {} pass(es), {} grant(s).",
@@ -1306,10 +1358,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             license,
             manifest_out,
         } => {
+            // Strictly sanitize `pack_slug` before joining into `<vault>/search_packs/` so a
+            // malicious `--slug ../../outside` argument can never write outside the vault.
+            let safe_pack_slug = sanitize_pack_slug(&pack_slug)?;
             let tmp_zip = cli
                 .vault
                 .join(localpeer_node::SEARCH_PACKS_DIR)
-                .join(format!("{pack_slug}.build.zip"));
+                .join(format!("{safe_pack_slug}.build.zip"));
+            let _cleanup = TmpFileCleanup(tmp_zip.clone());
             let (doc_count, byte_len) = localpeer_ai::build_knowledge_pack_from_path(
                 &source,
                 base_url.as_deref(),
@@ -1326,7 +1382,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let env = daemon
                 .node()
                 .publish_search_pack(
-                    pack_slug,
+                    safe_pack_slug,
                     title,
                     description,
                     topics,
@@ -1472,4 +1528,55 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+/// RAII guard removing a temporary build artifact on early return or error.
+struct TmpFileCleanup(PathBuf);
+
+impl Drop for TmpFileCleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Strictly validates a Knowledge Pack slug so it can never traverse directories when joined
+/// into `<vault>/search_packs/<slug>.build.zip`.
+fn sanitize_pack_slug(raw: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed.len() > 80
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'))
+    {
+        return Err(format!(
+            "invalid pack slug '{raw}': only 1..80 ASCII [a-z0-9_-] characters are allowed"
+        )
+        .into());
+    }
+    Ok(trimmed)
+}
+
+/// Waits for `Ctrl+C` on all platforms and `SIGTERM` on Unix (Docker/systemd/Umbrel stop signals)
+/// so SQLite checkpoints and iroh endpoints shut down cleanly without losing buffered state.
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

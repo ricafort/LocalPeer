@@ -110,10 +110,15 @@ pub fn load_or_create_identity(vault_dir: &Path) -> Result<SigningIdentity, Node
     // Derive OS-CSPRNG seed via `iroh::SecretKey::generate` (no duplicate `rand` crate needed).
     let mut rng = rand_seed_bytes();
     let identity = SigningIdentity::from_seed(rng);
-    std::fs::write(&key_path, identity.to_seed_bytes())
-        .map_err(|e| NodeError::Storage(format!("write identity.key: {e}")))?;
-    // Zeroize stack copy.
+    let mut seed_bytes = identity.to_seed_bytes();
+    // Why atomic_write_file(..., true): creates `identity.key` with restrictive `0600`
+    // permissions BEFORE writing the Ed25519 secret seed and renames atomically so crashes
+    // never leave a truncated key file or world-readable race window.
+    let write_res = localpeer_node::atomic_write_file(&key_path, &seed_bytes, true);
+    // Wipe both stack copies of the secret seed immediately.
     rng.fill(0);
+    seed_bytes.fill(0);
+    write_res?;
     Ok(identity)
 }
 

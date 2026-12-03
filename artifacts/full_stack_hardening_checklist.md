@@ -61,31 +61,31 @@
 
 ---
 
-## Wave 2 — Middle & Daemon Hardening (`localpeer-media`, `localpeer-ai`, `localpeer-bridge`, `localpeerd`)
+## Wave 2 — Middle & Daemon Hardening (`localpeer-media`, `localpeer-ai`, `localpeer-bridge`, `localpeerd`) — **COMPLETE (`v0.6.7`, 82/82 offline tests)**
 
 ### P0 — Critical Security & Data Loss
-- [ ] **W2-P0-1 · Fix FFmpeg `tee` Muxer Injection & Path Traversal in `package_vod` / `pack-index`** — `localpeer-media/src/lib.rs:274-394`, `localpeerd/src/main.rs:1309-1312`.
-- [ ] **W2-P0-2 · Zip Decompression Bomb & Symlink Traversal Guards** — `knowledge_pack.rs:260-376`, `takeout.rs:53-91`, `static_export.rs:831-834`.
-- [ ] **W2-P0-3 · Hardened `0o600` Atomic Writes for `identity.key` & `mirror_upload.json`** — `localpeerd/src/lib.rs:97-118`, `mirror_sync.rs:45-63`.
-- [ ] **W2-P0-4 · Fix SSRF, Cross-Origin Bearer Leak & Redirects in `localpeer-bridge`** — `syndication.rs:95-116`, `rss.rs:20-48`, `social_announce.rs:46-171`, `mirror_upload.rs:87-164`.
-- [ ] **W2-P0-5 · HTML-Escape `public_base_url` in `public_web.rs` & Guard BYO Banner** — `public_web.rs:61-63, 414, 528`, `static_export.rs:121-127`.
-- [ ] **W2-P0-6 · Block Vault Secret Exfiltration in MCP `localpeer_publish`** — `mcp.rs:201-228`.
+- [x] **W2-P0-1 · Fix FFmpeg `tee` Muxer Injection & Path Traversal in `package_vod` / `pack-index`** — `localpeer-media/src/lib.rs`, `localpeerd/src/main.rs`.
+- [x] **W2-P0-2 · Zip Decompression Bomb & Symlink Traversal Guards** — `knowledge_pack.rs`, `takeout.rs`, `static_export.rs`.
+- [x] **W2-P0-3 · Hardened `0o600` Atomic Writes for `identity.key` & `mirror_upload.json`** — `localpeerd/src/lib.rs`, `mirror_sync.rs`.
+- [x] **W2-P0-4 · Fix SSRF, Cross-Origin Bearer Leak & Redirects in `localpeer-bridge`** — `syndication.rs`, `rss.rs`, `social_announce.rs`, `mirror_upload.rs`.
+- [x] **W2-P0-5 · HTML-Escape `public_base_url` in `public_web.rs` & Guard BYO Banner** — `public_web.rs`, `static_export.rs`, `activitypub.rs`.
+- [x] **W2-P0-6 · Block Vault Secret Exfiltration in MCP `localpeer_publish`** — `mcp.rs`.
 
 ### P1 — Middle & Daemon Functional Bugs
-- [ ] **W2-P1-1 · Fix Whisper `.vtt` Filename Bug (`with_extension`) & Subprocess Cleanup (`.kill_on_drop(true)` + `-nostdin`)** — `localpeer-ai/src/lib.rs:564-625`, `localpeer-media/src/lib.rs:201-452`.
-- [ ] **W2-P1-2 · Fix FFmpeg `probe_encoders` Fallback, `hls_list_size=0` & `force_divisible_by=2`** — `localpeer-media/src/lib.rs:155-297, 383-403`.
-- [ ] **W2-P1-3 · Fix `public_web.rs` CSP Blocking `/sw.js`, Image MIME Sniffing, `HEAD` Play Count & `X-Forwarded-For` Spoofing** — `public_web.rs:78-631`, `gateway.rs:902-938`.
-- [ ] **W2-P1-4 · Fix `static_export.rs` Relative Paths (`public_base_url: None`), Caption Lang/Label, Domain Hostname & ActivityPub Note Route** — `static_export.rs:167-760`, `activitypub.rs:158`.
-- [ ] **W2-P1-5 · Atomic Knowledge Pack Extraction (Prevent Permanent Cache Poisoning)** — `knowledge_pack.rs:351-377`.
-- [ ] **W2-P1-6 · Handle Unix `SIGTERM` in `localpeerd start`, Fix `clap` Bool Flags, Guard Members-Only `Announce` & Warn on Invalid `--mirror`** — `localpeerd/src/main.rs:86-936`.
-- [ ] **W2-P1-7 · Fix Bridge Edge Cases (`unescape_xml` Order, `head_exists` 401/403, SigV4 Path Encoding, Atom Attributes/CDATA, Takeout Collisions)** — `subscriptions.rs`, `mirror_upload.rs`, `rss.rs`, `takeout.rs`.
-- [ ] **W2-P1-8 · Fix VTT Milliseconds (`00:01.5` → `500ms`), Lenient Tantivy Query Parser, & WoT Author Dedup** — `localpeer-ai/src/lib.rs:239-352`, `knowledge_pack.rs:588-614`.
-- [ ] **W2-P1-9 · Fix MCP JSON-RPC 2.0 Compliance (`id: null`, `ping`, `isError`) & Guard `renditions.first()`** — `mcp.rs:20-371`, `main.rs:634-865`.
+- [x] **W2-P1-1 · Fix Whisper `.vtt` Filename Bug (`with_extension`) & Subprocess Cleanup (`.kill_on_drop(true)` + `-nostdin`)** — `localpeer-ai/src/lib.rs`, `localpeer-media/src/lib.rs`.
+- [x] **W2-P1-2 · Fix FFmpeg `probe_encoders` Fallback, `hls_list_size=0` & `force_divisible_by=2`** — `localpeer-media/src/lib.rs`.
+- [x] **W2-P1-3 · Fix `public_web.rs` CSP Blocking `/sw.js`, Image MIME Sniffing, `HEAD` Play Count & `X-Forwarded-For` Spoofing** — `public_web.rs`, `gateway.rs`.
+- [x] **W2-P1-4 · Fix `static_export.rs` Relative Paths (`public_base_url: None`), Caption Lang/Label, Domain Hostname & ActivityPub Note Route** — `static_export.rs`, `activitypub.rs`, `public_web.rs`.
+- [x] **W2-P1-5 · Atomic Knowledge Pack Extraction (Prevent Permanent Cache Poisoning)** — `knowledge_pack.rs`.
+- [x] **W2-P1-6 · Handle Unix `SIGTERM` in `localpeerd start`, Fix `clap` Bool Flags, Guard Members-Only `Announce` & Warn on Invalid `--mirror`** — `localpeerd/src/main.rs`.
+- [x] **W2-P1-7 · Fix Bridge Edge Cases (`unescape_xml` Order, `head_exists` 401/403, SigV4 Path Encoding, Atom Attributes/CDATA, Takeout Collisions)** — `subscriptions.rs`, `mirror_upload.rs`, `rss.rs`, `takeout.rs`.
+- [x] **W2-P1-8 · Fix VTT Milliseconds (`00:01.5` → `500ms`), Lenient Tantivy Query Parser, & WoT Author Dedup** — `localpeer-ai/src/lib.rs`, `knowledge_pack.rs`.
+- [x] **W2-P1-9 · Fix MCP JSON-RPC 2.0 Compliance (`id: null`, `ping`, `isError`) & Guard `renditions.first()`** — `mcp.rs`, `main.rs`.
 
 ### P2 — Middle & Daemon Memory, Concurrency & Secret Hygiene
-- [ ] **W2-P2-1 · Eliminate Full-File RAM Reads in `DefaultPerceptualHasher` & `ResumableUploadClient` + Clean Temp Files on Drop** — `localpeer-media/src/lib.rs:495`, `syndication.rs:56`, `mirror_sync.rs:215`.
-- [ ] **W2-P2-2 · Reuse `tantivy::IndexReader` + Offload Sync Indexing/Commits to `spawn_blocking`** — `localpeer-ai/src/lib.rs:191-275`, `knowledge_pack.rs:417`.
-- [ ] **W2-P2-3 · Redact Secrets in `Debug` Impls & Add Env-Var Alternatives for Sensitive CLI Flags + Cap MCP Line Length** — `mirror_upload.rs:44`, `social_announce.rs:20`, `syndication.rs:14`, `mcp.rs:33`.
+- [x] **W2-P2-1 · Eliminate Full-File RAM Reads in `DefaultPerceptualHasher` & `ResumableUploadClient` + Clean Temp Files on Drop** — `localpeer-media/src/lib.rs`, `syndication.rs`, `mirror_sync.rs`.
+- [x] **W2-P2-2 · Reuse `tantivy::IndexReader` + Offload Sync Indexing/Commits to `spawn_blocking`** — `localpeer-ai/src/lib.rs`, `knowledge_pack.rs`.
+- [x] **W2-P2-3 · Redact Secrets in `Debug` Impls & Add Env-Var Alternatives for Sensitive CLI Flags + Cap MCP Line Length** — `mirror_upload.rs`, `social_announce.rs`, `syndication.rs`, `mcp.rs`, `main.rs`.
 
 ---
 

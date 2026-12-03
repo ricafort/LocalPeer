@@ -257,10 +257,11 @@ fn split_csv_line(line: &str) -> Vec<String> {
 }
 
 pub(crate) fn unescape_xml(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    // Decode `&amp;` LAST so double-encoded entities like `&amp;lt;` become `&lt;`, NOT `<` (`W2-P1-7`).
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }

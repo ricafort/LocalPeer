@@ -20,8 +20,8 @@ use std::net::SocketAddr;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use localpeer_node::{LocalPeerNode, NodeError, ReplicaStore, SqliteReplicaStore};
@@ -58,9 +58,7 @@ pub async fn serve_public_web(
     bind: SocketAddr,
     public_base_url: Option<String>,
 ) -> Result<(SocketAddr, JoinHandle<()>), NodeError> {
-    let clean_base = public_base_url
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| s.starts_with("https://") || s.starts_with("http://"));
+    let clean_base = crate::activitypub::sanitize_public_base_url(public_base_url.as_deref());
 
     let state = PublicWebState {
         channel_id: node.channel_id(),
@@ -80,9 +78,11 @@ pub async fn serve_public_web(
         .route("/.well-known/webfinger", get(route_webfinger))
         .route("/ap/actor.json", get(route_ap_actor))
         .route("/ap/outbox.json", get(route_ap_outbox))
+        .route("/ap/items/{slug}", get(route_ap_item))
         .route("/manifest.webmanifest", get(route_pwa_manifest))
         .route("/icon.svg", get(route_pwa_icon))
         .route("/sw.js", get(route_pwa_sw))
+        .route("/sw-register.js", get(route_pwa_sw_register))
         .with_state(state);
 
     let listener = TcpListener::bind(bind)
@@ -93,7 +93,11 @@ pub async fn serve_public_web(
         .map_err(|e| NodeError::Transport(format!("public-web local_addr: {e}")))?;
 
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
     });
 
     Ok((local_addr, handle))
@@ -185,10 +189,13 @@ fn security_html_response(html: String) -> Response {
         header::HeaderName::from_static("referrer-policy"),
         HeaderValue::from_static("no-referrer"),
     );
+    // Why `script-src 'self'` (instead of `'none'` or `'unsafe-inline'`):
+    // Allows our same-origin `/sw-register.js` PWA registration script while still blocking
+    // inline `<script>` injection and any third-party script execution.
     h.insert(
         header::HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static(
-            "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'none'; frame-ancestors 'none'",
+            "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'",
         ),
     );
     resp
@@ -373,7 +380,7 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
     let handle_esc = escape_html(&handle);
     let bio_esc = escape_html(&bio);
     let ch_hex = self_ch.to_hex();
-    let rss_url = abs_url(state.public_base_url.as_deref(), "/rss.xml");
+    let rss_url = escape_html(&abs_url(state.public_base_url.as_deref(), "/rss.xml"));
 
     // Why render a browser onboarding card when empty: satisfies Umbrel/CasaOS App Store
     // usability standards so new home-server owners immediately see live node status, their
@@ -412,7 +419,7 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="alternate" type="application/rss+xml" title="{name_esc} RSS" href="{rss_url}" />
-<script>if("serviceWorker"in navigator){{navigator.serviceWorker.register("/sw.js").catch(()=>{{}});}}</script>
+<script src="/sw-register.js" defer></script>
 <style>{PUBLIC_CSS}</style></head><body><div class="wrap">
 <header>
   <div>
@@ -511,10 +518,10 @@ async fn page_watch_video(
         ),
     };
 
-    let watch_url = abs_url(
+    let watch_url = escape_html(&abs_url(
         state.public_base_url.as_deref(),
-        &format!("/watch/{}", escape_html(&env.payload.slug)),
-    );
+        &format!("/watch/{}", env.payload.slug),
+    ));
 
     let html = format!(
         r##"<!doctype html><html lang="en"><head>
@@ -530,7 +537,7 @@ async fn page_watch_video(
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-<script>if("serviceWorker"in navigator){{navigator.serviceWorker.register("/sw.js").catch(()=>{{}});}}</script>
+<script src="/sw-register.js" defer></script>
 {og_image_tag}
 <style>{PUBLIC_CSS}</style></head><body><div class="wrap">
 <header>
@@ -554,6 +561,8 @@ async fn page_watch_video(
 async fn route_public_media(
     State(state): State<PublicWebState>,
     Path(blob_hex): Path<String>,
+    method: Method,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     req_headers: HeaderMap,
 ) -> Response {
     let Ok(blob) = BlobHash::from_hex(blob_hex.trim()) else {
@@ -565,46 +574,14 @@ async fn route_public_media(
         return (StatusCode::NOT_FOUND, "blob not publicly listed").into_response();
     }
 
-    // Privacy-preserving Web Portal play counter (`v0.6.1`):
-    // Record +1 anonymized browser play per `(video, daily_salted_hash, utc_day)` when a browser
-    // starts streaming a public video/audio blob (initial byte-0 range or full GET). Raw IP
-    // addresses and User-Agents are hashed with an ephemeral in-memory salt and NEVER persisted.
-    let is_initial_play = req_headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .is_none_or(|r| r.starts_with("bytes=0-"));
-    if is_initial_play
-        && let Ok(Some((creator, slug, _))) = state.store.find_creation_by_blob(&blob)
-    {
-        let utc_day = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() / 86_400)
-            .unwrap_or(0);
-        let fwd = req_headers
-            .get("x-forwarded-for")
-            .or_else(|| req_headers.get("cf-connecting-ip"))
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("direct");
-        let ua = req_headers
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("browser");
-        let mut h_in = Vec::with_capacity(64 + fwd.len() + ua.len());
-        h_in.extend_from_slice(&state.daily_salt);
-        h_in.extend_from_slice(&utc_day.to_le_bytes());
-        h_in.extend_from_slice(fwd.as_bytes());
-        h_in.push(b'|');
-        h_in.extend_from_slice(ua.as_bytes());
-        let daily_hash = BlobHash::of_bytes(&h_in).to_hex();
-        let _ = state
-            .store
-            .record_web_portal_play(&creator, &slug, &daily_hash, utc_day);
-    }
-
     // Stream directly through the local loopback HTTP 206 gateway so multi-GB range seeking,
     // MIME sniffing, and progressive P2P chunk fetching all reuse one battle-tested code path.
     let upstream_url = format!("{}/blob/{canonical_hex}", state.gateway_base_url);
-    let mut req = state.http_client.get(&upstream_url);
+    let mut req = if method == Method::HEAD {
+        state.http_client.head(&upstream_url)
+    } else {
+        state.http_client.get(&upstream_url)
+    };
     if let Some(range) = req_headers.get(header::RANGE) {
         req = req.header(header::RANGE, range);
     }
@@ -613,6 +590,55 @@ async fn route_public_media(
         return (StatusCode::BAD_GATEWAY, "local media gateway unavailable").into_response();
     };
     let status = upstream.status();
+
+    // Privacy-preserving Web Portal play counter (`v0.6.1` + hardened in `v0.6.7`):
+    // Record +1 anonymized browser play ONLY on successful `GET` (`200 OK` or `206 Partial Content`)
+    // for an initial byte-0 range or full fetch — never on `HEAD` probes or failed/404/416 upstream
+    // responses. Only trust proxy headers (`X-Forwarded-For` / `CF-Connecting-IP`) when the direct
+    // TCP peer is loopback (e.g. local Caddy/Nginx/Cloudflare Tunnel) so arbitrary internet clients
+    // cannot spoof infinite unique IPs to inflate play counts.
+    let is_initial_play = method == Method::GET
+        && (status == StatusCode::OK || status == StatusCode::PARTIAL_CONTENT)
+        && req_headers
+            .get(header::RANGE)
+            .and_then(|v| v.to_str().ok())
+            .is_none_or(|r| r.starts_with("bytes=0-"));
+    if is_initial_play
+        && let Ok(Some((creator, slug, _))) = state.store.find_creation_by_blob(&blob)
+    {
+        let utc_day = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() / 86_400)
+            .unwrap_or(0);
+        let client_id = if peer_addr.ip().is_loopback() {
+            req_headers
+                .get("cf-connecting-ip")
+                .or_else(|| req_headers.get("x-forwarded-for"))
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(',').next())
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| peer_addr.ip().to_string())
+        } else {
+            peer_addr.ip().to_string()
+        };
+        let ua = req_headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("browser");
+        let mut h_in = Vec::with_capacity(64 + client_id.len() + ua.len());
+        h_in.extend_from_slice(&state.daily_salt);
+        h_in.extend_from_slice(&utc_day.to_le_bytes());
+        h_in.extend_from_slice(client_id.as_bytes());
+        h_in.push(b'|');
+        h_in.extend_from_slice(ua.as_bytes());
+        let daily_hash = BlobHash::of_bytes(&h_in).to_hex();
+        let _ = state
+            .store
+            .record_web_portal_play(&creator, &slug, &daily_hash, utc_day);
+    }
+
     let mut builder = Response::builder().status(status);
     for hdr_name in [
         header::CONTENT_TYPE,
@@ -630,7 +656,11 @@ async fn route_public_media(
         HeaderValue::from_static("nosniff"),
     );
 
-    let body = Body::from_stream(upstream.bytes_stream());
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from_stream(upstream.bytes_stream())
+    };
     builder
         .body(body)
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -780,7 +810,27 @@ async fn route_pwa_sw() -> Response {
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-cache")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
         .body(Body::from(PWA_SERVICE_WORKER_JS))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Same-origin external script registering `/sw.js` cleanly under `script-src 'self'` CSP.
+async fn route_pwa_sw_register() -> Response {
+    const SW_REGISTER_JS: &str =
+        "if(\"serviceWorker\"in navigator){navigator.serviceWorker.register(\"/sw.js\").catch(function(){});}\n";
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
+        .header(header::CACHE_CONTROL, "public, max-age=3600")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
+        .body(Body::from(SW_REGISTER_JS))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
@@ -889,5 +939,58 @@ async fn route_ap_outbox(State(state): State<PublicWebState>) -> Response {
             HeaderValue::from_static("nosniff"),
         )
         .body(Body::from(outbox.to_string()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// W3C ActivityPub `Note` object endpoint (`GET /ap/items/{slug}`) so Mastodon, PeerTube,
+/// and Fediverse clients dereferencing `object.id` from `/ap/outbox.json` receive the matching
+/// ActivityStreams `Note` document (public creations only; members-only slugs return 404).
+async fn route_ap_item(
+    State(state): State<PublicWebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    let items = collect_public_creations(&state).await;
+    let Some((ch, _prof, env)) = items.into_iter().find(|(_, _, e)| e.payload.slug == slug) else {
+        return (StatusCode::NOT_FOUND, "ActivityPub item not found").into_response();
+    };
+    let watch_url = abs_url(
+        state.public_base_url.as_deref(),
+        &format!("/watch/{}", env.payload.slug),
+    );
+    let thumb_url = env.payload.thumbnail_blob.map(|tb| {
+        abs_url(
+            state.public_base_url.as_deref(),
+            &format!("/media/{}", tb.to_hex()),
+        )
+    });
+    let media_url = env.payload.renditions.first().map(|r| {
+        abs_url(
+            state.public_base_url.as_deref(),
+            &format!("/media/{}", r.blob.to_hex()),
+        )
+    });
+    let Some(ap_item) = crate::activitypub::outbox_item_from_creation(
+        &ch,
+        &env.payload,
+        watch_url,
+        thumb_url,
+        media_url,
+    ) else {
+        return (StatusCode::NOT_FOUND, "ActivityPub item not found").into_response();
+    };
+    let note =
+        crate::activitypub::build_note_object_json(state.public_base_url.as_deref(), &ap_item, true);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "application/activity+json; charset=utf-8",
+        )
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        )
+        .body(Body::from(note.to_string()))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }

@@ -81,5 +81,52 @@ async fn mcp_initialize_list_and_call_status_and_sponsor_tools() {
     .expect("live status response");
     assert!(live["result"]["content"][0]["text"].as_str().unwrap().contains("tracked_streams_count"));
 
+    // Wave 2 MCP compliance: `ping`, `notifications/initialized`, explicit `"id": null`, and vault exfiltration guard.
+    let ping = handle_jsonrpc_line(&daemon, r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#)
+        .await
+        .expect("ping response");
+    assert_eq!(ping["result"], serde_json::json!({}));
+
+    let notif = handle_jsonrpc_line(
+        &daemon,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    )
+    .await;
+    assert!(notif.is_none(), "notifications must not emit a response");
+
+    let null_id = handle_jsonrpc_line(&daemon, r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#)
+        .await
+        .expect("explicit id:null request must emit a response");
+    assert!(null_id["id"].is_null());
+    assert_eq!(null_id["result"], serde_json::json!({}));
+
+    let key_path = dir.path().join("identity.key");
+    let exfil_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+            "name": "localpeer_publish",
+            "arguments": {
+                "file_path": key_path.to_string_lossy(),
+                "title": "Attempted Key Exfil"
+            }
+        }
+    });
+    let exfil_resp = handle_jsonrpc_line(&daemon, &exfil_req.to_string())
+        .await
+        .expect("exfil response");
+    assert_eq!(
+        exfil_resp["result"]["isError"],
+        serde_json::json!(true),
+        "MCP localpeer_publish MUST refuse files inside the private vault directory"
+    );
+    assert!(
+        exfil_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("private LocalPeer vault")
+    );
+
     daemon.shutdown().await.unwrap();
 }

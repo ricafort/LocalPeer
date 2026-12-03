@@ -9,6 +9,7 @@
 //! creators tap into existing social town squares while keeping 100% of identity, media, and
 //! monetization sovereign on LocalPeer.
 
+use std::fmt;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ use crate::BridgeError;
 
 /// Persisted creator configuration for outbound Mastodon / Fediverse release announcements.
 /// Stored strictly inside `<data_dir>/social_announce.json` (`0600` on Unix) and never exported.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SocialAnnounceConfig {
     /// Creator's Mastodon / GoToSocial / Pleroma instance base URL (e.g. `https://fosstodon.org`).
     #[serde(default)]
@@ -37,18 +38,66 @@ pub struct SocialAnnounceConfig {
     pub auto_announce_on_publish: bool,
 }
 
+impl fmt::Debug for SocialAnnounceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SocialAnnounceConfig")
+            .field("mastodon_instance_url", &self.mastodon_instance_url)
+            .field(
+                "mastodon_access_token",
+                &if self.mastodon_access_token.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("visibility", &self.visibility)
+            .field("public_base_url", &self.public_base_url)
+            .field("auto_announce_on_publish", &self.auto_announce_on_publish)
+            .finish()
+    }
+}
+
 fn default_visibility() -> String {
     "public".to_string()
 }
 
+fn is_loopback_url(url: &reqwest::Url) -> bool {
+    match url.host_str() {
+        Some(h) if h.eq_ignore_ascii_case("localhost") => true,
+        Some(h) => h
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
+}
+
 impl SocialAnnounceConfig {
     /// Validate that the configured Mastodon instance URL and token are present and safe.
+    /// Enforces `https://` for non-loopback instances so Bearer tokens never travel in plaintext (`W2-P0-4`).
     pub fn validate_mastodon(&self) -> Result<(), BridgeError> {
-        let inst = self.mastodon_instance_url.trim().to_ascii_lowercase();
-        if !inst.starts_with("https://") && !inst.starts_with("http://") {
+        let parsed = reqwest::Url::parse(self.mastodon_instance_url.trim()).map_err(|e| {
+            BridgeError::InvalidFormat(format!("invalid mastodon_instance_url: {e}"))
+        })?;
+        if !parsed.username().is_empty() || parsed.password().is_some() {
             return Err(BridgeError::InvalidFormat(
-                "mastodon_instance_url must start with https:// or http://".to_string(),
+                "mastodon_instance_url must not contain embedded credentials".to_string(),
             ));
+        }
+        match parsed.scheme() {
+            "https" => {}
+            "http" if is_loopback_url(&parsed) => {}
+            "http" => {
+                return Err(BridgeError::InvalidFormat(
+                    "mastodon_instance_url must use https:// for non-loopback hosts".to_string(),
+                ));
+            }
+            _ => {
+                return Err(BridgeError::InvalidFormat(
+                    "mastodon_instance_url must start with https:// or http://".to_string(),
+                ));
+            }
         }
         if self.mastodon_access_token.trim().is_empty() {
             return Err(BridgeError::InvalidFormat(
@@ -132,7 +181,9 @@ impl Default for MastodonAnnouncer {
 
 impl MastodonAnnouncer {
     pub fn new() -> Self {
+        // Disable redirects so a misconfigured instance cannot forward Bearer tokens cross-origin.
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
             .build()

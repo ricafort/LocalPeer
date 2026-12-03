@@ -9,8 +9,10 @@
 //! `AdvisoryLabeler` ONLY emits toggleable local `AdvisoryLabel` metadata — it NEVER deletes
 //! blobs or bans any `ChannelId`.
 
+use std::ffi::OsString;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod knowledge_pack;
@@ -103,6 +105,7 @@ pub trait AdvisoryLabeler: Send + Sync {
 #[derive(Clone)]
 pub struct TantivySearchIndex {
     index: Index,
+    reader: tantivy::IndexReader,
     writer: Arc<Mutex<IndexWriter>>,
     f_doc_key: Field,
     f_creator: Field,
@@ -136,12 +139,20 @@ impl TantivySearchIndex {
     }
 
     fn from_index(index: Index, fields: SchemaFields) -> Result<Self, AiError> {
+        // Reuse one persistent `IndexReader` with manual reload after commits (`W2-P2-2`) instead
+        // of spawning background reload threads on every search query.
+        let reader = index
+            .reader_builder()
+            .reload_policy(tantivy::ReloadPolicy::Manual)
+            .try_into()
+            .map_err(|e| AiError::Index(format!("create tantivy reader: {e}")))?;
         // 16 MiB writer heap keeps memory footprint well inside the 4-6 GB mini-PC ceiling.
         let writer = index
             .writer(16 * 1024 * 1024)
             .map_err(|e| AiError::Index(format!("create tantivy writer: {e}")))?;
         Ok(Self {
             index,
+            reader,
             writer: Arc::new(Mutex::new(writer)),
             f_doc_key: fields.doc_key,
             f_creator: fields.creator,
@@ -194,84 +205,99 @@ impl SearchIndex for TantivySearchIndex {
         manifest: &CreationManifest,
         transcript_text: Option<&str>,
     ) -> Result<(), AiError> {
+        let this = self.clone();
         let creator_hex = creator.to_hex();
-        let doc_key = format!("{creator_hex}/{}", manifest.slug);
+        let slug = manifest.slug.clone();
+        let title = manifest.title.clone();
+        let description_md = manifest.description_md.clone();
+        let doc_key = format!("{creator_hex}/{slug}");
         let tags_joined = manifest.tags.join(" ");
-        let transcript = transcript_text.unwrap_or("");
+        let transcript = transcript_text.unwrap_or("").to_string();
 
-        let mut writer = self
-            .writer
-            .lock()
-            .map_err(|_| AiError::Index("tantivy writer mutex poisoned".to_string()))?;
+        // Offload synchronous tantivy commit + reader reload to blocking thread pool (`W2-P2-2`).
+        tokio::task::spawn_blocking(move || {
+            let mut writer = this
+                .writer
+                .lock()
+                .map_err(|_| AiError::Index("tantivy writer mutex poisoned".to_string()))?;
 
-        // Delete any prior version of `(creator, slug)` so updates replace cleanly.
-        writer.delete_term(Term::from_field_text(self.f_doc_key, &doc_key));
-        writer
-            .add_document(doc!(
-                self.f_doc_key => doc_key,
-                self.f_creator => creator_hex,
-                self.f_slug => manifest.slug.clone(),
-                self.f_title => manifest.title.clone(),
-                self.f_description => manifest.description_md.clone(),
-                self.f_tags => tags_joined,
-                self.f_transcript => transcript.to_string(),
-            ))
-            .map_err(|e| AiError::Index(format!("add tantivy doc: {e}")))?;
-        writer
-            .commit()
-            .map_err(|e| AiError::Index(format!("commit tantivy index: {e}")))?;
-        Ok(())
+            // Delete any prior version of `(creator, slug)` so updates replace cleanly.
+            writer.delete_term(Term::from_field_text(this.f_doc_key, &doc_key));
+            writer
+                .add_document(doc!(
+                    this.f_doc_key => doc_key,
+                    this.f_creator => creator_hex,
+                    this.f_slug => slug,
+                    this.f_title => title,
+                    this.f_description => description_md,
+                    this.f_tags => tags_joined,
+                    this.f_transcript => transcript,
+                ))
+                .map_err(|e| AiError::Index(format!("add tantivy doc: {e}")))?;
+            writer
+                .commit()
+                .map_err(|e| AiError::Index(format!("commit tantivy index: {e}")))?;
+            drop(writer);
+            this.reader
+                .reload()
+                .map_err(|e| AiError::Index(format!("reload tantivy reader: {e}")))?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| AiError::Index(format!("tantivy index task join: {e}")))?
     }
 
     async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, AiError> {
         if query.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let reader = self
-            .index
-            .reader()
-            .map_err(|e| AiError::Index(format!("open tantivy reader: {e}")))?;
-        let searcher = reader.searcher();
-        let parser = QueryParser::for_index(
-            &self.index,
-            vec![self.f_title, self.f_description, self.f_tags, self.f_transcript],
-        );
-        let parsed = parser
-            .parse_query(query)
-            .map_err(|e| AiError::Index(format!("parse query '{query}': {e}")))?;
-        let top_docs = searcher
-            .search(&parsed, &TopDocs::with_limit(limit).order_by_score())
-            .map_err(|e| AiError::Index(format!("execute search: {e}")))?;
+        let this = self.clone();
+        let query_owned = query.to_string();
+        tokio::task::spawn_blocking(move || {
+            let searcher = this.reader.searcher();
+            let parser = QueryParser::for_index(
+                &this.index,
+                vec![this.f_title, this.f_description, this.f_tags, this.f_transcript],
+            );
+            // Lenient parsing prevents user input with `:`, `"`, or `[` from returning errors (`W2-P1-8`).
+            let (parsed, _errs) = parser.parse_query_lenient(&query_owned);
+            let top_docs = searcher
+                .search(&parsed, &TopDocs::with_limit(limit).order_by_score())
+                .map_err(|e| AiError::Index(format!("execute search: {e}")))?;
 
-        let mut hits = Vec::with_capacity(top_docs.len());
-        for (score, addr) in top_docs {
-            let doc: TantivyDocument = searcher
-                .doc(addr)
-                .map_err(|e| AiError::Index(format!("load doc: {e}")))?;
-            let Some(creator_hex) = doc.get_first(self.f_creator).and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Ok(creator) = ChannelId::from_hex(creator_hex) else {
-                continue;
-            };
-            let slug = doc
-                .get_first(self.f_slug)
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let title = doc
-                .get_first(self.f_title)
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            hits.push(SearchHit {
-                creator,
-                slug,
-                title,
-                score,
-            });
-        }
-        Ok(hits)
+            let mut hits = Vec::with_capacity(top_docs.len());
+            for (score, addr) in top_docs {
+                let doc: TantivyDocument = searcher
+                    .doc(addr)
+                    .map_err(|e| AiError::Index(format!("load doc: {e}")))?;
+                let Some(creator_hex) = doc.get_first(this.f_creator).and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                let Ok(creator) = ChannelId::from_hex(creator_hex) else {
+                    continue;
+                };
+                let slug = doc
+                    .get_first(this.f_slug)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let title = doc
+                    .get_first(this.f_title)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                hits.push(SearchHit {
+                    creator,
+                    slug,
+                    title,
+                    score,
+                });
+            }
+            Ok(hits)
+        })
+        .await
+        .map_err(|e| AiError::Index(format!("tantivy search task join: {e}")))?
     }
 }
 
@@ -342,8 +368,21 @@ fn parse_vtt_cues(vtt: &str) -> Vec<(u64, u64, String)> {
 
 fn parse_vtt_ms(raw: &str) -> Option<u64> {
     let tok = raw.split_whitespace().next()?;
-    let (hms, ms_str) = tok.split_once('.').unwrap_or((tok, "0"));
-    let ms: u64 = ms_str.chars().take(3).collect::<String>().parse().ok()?;
+    let (hms, frac_str) = tok
+        .split_once('.')
+        .or_else(|| tok.split_once(','))
+        .unwrap_or((tok, "0"));
+    // Right-pad fractional seconds to 3 digits so `00:01.5` -> 500ms (not 5ms!) (`W2-P1-8`).
+    let frac_digits: String = frac_str.chars().take(3).collect();
+    if frac_digits.is_empty() || !frac_digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let ms_val: u64 = frac_digits.parse().ok()?;
+    let ms = match frac_digits.len() {
+        1 => ms_val * 100,
+        2 => ms_val * 10,
+        _ => ms_val,
+    };
     let parts: Vec<u64> = hms.split(':').map(|p| p.parse::<u64>().ok()).collect::<Option<_>>()?;
     match parts.as_slice() {
         [m, s] => Some((m * 60 + s) * 1000 + ms),
@@ -482,6 +521,7 @@ pub async fn probe_local_whisper(models_dir: &Path) -> LocalWhisperStatus {
 
     let has_whisper_cli = tokio::process::Command::new("whisper-cli")
         .arg("--help")
+        .kill_on_drop(true)
         .output()
         .await
         .is_ok();
@@ -497,6 +537,7 @@ pub async fn probe_local_whisper(models_dir: &Path) -> LocalWhisperStatus {
 
     let has_py_whisper = tokio::process::Command::new("whisper")
         .arg("--help")
+        .kill_on_drop(true)
         .output()
         .await
         .is_ok();
@@ -539,6 +580,26 @@ impl WhisperCliCaptionGenerator {
     }
 }
 
+static WHISPER_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Drop guard that always removes temporary Whisper WAV / `.vtt` files even on error or task abort.
+struct TempCleanupGuard(Vec<PathBuf>);
+impl Drop for TempCleanupGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Appends `.vtt` to a `whisper-cli -of <prefix>` path without clobbering dots inside `<prefix>`
+/// (`Path::with_extension("vtt")` would replace `.lp_captions` instead of appending `.vtt`!).
+pub fn whisper_vtt_output_path(out_prefix: &Path) -> PathBuf {
+    let mut os = OsString::from(out_prefix.as_os_str());
+    os.push(".vtt");
+    PathBuf::from(os)
+}
+
 impl CaptionGenerator for WhisperCliCaptionGenerator {
     async fn generate_vtt(
         &self,
@@ -552,21 +613,28 @@ impl CaptionGenerator for WhisperCliCaptionGenerator {
             )));
         }
 
-        // Convert non-WAV media files to 16 kHz mono WAV via local FFmpeg for `whisper-cli`.
+        let seq = WHISPER_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let tmp_dir = std::env::temp_dir();
+        let mut cleanup = TempCleanupGuard(Vec::new());
+
+        // Convert non-WAV media files to 16 kHz mono WAV inside `temp_dir()` so we never write
+        // into read-only media folders or collide across concurrent transcription jobs (`W2-P1-1`).
         let is_wav = media_path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-        let mut temp_wav: Option<std::path::PathBuf> = None;
         let input_for_whisper = if is_wav {
             media_path.to_path_buf()
         } else {
-            let wav_path = media_path.with_extension("whisper16k.wav");
+            let wav_path = tmp_dir.join(format!("localpeer-whisper-{pid}-{seq}.wav"));
+            cleanup.0.push(wav_path.clone());
             let ff = tokio::process::Command::new("ffmpeg")
-                .args(["-y", "-hide_banner", "-i"])
+                .args(["-nostdin", "-y", "-hide_banner", "-i"])
                 .arg(media_path)
                 .args(["-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
                 .arg(&wav_path)
+                .kill_on_drop(true)
                 .output()
                 .await
                 .map_err(|e| AiError::Inference(format!("ffmpeg wav extraction failed: {e}")))?;
@@ -576,11 +644,13 @@ impl CaptionGenerator for WhisperCliCaptionGenerator {
                     String::from_utf8_lossy(&ff.stderr)
                 )));
             }
-            temp_wav = Some(wav_path.clone());
             wav_path
         };
 
-        let out_prefix = input_for_whisper.with_extension("lp_captions");
+        let out_prefix = tmp_dir.join(format!("localpeer-whisper-out-{pid}-{seq}"));
+        let expected_vtt = whisper_vtt_output_path(&out_prefix);
+        cleanup.0.push(expected_vtt.clone());
+
         let mut cmd = tokio::process::Command::new(&self.whisper_bin);
         cmd.arg("-m")
             .arg(&self.model_path)
@@ -589,33 +659,36 @@ impl CaptionGenerator for WhisperCliCaptionGenerator {
             .arg("--output-vtt")
             .arg("-of")
             .arg(&out_prefix)
-            .arg("--no-prints");
+            .arg("--no-prints")
+            .kill_on_drop(true);
         if let Some(lang) = language_hint
             && !lang.trim().is_empty()
         {
-            cmd.arg("-l").arg(lang.trim());
+            // Prevent flag injection if a malformed language hint begins with `-`.
+            let clean_lang = lang.trim();
+            if clean_lang
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                && !clean_lang.starts_with('-')
+            {
+                cmd.arg("-l").arg(clean_lang);
+            }
         }
 
         let output = cmd.output().await.map_err(|e| {
             AiError::Inference(format!("failed to invoke local whisper-cli: {e}"))
         })?;
-        if let Some(ref w) = temp_wav {
-            let _ = tokio::fs::remove_file(w).await;
-        }
         if !output.status.success() {
             return Err(AiError::Inference(
                 String::from_utf8_lossy(&output.stderr).into_owned(),
             ));
         }
 
-        let expected_vtt = out_prefix.with_extension("vtt");
         let fallback_vtt = media_path.with_extension("vtt");
         let vtt_result = if expected_vtt.exists() {
-            let text = tokio::fs::read_to_string(&expected_vtt)
+            tokio::fs::read_to_string(&expected_vtt)
                 .await
-                .map_err(|e| AiError::Inference(format!("read generated .vtt: {e}")))?;
-            let _ = tokio::fs::remove_file(&expected_vtt).await;
-            text
+                .map_err(|e| AiError::Inference(format!("read generated .vtt: {e}")))?
         } else if fallback_vtt.exists() {
             tokio::fs::read_to_string(&fallback_vtt)
                 .await
