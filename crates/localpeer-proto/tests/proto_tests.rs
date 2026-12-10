@@ -808,8 +808,11 @@ fn badbits_opaque_deny_hashes_and_class1a_search_deterrence_are_exact() {
     let signed = SignedEnvelope::sign(&steward, 1_770_000_000, list).expect("sign opaque list");
     signed.verify().expect("verify opaque list");
     let cbor_bytes = localpeer_proto::canonical_cbor_bytes(&signed).expect("canonical cbor");
+    let raw_blob_slice = blob.as_bytes().as_slice();
     assert!(
-        !cbor_bytes.windows(32).any(|w| w == blob.as_bytes()),
+        !cbor_bytes
+            .windows(raw_blob_slice.len())
+            .any(|w| w == raw_blob_slice),
         "serialized opaque SafetyLabelList MUST NEVER expose the raw 32-byte illegal BlobHash on the wire"
     );
 

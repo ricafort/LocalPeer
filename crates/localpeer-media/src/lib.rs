@@ -318,10 +318,8 @@ impl FfmpegMediaPipeline {
         };
 
         let mut hashes = Vec::new();
-        for chunk in raw_bytes.chunks_exact(81).take(cap) {
-            let mut grid = [0u8; 81];
-            grid.copy_from_slice(chunk);
-            let h = visual_dhash_from_gray_9x9(&grid);
+        for grid in raw_bytes.as_chunks::<81>().0.iter().take(cap) {
+            let h = visual_dhash_from_gray_9x9(grid);
             if !hashes.contains(&h) {
                 hashes.push(h);
             }
