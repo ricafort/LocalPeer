@@ -86,8 +86,10 @@ pub use identity::{SigningIdentity, verify_raw};
 pub use pow::{PowStamp, compute_pow, leading_zero_bits, pow_digest, verify_pow};
 pub use recovery::{decode_recovery_key, derive_identity_from_passphrase, encode_recovery_key};
 pub use safety::{
-    WotScoreInput, compute_wot_discover_score, hash_family_pin, is_channel_owner_comment,
-    verify_family_pin,
+    SafetyHotlineInfo, WotScoreInput, ZeroCustodyEvidenceReceipt, class1a_deterrence_helplines,
+    compute_wot_discover_score, hash_family_pin, is_channel_owner_comment,
+    is_prohibited_class1a_search_query, official_illegal_content_hotlines, opaque_deny_hash_blob,
+    opaque_deny_hash_channel, opaque_deny_hash_phash, verify_family_pin,
 };
 pub use schema::{
     AdvisoryLabel, CaptionTrack, ChannelProfile, ChannelRoutingMode, ChapterSegment, CommentEntry,

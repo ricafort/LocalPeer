@@ -8,6 +8,8 @@
     let activeTopic = "all";
     let activeScope = "all";
     let activeKind = "all";
+    let includeUnverifiedDiscover = false;
+    let lastOpaquePackJson = "";
     let uploadStep = 1;
     let selectedFile = null;
     let manualFilePath = null;
@@ -437,8 +439,11 @@
       card.className = "video-card";
       const dur = fmtDuration(item.duration_ms);
       const originLabel = item.origin === "network" ? "P2P Live" : item.origin === "subscription" ? "Subscribed" : "Yours";
+      const isTrusted = item.is_trusted_channel !== false;
       const thumbHtml = item.thumbnail_url
-        ? `<img src="${item.thumbnail_url}" alt="${escapeHtml(item.title)}" loading="lazy" />`
+        ? (isTrusted
+          ? `<img src="${escapeHtml(item.thumbnail_url)}" alt="${escapeHtml(item.title)}" loading="lazy" />`
+          : `<div class="thumb-fallback" data-unverified-thumb="1" style="cursor:pointer;padding:12px;text-align:center"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span style="font-size:11.5px">Unverified Peer · Click to Preview Image</span></div>`)
         : `<div class="thumb-fallback"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg><span>${escapeHtml(item.creator_handle)}</span></div>`;
 
       const kindBadge = item.kind === "article"
@@ -467,7 +472,7 @@
           ${dur ? `<span class="dur-badge">${dur}</span>` : ""}
         </div>
         <div class="card-body">
-          <div class="avatar" data-ch="1">${avatarInnerHtml(item.creator_avatar_url, item.creator_handle)}</div>
+          <div class="avatar" data-ch="1">${avatarInnerHtml(isTrusted ? item.creator_avatar_url : null, item.creator_handle)}</div>
           <div class="card-meta">
             <div class="card-title">${memberBadge}${kindBadge}${escapeHtml(item.title)}</div>
             <div class="card-sub"><span class="link-handle" data-ch="1">${escapeHtml(item.creator_handle)}</span></div>
@@ -475,6 +480,16 @@
           </div>
         </div>
       `;
+      card.querySelector('[data-unverified-thumb="1"]')?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!item.thumbnail_url) return;
+        const img = document.createElement("img");
+        const sep = item.thumbnail_url.includes("?") ? "&" : "?";
+        img.src = `${item.thumbnail_url}${sep}confirm=1`;
+        img.alt = item.title || "";
+        img.loading = "lazy";
+        e.currentTarget.replaceWith(img);
+      });
       card.querySelector('[data-safe-reveal="1"]')?.addEventListener("click", (e) => {
         e.stopPropagation();
         e.currentTarget.remove();
@@ -744,15 +759,58 @@
     async function refreshDiscover(searchInternet = false) {
       const q = document.getElementById("global-search").value.trim();
       const banner = document.getElementById("search-banner");
+      const deterrenceEl = document.getElementById("class1a-deterrence-banner");
       if (searchInternet) {
         banner.style.display = "block";
         banner.textContent = q ? `Searching LocalPeer P2P internet for "${q}"...` : "Discovering online LocalPeer creators...";
       }
 
-      const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}&scope=${encodeURIComponent(activeScope)}&kind=${encodeURIComponent(activeKind)}&internet=${searchInternet ? "true" : "false"}`;
+      const url = `/api/discover?q=${encodeURIComponent(q)}&topic=${encodeURIComponent(activeTopic)}&scope=${encodeURIComponent(activeScope)}&kind=${encodeURIComponent(activeKind)}&internet=${searchInternet ? "true" : "false"}&include_unverified=${includeUnverifiedDiscover ? "true" : "false"}`;
       const res = await fetch(url);
       if (!res.ok) return;
       const data = await res.json();
+
+      const unvBtn = document.getElementById("btn-toggle-unverified");
+      if (unvBtn) {
+        const qCount = Number(data.quarantined_unverified_count || 0);
+        if (includeUnverifiedDiscover) {
+          unvBtn.textContent = "Showing Unverified (Click for Trusted Only)";
+          unvBtn.style.borderColor = "rgba(245,158,11,0.55)";
+          unvBtn.style.color = "#fbbf24";
+        } else {
+          unvBtn.textContent = qCount > 0 ? `Trusted Only ✓ (${qCount} quarantined)` : "Trusted Only ✓";
+          unvBtn.style.borderColor = "";
+          unvBtn.style.color = "";
+        }
+      }
+
+      if (data.class1a_search_blocked) {
+        allKnownItems = [];
+        banner.style.display = "none";
+        const wotBox = document.getElementById("wot-knowledge-results");
+        if (wotBox) wotBox.style.display = "none";
+        if (deterrenceEl) {
+          const helplinesHtml = (data.helplines || [])
+            .map(
+              (h) =>
+                `<a class="btn secondary sm" href="${safeHref(h.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(h.agency)} ↗</a>`
+            )
+            .join(" ");
+          deterrenceEl.innerHTML = `
+            <strong style="color:#fb7185;font-size:15px">⚠ Prohibited Class 1A Search Blocked</strong>
+            <p class="muted" style="margin:6px 0 12px">${escapeHtml(data.class1a_warning || "This query is blocked under illegal-content prevention standards.")}</p>
+            <div class="row" style="margin-top:0;flex-wrap:wrap;gap:8px">${helplinesHtml}</div>
+          `;
+          deterrenceEl.style.display = "block";
+        }
+        document.getElementById("discover-grid").innerHTML = "";
+        return;
+      }
+      if (deterrenceEl) {
+        deterrenceEl.style.display = "none";
+        deterrenceEl.innerHTML = "";
+      }
+
       allKnownItems = data.items || [];
       if (searchInternet) {
         banner.textContent = q ? `Found ${allKnownItems.length} result(s) for "${q}"` : "";
@@ -800,6 +858,10 @@
         activeScope = pill.dataset.scope;
         refreshDiscover(false);
       });
+    });
+    document.getElementById("btn-toggle-unverified")?.addEventListener("click", () => {
+      includeUnverifiedDiscover = !includeUnverifiedDiscover;
+      refreshDiscover(false);
     });
 
     document.getElementById("btn-dht-find").addEventListener("click", async () => {
@@ -1809,6 +1871,10 @@
       if (muteBtn) {
         muteBtn.style.display = c.origin === "local" ? "none" : "inline-block";
         muteBtn.textContent = "Mute Locally";
+      }
+      const reportIllegalBtn = document.getElementById("btn-watch-report-illegal");
+      if (reportIllegalBtn) {
+        reportIllegalBtn.style.display = c.origin === "local" ? "none" : "inline-block";
       }
 
       const chBar = document.getElementById("chapters-bar");
@@ -4581,6 +4647,104 @@
         switchTab("discover");
         await refreshDiscover(false);
       }
+    });
+
+    // === Zero-Custody "Block, Purge Disk & Report Illegal Content" Flow (VULN-5 + VULN-8) ===
+    const reportIllegalModal = document.getElementById("report-illegal-modal");
+    function closeReportIllegalModal() {
+      reportIllegalModal?.classList.remove("open");
+    }
+    document.getElementById("btn-close-report-modal")?.addEventListener("click", closeReportIllegalModal);
+    document.getElementById("btn-watch-report-illegal")?.addEventListener("click", () => {
+      if (!currentCreation || !reportIllegalModal) return;
+      // Pause playback immediately so no further byte ranges are requested while reviewing.
+      video.pause();
+      document.getElementById("report-target-summary").textContent =
+        `ChannelId: ${currentCreation.creator} · BLAKE3: ${currentCreation.blob} · Slug: ${currentCreation.slug}`;
+      document.getElementById("report-illegal-reason").value = "";
+      document.getElementById("report-purge-status").textContent = "";
+      document.getElementById("report-evidence-box").style.display = "none";
+      const confirmBtn = document.getElementById("btn-confirm-block-purge");
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = "Block & Purge From My Disk Now";
+      }
+      reportIllegalModal.classList.add("open");
+    });
+
+    document.getElementById("btn-confirm-block-purge")?.addEventListener("click", async (e) => {
+      if (!currentCreation) return;
+      const btn = e.currentTarget;
+      const statusEl = document.getElementById("report-purge-status");
+      const reason = document.getElementById("report-illegal-reason").value.trim();
+      btn.disabled = true;
+      btn.textContent = "Blocking & Purging Disk...";
+      statusEl.textContent = "Stopping stream & erasing local FsStore chunks...";
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+
+      try {
+        const res = await fetch("/api/safety/block-and-report", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            blob_hash: currentCreation.blob,
+            channel_id: currentCreation.creator,
+            slug: currentCreation.slug,
+            provenance_phash: currentCreation.provenance_phash || null,
+            frame_phashes: currentCreation.frame_phashes || [],
+            reason,
+          }),
+        });
+        if (!res.ok) {
+          throw new Error(await res.text());
+        }
+        const data = await res.json();
+        const receiptJson = JSON.stringify(data.receipt, null, 2);
+        lastOpaquePackJson = data.signed_opaque_pack ? JSON.stringify(data.signed_opaque_pack, null, 2) : "";
+        document.getElementById("report-receipt-json").value = receiptJson;
+        const hotlinesContainer = document.getElementById("report-hotline-links");
+        hotlinesContainer.innerHTML = "";
+        for (const h of data.receipt?.official_hotlines || []) {
+          const a = document.createElement("a");
+          a.className = "btn secondary sm";
+          a.href = safeHref(h.url);
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = `${h.jurisdiction}: ${h.agency} ↗`;
+          a.title = h.scope || "";
+          hotlinesContainer.appendChild(a);
+        }
+        document.getElementById("report-evidence-box").style.display = "block";
+        statusEl.textContent = data.local_disk_purged
+          ? "Confirmed: zero bytes of this blob remain in your local vault."
+          : "Blocked locally & unpinned for GC sweep.";
+        btn.textContent = "Blocked & Purged ✓";
+        await loadSafetyPolicy();
+        await refreshDiscover(false);
+      } catch (err) {
+        statusEl.textContent = "Error: " + err.message;
+        btn.disabled = false;
+        btn.textContent = "Block & Purge From My Disk Now";
+      }
+    });
+
+    document.getElementById("btn-copy-report-receipt")?.addEventListener("click", (e) => {
+      const txt = document.getElementById("report-receipt-json")?.value || "";
+      if (!txt) return;
+      navigator.clipboard?.writeText(txt);
+      const b = e.currentTarget;
+      b.textContent = "Copied Receipt ✓";
+      setTimeout(() => { b.textContent = "Copy Forensic Receipt JSON"; }, 1800);
+    });
+
+    document.getElementById("btn-copy-opaque-pack")?.addEventListener("click", (e) => {
+      if (!lastOpaquePackJson) return;
+      navigator.clipboard?.writeText(lastOpaquePackJson);
+      const b = e.currentTarget;
+      b.textContent = "Copied Opaque Pack ✓";
+      setTimeout(() => { b.textContent = "Copy Opaque BadBits Pack"; }, 1800);
     });
 
     // === v0.5.2 Zero-Server Encrypted Multi-Device Sync (.lpsync, 60s Pairing & Revocable Sub-Keys) ===

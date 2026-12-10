@@ -117,6 +117,30 @@ pub struct TantivySearchIndex {
 }
 
 impl TantivySearchIndex {
+    /// Remove a creation `(creator, slug)` from the local `tantivy` search index (used when a
+    /// creator deletes an upload or when `purge_refused_blob` scrubs refused content).
+    pub async fn remove_creation(&self, creator: ChannelId, slug: &str) -> Result<(), AiError> {
+        let this = self.clone();
+        let doc_key = format!("{}/{}", creator.to_hex(), slug);
+        tokio::task::spawn_blocking(move || {
+            let mut writer = this
+                .writer
+                .lock()
+                .map_err(|_| AiError::Index("tantivy writer mutex poisoned".to_string()))?;
+            writer.delete_term(Term::from_field_text(this.f_doc_key, &doc_key));
+            writer
+                .commit()
+                .map_err(|e| AiError::Index(format!("commit tantivy delete: {e}")))?;
+            drop(writer);
+            this.reader
+                .reload()
+                .map_err(|e| AiError::Index(format!("reload tantivy reader: {e}")))?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| AiError::Index(format!("tantivy delete task join: {e}")))?
+    }
+
     /// Open or create a persistent local `tantivy` search index directory.
     pub fn open(index_dir: &Path) -> Result<Self, AiError> {
         std::fs::create_dir_all(index_dir)

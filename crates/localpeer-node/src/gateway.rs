@@ -11,7 +11,7 @@
 //!   already-prefetched faststart prefixes and verifying every Bao chunk with BLAKE3 so 4K
 //!   playback and timeline seeking start in ~1 second even across internet relay paths.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::io::SeekFrom;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -43,6 +43,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::NodeError;
 use crate::discovery::NetworkDiscoveryState;
+use crate::safety::RefusedBlobFastFilter;
 
 /// Chunk size (64 KiB) used when streaming byte ranges to keep RAM usage tiny.
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -111,6 +112,11 @@ struct GatewayState {
     endpoint: Endpoint,
     discovery: Arc<NetworkDiscoveryState>,
     remote_hints: Arc<RwLock<HashMap<BlobHash, RemoteBlobHint>>>,
+    /// Synchronous mirror of currently active `remote_hints` hashes read by `FsStore` GC's
+    /// `ProtectCb` so active progressive playback streams are never swept mid-watch.
+    active_stream_hashes: Arc<StdMutex<HashSet<iroh_blobs::Hash>>>,
+    /// Shared refusal filter blocking both `/blob/{hash}` serving and lazy P2P/Blossom fetches.
+    refused_filter: RefusedBlobFastFilter,
     inflight_locks: Arc<Mutex<HashMap<BlobHash, Arc<Mutex<()>>>>>,
     /// Persistent `iroh-blobs` QUIC connections keyed by peer `ChannelId`.
     /// Why pool connections instead of dialing per HTTP range request:
@@ -141,6 +147,7 @@ pub struct HttpRangeGateway {
 
 impl HttpRangeGateway {
     /// Start the loopback HTTP gateway on `127.0.0.1:<port>` (`0` selects an ephemeral port).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start(
         port: u16,
         blobs: Store,
@@ -149,6 +156,8 @@ impl HttpRangeGateway {
         discovery: Arc<NetworkDiscoveryState>,
         bytes_fetched: Arc<AtomicU64>,
         allow_loopback_mirrors: bool,
+        refused_filter: RefusedBlobFastFilter,
+        active_stream_hashes: Arc<StdMutex<HashSet<iroh_blobs::Hash>>>,
     ) -> Result<Self, NodeError> {
         let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
         let listener = TcpListener::bind(bind_addr)
@@ -174,6 +183,8 @@ impl HttpRangeGateway {
             endpoint,
             discovery,
             remote_hints,
+            active_stream_hashes,
+            refused_filter,
             inflight_locks: Arc::new(Mutex::new(HashMap::new())),
             peer_conns: Arc::new(StdMutex::new(HashMap::new())),
             bytes_fetched,
@@ -207,6 +218,9 @@ impl HttpRangeGateway {
     /// Register or merge a remote blob source hint (creator, co-seeders, passive Blossom mirrors,
     /// and expected byte size) so `GET /blob/{hash}` can swarm missing Bao chunks lazily on demand.
     pub async fn register_remote_hint(&self, hash: BlobHash, mut hint: RemoteBlobHint) {
+        if self.state.refused_filter.is_refused(&hash) {
+            return;
+        }
         let mut hints = self.state.remote_hints.write().await;
         if let Some(existing) = hints.get(&hash) {
             // Preserve previously discovered co-seeders & mirrors when refreshing a hint.
@@ -227,12 +241,21 @@ impl HttpRangeGateway {
             && let Some(evict_key) = hints.keys().next().copied()
         {
             hints.remove(&evict_key);
+            if let Ok(mut guard) = self.state.active_stream_hashes.lock() {
+                guard.remove(&iroh_blobs::Hash::from_bytes(*evict_key.as_bytes()));
+            }
         }
         hints.insert(hash, hint);
+        if let Ok(mut guard) = self.state.active_stream_hashes.lock() {
+            guard.insert(iroh_blobs::Hash::from_bytes(*hash.as_bytes()));
+        }
     }
 
     /// Record an additional co-seeding peer (fan or 24/7 seedbox) known to hold `hash`.
     pub async fn add_blob_seeder(&self, hash: BlobHash, seeder: ChannelId) {
+        if self.state.refused_filter.is_refused(&hash) {
+            return;
+        }
         let mut hints = self.state.remote_hints.write().await;
         if let Some(existing) = hints.get_mut(&hash) {
             if !existing.seeders.contains(&seeder) {
@@ -243,6 +266,9 @@ impl HttpRangeGateway {
                 && let Some(evict_key) = hints.keys().next().copied()
             {
                 hints.remove(&evict_key);
+                if let Ok(mut guard) = self.state.active_stream_hashes.lock() {
+                    guard.remove(&iroh_blobs::Hash::from_bytes(*evict_key.as_bytes()));
+                }
             }
             hints.insert(
                 hash,
@@ -253,6 +279,17 @@ impl HttpRangeGateway {
                     total_size: 0,
                 },
             );
+            if let Ok(mut guard) = self.state.active_stream_hashes.lock() {
+                guard.insert(iroh_blobs::Hash::from_bytes(*hash.as_bytes()));
+            }
+        }
+    }
+
+    /// Immediately purge a refused `hash` from active remote hints and GC stream protection.
+    pub async fn purge_blob_state(&self, hash: &BlobHash) {
+        self.state.remote_hints.write().await.remove(hash);
+        if let Ok(mut guard) = self.state.active_stream_hashes.lock() {
+            guard.remove(&iroh_blobs::Hash::from_bytes(*hash.as_bytes()));
         }
     }
 
@@ -761,6 +798,13 @@ async fn ensure_range_present(
     start: u64,
     end: u64,
 ) -> Result<(), String> {
+    if state.refused_filter.is_refused(&blob_hash) {
+        return Err(format!(
+            "blob {} is blocked by local safety refusal policy",
+            blob_hash.to_hex()
+        ));
+    }
+    let _temp_tag = state.blobs.tags().temp_tag(iroh_hash).await.ok();
     let blob_lock = {
         let mut guard = state.inflight_locks.lock().await;
         if guard.len() >= MAX_INFLIGHT_LOCKS {
@@ -878,6 +922,20 @@ async fn serve_blob_range(
     let Ok(blob_hash) = BlobHash::from_hex(&hash_hex) else {
         return blob_error_response(&headers, StatusCode::BAD_REQUEST, "invalid blake3 hex hash");
     };
+    if state.refused_filter.is_refused(&blob_hash) {
+        let mut builder = Response::builder()
+            .status(StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store");
+        if let Some(allowed_origin) = allowed_loopback_origin(&headers) {
+            builder = apply_loopback_cors_headers(builder, &allowed_origin);
+        }
+        return builder
+            .body(Body::from(
+                "451 Unavailable: blob is blocked by your local safety refusal policy",
+            ))
+            .unwrap_or_else(|_| StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS.into_response());
+    }
     let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
 
     let remote_hint = state.remote_hints.read().await.get(&blob_hash).cloned();

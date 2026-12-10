@@ -60,9 +60,11 @@ pub(crate) async fn api_get_safety_policy(State(state): State<Arc<UiState>>) -> 
 pub(crate) struct SaveSafetyPolicyReq {
     pub(crate) safe_mode_default: Option<bool>,
     pub(crate) wot_ranking_enabled: Option<bool>,
+    pub(crate) discover_trusted_only_default: Option<bool>,
     pub(crate) watch_privately: Option<bool>,
     pub(crate) muted_channels: Option<Vec<String>>,
     pub(crate) refused_blobs: Option<Vec<String>>,
+    pub(crate) refused_opaque_blobs: Option<Vec<String>>,
     pub(crate) refused_phashes: Option<Vec<String>>,
 }
 
@@ -84,6 +86,9 @@ pub(crate) async fn api_save_safety_policy(
     if let Some(v) = req.wot_ranking_enabled {
         policy.wot_ranking_enabled = v;
     }
+    if let Some(v) = req.discover_trusted_only_default {
+        policy.discover_trusted_only_default = v;
+    }
     if let Some(v) = req.watch_privately {
         policy.watch_privately = v;
     }
@@ -92,6 +97,9 @@ pub(crate) async fn api_save_safety_policy(
     }
     if let Some(list) = req.refused_blobs {
         policy.refused_blobs = localpeer_node::normalize_hex_list(list);
+    }
+    if let Some(list) = req.refused_opaque_blobs {
+        policy.refused_opaque_blobs = localpeer_node::normalize_hex_list(list);
     }
     if let Some(list) = req.refused_phashes {
         policy.refused_phashes = localpeer_node::normalize_hex_list(list);
@@ -197,6 +205,7 @@ pub(crate) async fn api_refuse_blob(
         return (StatusCode::BAD_REQUEST, "invalid 64-hex blob_hash").into_response();
     };
     let hex = bh.to_hex();
+    let opaque_hex = localpeer_proto::opaque_deny_hash_blob(&bh).to_hex();
     let mut policy = state.daemon.node().load_safety_policy();
     if policy.family_mode_enabled {
         return (
@@ -209,11 +218,22 @@ pub(crate) async fn api_refuse_blob(
         if !policy.refused_blobs.contains(&hex) {
             policy.refused_blobs.push(hex);
         }
+        if !policy.refused_opaque_blobs.contains(&opaque_hex) {
+            policy.refused_opaque_blobs.push(opaque_hex);
+        }
     } else {
         policy.refused_blobs.retain(|b| b != &hex);
+        policy.refused_opaque_blobs.retain(|b| b != &opaque_hex);
     }
     if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    if req.refused
+        && let Ok((_, scrubbed)) = state.daemon.node().purge_refused_blob(bh).await
+    {
+        for (author, slug) in scrubbed {
+            let _ = state.search.remove_creation(author, &slug).await;
+        }
     }
     Json(safety_policy_redacted_json(&policy)).into_response()
 }
@@ -246,6 +266,20 @@ pub(crate) async fn api_import_safety_labeler(
         )
             .into_response();
     }
+    let blobs_to_purge: Vec<BlobHash> = env
+        .payload
+        .entries
+        .iter()
+        .filter_map(|e| {
+            if e.kind == localpeer_proto::SafetyLabelKind::RefusedContent
+                && let localpeer_proto::SafetyLabelTarget::Blob(bh) = e.target
+            {
+                Some(bh)
+            } else {
+                None
+            }
+        })
+        .collect();
     if let Err(e) = policy.import_signed_labeler(env) {
         return (
             StatusCode::BAD_REQUEST,
@@ -255,6 +289,13 @@ pub(crate) async fn api_import_safety_labeler(
     }
     if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    for bh in blobs_to_purge {
+        if let Ok((_, scrubbed)) = state.daemon.node().purge_refused_blob(bh).await {
+            for (author, slug) in scrubbed {
+                let _ = state.search.remove_creation(author, &slug).await;
+            }
+        }
     }
     Json(safety_policy_redacted_json(&policy)).into_response()
 }
@@ -290,6 +331,8 @@ pub(crate) struct SignLabelerReq {
     pub(crate) description: String,
     pub(crate) target_channel: Option<String>,
     pub(crate) target_blob: Option<String>,
+    #[serde(default)]
+    pub(crate) opaque: bool,
     pub(crate) kind: String,
     #[serde(default)]
     pub(crate) reason: String,
@@ -307,8 +350,15 @@ pub(crate) async fn api_sign_safety_labeler(
         let Ok(ch) = ChannelId::from_hex(ch_raw) else {
             return (StatusCode::BAD_REQUEST, "invalid target_channel hex").into_response();
         };
+        let target = if req.opaque {
+            localpeer_proto::SafetyLabelTarget::OpaqueChannel(
+                localpeer_proto::opaque_deny_hash_channel(&ch),
+            )
+        } else {
+            localpeer_proto::SafetyLabelTarget::Channel(ch)
+        };
         entries.push(localpeer_proto::SafetyLabelEntry {
-            target: localpeer_proto::SafetyLabelTarget::Channel(ch),
+            target,
             kind: label_kind,
             reason: req.reason.trim().to_string(),
         });
@@ -317,8 +367,15 @@ pub(crate) async fn api_sign_safety_labeler(
         let Ok(bh) = BlobHash::from_hex(b_raw) else {
             return (StatusCode::BAD_REQUEST, "invalid target_blob hex").into_response();
         };
+        let target = if req.opaque {
+            localpeer_proto::SafetyLabelTarget::OpaqueBlob(
+                localpeer_proto::opaque_deny_hash_blob(&bh),
+            )
+        } else {
+            localpeer_proto::SafetyLabelTarget::Blob(bh)
+        };
         entries.push(localpeer_proto::SafetyLabelEntry {
-            target: localpeer_proto::SafetyLabelTarget::Blob(bh),
+            target,
             kind: label_kind,
             reason: req.reason.trim().to_string(),
         });
@@ -344,6 +401,222 @@ pub(crate) async fn api_sign_safety_labeler(
         Ok(env) => Json(env).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BlockAndReportReq {
+    pub(crate) blob_hash: String,
+    #[serde(default)]
+    pub(crate) channel_id: Option<String>,
+    #[serde(default)]
+    pub(crate) slug: Option<String>,
+    #[serde(default)]
+    pub(crate) provenance_phash: Option<String>,
+    #[serde(default)]
+    pub(crate) frame_phashes: Vec<String>,
+    #[serde(default)]
+    pub(crate) reason: String,
+}
+
+/// 1-Click Zero-Custody "Block, Purge Disk & Report Illegal Content" endpoint (`VULN-5` + `VULN-8`).
+///
+/// Why zero media bytes are ever transmitted:
+/// Under criminal CSAM statutes (18 U.S.C. § 2252A, UK PCA 1978, Australian Criminal Code
+/// Div 474.22), volunteers and open-source developers are strictly forbidden from receiving or
+/// reviewing prohibited files. This endpoint:
+/// 1. Refuses `blob_hash`, its irreversible BadBits `opaque_deny_hash_blob`, and all known
+///    `provenance_phash` / multi-frame `frame_phashes` locally.
+/// 2. Locally mutes & unsubscribes `channel_id` so auto-pinning stops immediately.
+/// 3. Physically purges any cached bytes from `FsStore`, `HttpRangeGateway`, SQLite, and `tantivy`.
+/// 4. Returns a metadata-only cryptographic forensic receipt + direct statutory hotline links
+///    (Australia eSafety, AFP ACCCE, US NCMEC CyberTipline, UK IWF, and INHOPE) plus a BadBits
+///    double-hashed `SignedEnvelope<SafetyLabelList>` containing zero cleartext content hashes.
+pub(crate) async fn api_block_and_report_illegal(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<BlockAndReportReq>,
+) -> impl IntoResponse {
+    let Ok(bh) = BlobHash::from_hex(req.blob_hash.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid 64-hex blob_hash").into_response();
+    };
+    let blob_hex = bh.to_hex();
+    let opaque_blob = localpeer_proto::opaque_deny_hash_blob(&bh);
+    let opaque_blob_hex = opaque_blob.to_hex();
+
+    // Gather any known perceptual hashes (`provenance_phash` + `frame_phashes`) for this item
+    // BEFORE purging its metadata from SQLite/discovery so re-encodes are also blocked!
+    let known = collect_all_known_creations(&state).await;
+    let matched_dto = known
+        .values()
+        .find(|c| {
+            c.blob == blob_hex
+                || (req
+                    .channel_id
+                    .as_deref()
+                    .is_some_and(|ch| c.creator.eq_ignore_ascii_case(ch.trim()))
+                    && req.slug.as_deref().is_some_and(|s| c.slug == s.trim()))
+        })
+        .cloned();
+
+    let mut policy = state.daemon.node().load_safety_policy();
+    // Note: Blocking & purging suspected illegal content is ALWAYS permitted even while Family Mode
+    // is locked (only *weakening* safety settings requires the parental PIN!).
+    if !policy.refused_blobs.contains(&blob_hex) {
+        policy.refused_blobs.push(blob_hex.clone());
+    }
+    if !policy.refused_opaque_blobs.contains(&opaque_blob_hex) {
+        policy.refused_opaque_blobs.push(opaque_blob_hex.clone());
+    }
+
+    let mut parsed_ch: Option<ChannelId> = None;
+    let raw_ch_candidate = req
+        .channel_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| matched_dto.as_ref().map(|d| d.creator.as_str()));
+    if let Some(ch_raw) = raw_ch_candidate {
+        let Ok(ch) = ChannelId::from_hex(ch_raw) else {
+            return (StatusCode::BAD_REQUEST, "invalid 64-hex channel_id").into_response();
+        };
+        if ch != state.daemon.node().channel_id() {
+            let ch_hex = ch.to_hex();
+            if !policy.muted_channels.contains(&ch_hex) {
+                policy.muted_channels.push(ch_hex);
+            }
+            let _ = state.daemon.node().unsubscribe_channel(ch, false).await;
+        }
+        parsed_ch = Some(ch);
+    }
+
+    let mut collected_phashes: Vec<localpeer_proto::PerceptualHash> = Vec::new();
+    let mut push_phash = |raw: &str| {
+        if let Ok(p) = localpeer_proto::PerceptualHash::from_hex(raw.trim())
+            && !collected_phashes.contains(&p)
+        {
+            collected_phashes.push(p);
+        }
+    };
+    if let Some(ref p) = req.provenance_phash {
+        push_phash(p);
+    }
+    for fp in &req.frame_phashes {
+        push_phash(fp);
+    }
+    if let Some(ref dto) = matched_dto {
+        if let Some(ref p) = dto.provenance_phash {
+            push_phash(p);
+        }
+        for fp in &dto.frame_phashes {
+            push_phash(fp);
+        }
+    }
+    for p in &collected_phashes {
+        let p_hex = p.to_hex();
+        if !policy.refused_phashes.contains(&p_hex) {
+            policy.refused_phashes.push(p_hex);
+        }
+    }
+
+    if let Err(e) = state.daemon.node().save_safety_policy(&policy) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+
+    let (disk_purged, scrubbed) = match state.daemon.node().purge_refused_blob(bh).await {
+        Ok(res) => res,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    for (author, slug) in &scrubbed {
+        let _ = state.search.remove_creation(*author, slug).await;
+    }
+    if let (Some(ch), Some(slug)) = (
+        parsed_ch,
+        req.slug
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| matched_dto.as_ref().map(|d| d.slug.as_str())),
+    ) {
+        let _ = state.search.remove_creation(ch, slug).await;
+    }
+
+    let clean_reason = if req.reason.trim().is_empty() {
+        "Blocked and purged locally via zero-custody illegal content report".to_string()
+    } else {
+        req.reason.trim().chars().take(240).collect()
+    };
+
+    // Build an irreversible BadBits double-hashed `SafetyLabelList` envelope so community stewards
+    // can share an opaque refusal pack without exposing raw illegal hashes in cleartext (`VULN-4`).
+    let mut opaque_entries = vec![localpeer_proto::SafetyLabelEntry {
+        target: localpeer_proto::SafetyLabelTarget::OpaqueBlob(opaque_blob),
+        kind: localpeer_proto::SafetyLabelKind::RefusedContent,
+        reason: clean_reason.clone(),
+    }];
+    if let Some(ch) = parsed_ch {
+        opaque_entries.push(localpeer_proto::SafetyLabelEntry {
+            target: localpeer_proto::SafetyLabelTarget::OpaqueChannel(
+                localpeer_proto::opaque_deny_hash_channel(&ch),
+            ),
+            kind: localpeer_proto::SafetyLabelKind::RefusedContent,
+            reason: clean_reason.clone(),
+        });
+    }
+    for p in &collected_phashes {
+        opaque_entries.push(localpeer_proto::SafetyLabelEntry {
+            target: localpeer_proto::SafetyLabelTarget::OpaquePerceptualHash(
+                localpeer_proto::opaque_deny_hash_phash(p),
+            ),
+            kind: localpeer_proto::SafetyLabelKind::RefusedContent,
+            reason: clean_reason.clone(),
+        });
+    }
+    let signed_opaque_pack = state
+        .daemon
+        .node()
+        .sign_safety_label_list(localpeer_proto::SafetyLabelList {
+            list_name: "Opaque Illegal-Content Refusal Pack (BadBits Double-Hashed)".to_string(),
+            description: "Irreversible BLAKE3 double-hashed RefusedContent entries (zero cleartext hashes)."
+                .to_string(),
+            entries: opaque_entries,
+            seq: unix_now(),
+        })
+        .ok();
+
+    let effective_slug = req
+        .slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| matched_dto.map(|d| d.slug))
+        .or_else(|| scrubbed.first().map(|(_, s)| s.clone()));
+
+    let receipt = localpeer_proto::ZeroCustodyEvidenceReceipt {
+        schema: "localpeer/zero-custody-safety-evidence/v1".to_string(),
+        zero_media_bytes_policy:
+            "ZERO media bytes or thumbnails included. Submit cryptographic hashes directly to statutory authorities below; never send prohibited files to open-source developers."
+                .to_string(),
+        reported_at_unix: unix_now(),
+        blob_hash_blake3: blob_hex,
+        opaque_badbits_hash: opaque_blob_hex,
+        channel_id_ed25519: parsed_ch.map(|c| c.to_hex()),
+        opaque_channel_hash: parsed_ch
+            .map(|c| localpeer_proto::opaque_deny_hash_channel(&c).to_hex()),
+        slug: effective_slug,
+        provenance_phash: collected_phashes.first().map(|p| p.to_hex()),
+        frame_phashes: collected_phashes.iter().map(|p| p.to_hex()).collect(),
+        reason: clean_reason,
+        local_disk_purged: disk_purged,
+        official_hotlines: localpeer_proto::official_illegal_content_hotlines(),
+    };
+
+    Json(serde_json::json!({
+        "ok": true,
+        "local_disk_purged": disk_purged,
+        "scrubbed_creations": scrubbed.len(),
+        "receipt": receipt,
+        "signed_opaque_pack": signed_opaque_pack,
+    }))
+    .into_response()
 }
 
 // === v0.5.2 Zero-Server Encrypted Multi-Device Sync HTTP APIs ===

@@ -62,7 +62,10 @@ pub use provenance::{
     LifeboatEvidence, ProvenanceRecord, ProvenanceRegistry, ProvenanceVerdict,
     evaluate_lifeboat_claim,
 };
-pub use safety::{LocalSafetyPolicy, SAFETY_POLICY_FILENAME, SafetyEvaluation, normalize_hex_list};
+pub use safety::{
+    LocalSafetyPolicy, RefusedBlobFastFilter, SAFETY_POLICY_FILENAME, SafetyEvaluation,
+    VISUAL_PHASH_MAX_HAMMING_BITS, normalize_hex_list,
+};
 pub use store::{ChannelAnalyticsSummary, PlaylistRecord, SqliteReplicaStore, VideoViewStats};
 pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
 pub use wot_search::{

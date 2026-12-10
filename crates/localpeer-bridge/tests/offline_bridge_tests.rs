@@ -197,6 +197,7 @@ fn nip71_and_blossom_exporter_generates_valid_event_template_offline() {
         tags: vec!["opensource".to_string(), "p2p".to_string()],
         license: LicenseKind::CcBy4,
         provenance_phash: None,
+        frame_phashes: vec![],
         remixed_from: vec![],
         member_tier_key_id: None,
         youtube_mirror_video_id: None,

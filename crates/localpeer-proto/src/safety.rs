@@ -10,7 +10,80 @@
 //! These helpers NEVER ban or erase a `ChannelId` globally. Direct subscriptions ALWAYS
 //! bypass advisory safety label penalties.
 
-use crate::ChannelId;
+use serde::{Deserialize, Serialize};
+
+use crate::{BlobHash, ChannelId, PerceptualHash};
+
+/// Domain separation prefixes for IPFS `BadBits`-style double-hashed opaque refusal targets.
+///
+/// Why double-hashing (`BLAKE3(domain || raw_hash)`) is critical for illegal-content blocklists:
+/// Publishing raw `BlobHash` or `ChannelId` values in a default-on illegal-content refusal feed
+/// would allow malicious actors to scrape the blocklist and use it as a directory to hunt for
+/// prohibited files on the DHT. Hashing the identifier a second time makes entries irreversible
+/// while keeping local O(1) verification instant.
+const OPAQUE_DENY_BLOB_DOMAIN: &[u8] = b"localpeer:badbits:v1:blob:";
+const OPAQUE_DENY_CHANNEL_DOMAIN: &[u8] = b"localpeer:badbits:v1:channel:";
+const OPAQUE_DENY_PHASH_DOMAIN: &[u8] = b"localpeer:badbits:v1:phash:";
+
+/// Computes the irreversible `BadBits`-style opaque refusal key for a `BlobHash`.
+pub fn opaque_deny_hash_blob(blob: &BlobHash) -> BlobHash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(OPAQUE_DENY_BLOB_DOMAIN);
+    hasher.update(blob.as_bytes());
+    BlobHash(*hasher.finalize().as_bytes())
+}
+
+/// Computes the irreversible `BadBits`-style opaque refusal key for a `ChannelId`.
+pub fn opaque_deny_hash_channel(channel: &ChannelId) -> BlobHash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(OPAQUE_DENY_CHANNEL_DOMAIN);
+    hasher.update(channel.as_bytes());
+    BlobHash(*hasher.finalize().as_bytes())
+}
+
+/// Computes the irreversible `BadBits`-style opaque refusal key for a `PerceptualHash`.
+pub fn opaque_deny_hash_phash(phash: &PerceptualHash) -> BlobHash {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(OPAQUE_DENY_PHASH_DOMAIN);
+    hasher.update(phash.as_bytes());
+    BlobHash(*hasher.finalize().as_bytes())
+}
+
+/// Client-side Class 1A prohibited CSAM search-query deterrence check (Australian *Online Safety
+/// Act* Phase 1 Class 1A Industry Standards: block explicit CSAM search terms locally and display
+/// help/reporting signposts such as *Stop It Now!* and the *eSafety Commissioner*).
+///
+/// Why strict multi-token / high-specificity matching:
+/// Normal technical or family queries (`"child process"`, `"kid friendly game"`, `"linux cp"`)
+/// MUST never false-positive.
+pub fn is_prohibited_class1a_search_query(query: &str) -> bool {
+    let normalized: String = query
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect();
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    if tokens.is_empty() {
+        return false;
+    }
+    let joined = format!(" {} ", tokens.join(" "));
+
+    const EXACT_PHRASES: &[&str] = &[
+        " child porn ",
+        " child pornography ",
+        " child sexual abuse ",
+        " kiddie porn ",
+        " preteen porn ",
+        " underage porn ",
+        " loli porn ",
+        " pedo porn ",
+        " pedophile video ",
+        " pthc ",
+        " csam video ",
+        " hurtcore ",
+    ];
+    EXACT_PHRASES.iter().any(|phrase| joined.contains(phrase))
+}
 
 /// Domain separation prefix for Family / Kids Mode PIN stretching.
 const FAMILY_PIN_KDF_DOMAIN: &[u8] = b"localpeer/v1/family-pin-kdf";
@@ -116,4 +189,92 @@ pub fn compute_wot_discover_score(input: WotScoreInput) -> i64 {
     // Add bounded recency signal (1 point per 10 minutes, capped cleanly inside i64).
     let recency = (input.published_at / 600).min(1_000_000_000) as i64;
     score.saturating_mul(1_000_000_000).saturating_add(recency)
+}
+
+/// Official statutory hotline / law-enforcement portal entry for zero-custody illegal content
+/// reporting (`VULN-8`). LocalPeer developers NEVER receive media bytes or screenshots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SafetyHotlineInfo {
+    pub jurisdiction: String,
+    pub agency: String,
+    pub url: String,
+    pub scope: String,
+}
+
+/// Metadata-only cryptographic forensic receipt generated locally when a user blocks & purges
+/// suspected illegal content (`VULN-8`). Contains ZERO media bytes or thumbnail data so neither
+/// the reporting user nor open-source contributors ever transmit prohibited material.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZeroCustodyEvidenceReceipt {
+    pub schema: String,
+    pub zero_media_bytes_policy: String,
+    pub reported_at_unix: u64,
+    pub blob_hash_blake3: String,
+    pub opaque_badbits_hash: String,
+    pub channel_id_ed25519: Option<String>,
+    pub opaque_channel_hash: Option<String>,
+    pub slug: Option<String>,
+    pub provenance_phash: Option<String>,
+    pub frame_phashes: Vec<String>,
+    pub reason: String,
+    pub local_disk_purged: bool,
+    pub official_hotlines: Vec<SafetyHotlineInfo>,
+}
+
+/// Returns the canonical list of statutory illegal-content & CSAM reporting authorities
+/// (Australia eSafety + AFP ACCCE, US NCMEC CyberTipline, UK IWF, and Global INHOPE).
+pub fn official_illegal_content_hotlines() -> Vec<SafetyHotlineInfo> {
+    vec![
+        SafetyHotlineInfo {
+            jurisdiction: "Australia".to_string(),
+            agency: "eSafety Commissioner — Illegal & Restricted Content".to_string(),
+            url: "https://www.esafety.gov.au/report/illegal-and-restricted-content".to_string(),
+            scope: "Class 1A / 1B illegal & restricted online material (Online Safety Act 2021)"
+                .to_string(),
+        },
+        SafetyHotlineInfo {
+            jurisdiction: "Australia (Federal Police)".to_string(),
+            agency: "AFP Australian Centre to Counter Child Exploitation (ACCCE)".to_string(),
+            url: "https://www.accce.gov.au/report".to_string(),
+            scope: "Direct federal law-enforcement child protection reporting".to_string(),
+        },
+        SafetyHotlineInfo {
+            jurisdiction: "United States / Global".to_string(),
+            agency: "NCMEC CyberTipline".to_string(),
+            url: "https://report.cybertip.org/".to_string(),
+            scope: "18 U.S.C. § 2258A statutory CSAM / child exploitation reporting".to_string(),
+        },
+        SafetyHotlineInfo {
+            jurisdiction: "United Kingdom".to_string(),
+            agency: "Internet Watch Foundation (IWF)".to_string(),
+            url: "https://report.iwf.org.uk/".to_string(),
+            scope: "Anonymous UK / international CSAM hash & URL reporting".to_string(),
+        },
+        SafetyHotlineInfo {
+            jurisdiction: "European Union & International".to_string(),
+            agency: "INHOPE Global Hotline Network".to_string(),
+            url: "https://www.inhope.org/EN#hotlineReferral".to_string(),
+            scope: "50+ country national illegal-content hotline directory".to_string(),
+        },
+    ]
+}
+
+/// Prevention & deterrence helplines surfaced when a Class 1A prohibited search query is blocked
+/// client-side (Australian BOSE Class 1A Search Engine / App deterrence standard).
+pub fn class1a_deterrence_helplines() -> Vec<SafetyHotlineInfo> {
+    vec![
+        SafetyHotlineInfo {
+            jurisdiction: "Global / US / UK / AU".to_string(),
+            agency: "Stop It Now! Confidential Prevention Helpline".to_string(),
+            url: "https://www.stopitnow.org.au/".to_string(),
+            scope: "Free, confidential support & intervention to prevent child sexual abuse"
+                .to_string(),
+        },
+        SafetyHotlineInfo {
+            jurisdiction: "Australia".to_string(),
+            agency: "eSafety Commissioner — Report Illegal Content".to_string(),
+            url: "https://www.esafety.gov.au/report/illegal-and-restricted-content".to_string(),
+            scope: "Report online child sexual exploitation or Class 1A material".to_string(),
+        },
+    ]
 }

@@ -174,6 +174,11 @@ pub struct CreationManifest {
     pub license: LicenseKind,
     /// 16-byte perceptual digest for first-seen anti-freebooter provenance.
     pub provenance_phash: Option<PerceptualHash>,
+    /// Optional multi-frame decoded visual perceptual hashes sampled across the video timeline
+    /// (`v0.7.2+`) to catch re-encodes, crops, and spliced clean-intro evasion attacks.
+    /// Omitted from canonical CBOR when empty so existing `v0.1`–`v0.7.1` signatures verify unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_phashes: Vec<PerceptualHash>,
     /// Upstream creations remixed or credited by this work.
     pub remixed_from: Vec<CreationRef>,
     /// If `Some`, renditions are encrypted with `XChaCha20-Poly1305` for holders of this tier.
@@ -388,6 +393,13 @@ pub enum SafetyLabelTarget {
     Blob(BlobHash),
     /// Advisory label or refusal attached to a perceptual media hash (`pHash`).
     PerceptualHash(PerceptualHash),
+    /// IPFS `BadBits`-style double-hashed `BlobHash` (`opaque_deny_hash_blob`) so illegal-content
+    /// refusal feeds can never be scraped or reversed into a directory of prohibited hashes.
+    OpaqueBlob(BlobHash),
+    /// IPFS `BadBits`-style double-hashed `ChannelId` (`opaque_deny_hash_channel`).
+    OpaqueChannel(BlobHash),
+    /// IPFS `BadBits`-style double-hashed exact `PerceptualHash` (`opaque_deny_hash_phash`).
+    OpaquePerceptualHash(BlobHash),
 }
 
 /// Single signed entry inside a community-curated `SafetyLabelList`.

@@ -105,6 +105,9 @@ pub struct LocalPeerNode {
     /// In-memory cache of the parsed + Ed25519-verified `LocalSafetyPolicy` keyed by file mtime
     /// so hot watch/streaming paths don't re-read and re-verify `safety_policy.json` on every call.
     safety_cache: std::sync::RwLock<Option<(Option<SystemTime>, crate::LocalSafetyPolicy)>>,
+    /// Lock-light exact + BadBits opaque refusal filter shared with `HttpRangeGateway`,
+    /// `BlobsProtocol` QUIC provider interceptor, and `FsStore` GC protection callbacks.
+    pub(crate) refused_filter: crate::safety::RefusedBlobFastFilter,
     /// FIFO ring of `live-mesh-*` blob tag names (capped at 64) so viewer live re-seeding
     /// never accumulates unbounded pinned 2-second segments on disk.
     live_mesh_tags: std::sync::Mutex<std::collections::VecDeque<String>>,
@@ -124,7 +127,36 @@ impl LocalPeerNode {
         let db_path = config.data_dir.join("replica.sqlite");
         let blobs_dir = config.data_dir.join("blobs");
         let store = SqliteReplicaStore::open(&db_path)?;
-        let blobs = FsStore::load(&blobs_dir)
+
+        let initial_safety = crate::LocalSafetyPolicy::load_from_dir(&config.data_dir);
+        let refused_filter = crate::safety::RefusedBlobFastFilter::from_policy(&initial_safety);
+        let active_stream_hashes: Arc<std::sync::Mutex<std::collections::HashSet<iroh_blobs::Hash>>> =
+            Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+
+        // Enable `FsStore` garbage collection (2s sweep interval) so untagged ephemeral remote
+        // thumbnails, evicted `autopin-*`/`live-mesh-*` cache items, and refused blobs purged via
+        // `purge_refused_blob` are physically erased from disk while active progressive streams
+        // (excluding any refused hash) stay protected.
+        let gc_active_streams = active_stream_hashes.clone();
+        let gc_refused = refused_filter.clone();
+        let mut fs_opts = iroh_blobs::store::fs::options::Options::new(&blobs_dir);
+        fs_opts.gc = Some(iroh_blobs::store::GcConfig {
+            interval: Duration::from_secs(2),
+            add_protected: Some(Arc::new(move |live| {
+                if let Ok(guard) = gc_active_streams.lock() {
+                    for h in guard.iter() {
+                        let bh = BlobHash::from_bytes(*h.as_bytes());
+                        if !gc_refused.is_refused(&bh) {
+                            live.insert(*h);
+                        }
+                    }
+                }
+                Box::pin(async { iroh_blobs::store::ProtectOutcome::Continue })
+            })),
+        });
+        std::fs::create_dir_all(&blobs_dir)
+            .map_err(|e| NodeError::Storage(format!("create blobs_dir: {e}")))?;
+        let blobs = FsStore::load_with_opts(blobs_dir.join("blobs.db"), fs_opts)
             .await
             .map_err(|e| NodeError::Storage(format!("load iroh-blobs FsStore: {e}")))?;
 
@@ -196,11 +228,14 @@ impl LocalPeerNode {
             config.unknown_key_pow_bits,
             boost_tx.clone(),
         );
+        // Use `InterceptLog` on `get` (and disable unused `get_many`) so this node can reject any
+        // inbound P2P QUIC `GetRequest` for a refused `BlobHash` before a single byte leaves disk.
         let (blob_events, mut blob_events_rx) = iroh_blobs::provider::events::EventSender::channel(
             512,
             iroh_blobs::provider::events::EventMask {
                 connected: iroh_blobs::provider::events::ConnectMode::Notify,
-                get: iroh_blobs::provider::events::RequestMode::NotifyLog,
+                get: iroh_blobs::provider::events::RequestMode::InterceptLog,
+                get_many: iroh_blobs::provider::events::RequestMode::Disabled,
                 ..iroh_blobs::provider::events::EventMask::DEFAULT
             },
         );
@@ -239,19 +274,22 @@ impl LocalPeerNode {
             discovery.clone(),
             bytes_fetched.clone(),
             allow_loopback_mirrors,
+            refused_filter.clone(),
+            active_stream_hashes,
         )
         .await?;
 
         let mut bg_tasks = Vec::new();
 
-        // Direct P2P Stream & Outbound Seeded Telemetry (`v0.6.1`, `SPEC.md` §2.5):
-        // Observes non-blocking `iroh-blobs` provider events strictly on this node to record exact
-        // outbound payload bytes served per `(creation_slug, remote_peer, utc_day)` and qualify
-        // `+1` Direct P2P Stream once cumulative daily bytes cross `min(2 MiB, 20% of file)`.
+        // Direct P2P Stream & Outbound Seeded Telemetry (`v0.6.1`, `SPEC.md` §2.5) + Refusal Guard:
+        // Intercepts inbound `iroh-blobs` `GetRequest`s to block any refused hash at the QUIC
+        // protocol boundary (`AbortReason::Permission`), and records exact outbound payload bytes
+        // served per `(creation_slug, remote_peer, utc_day)`.
         {
             let telemetry_store = store.clone();
+            let provider_refused = refused_filter.clone();
             let telemetry_task = tokio::spawn(async move {
-                use iroh_blobs::provider::events::{ProviderMessage, RequestUpdate};
+                use iroh_blobs::provider::events::{AbortReason, ProviderMessage, RequestUpdate};
                 let mut conn_peers: std::collections::HashMap<u64, String> =
                     std::collections::HashMap::new();
                 while let Some(ev) = blob_events_rx.recv().await {
@@ -267,10 +305,15 @@ impl LocalPeerNode {
                         ProviderMessage::ConnectionClosed(msg) => {
                             conn_peers.remove(&msg.inner.connection_id);
                         }
-                        ProviderMessage::GetRequestReceivedNotify(mut msg) => {
+                        ProviderMessage::GetRequestReceived(mut msg) => {
                             let conn_id = msg.inner.connection_id;
                             let blob_hash =
                                 BlobHash::from_bytes(*msg.inner.request.hash.as_bytes());
+                            if provider_refused.is_refused(&blob_hash) {
+                                let _ = msg.tx.send(Err(AbortReason::Permission)).await;
+                                continue;
+                            }
+                            let _ = msg.tx.send(Ok(())).await;
                             let peer_hex = conn_peers
                                 .get(&conn_id)
                                 .cloned()
@@ -568,6 +611,7 @@ impl LocalPeerNode {
             auto_pin_enabled: Arc::new(AtomicBool::new(persisted_enabled)),
             bg_tasks: Arc::new(std::sync::Mutex::new(bg_tasks)),
             safety_cache: std::sync::RwLock::new(None),
+            refused_filter,
             live_mesh_tags: std::sync::Mutex::new(std::collections::VecDeque::new()),
         };
 
@@ -705,6 +749,12 @@ impl LocalPeerNode {
     /// List all remote peers discovered over LAN mDNS, `iroh-gossip`, DHT, or bootstrap links.
     pub fn discovered_peers(&self) -> Vec<DiscoveredPeer> {
         self.discovery.list_peers()
+    }
+
+    /// Returns the discovery mechanism recorded for `channel` (e.g. `"lan-mdns"`, `"bootstrap"`,
+    /// `"gossip"`, `"dht"`), if seen in this session.
+    pub fn peer_discovery_source(&self, channel: &ChannelId) -> Option<String> {
+        self.discovery.peer_source(channel)
     }
 
     /// List all Ed25519-verified remote creation manifests discovered across the P2P network.

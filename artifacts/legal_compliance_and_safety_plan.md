@@ -40,26 +40,26 @@ flowchart TD
 
 ## 3. Phased Engineering Execution Plan
 
-### Phase 1 — P0 Legal, Launcher & Disk-Safety Hardening (`v0.7.2`)
-- [ ] **Universal Refusal Enforcement & Non-Pinning Ephemeral Previews:**
-  - Enforce `is_blob_locally_refused` across `ensure_blob_available`, `read_blob_bytes`, `HttpRangeGateway` (`serve_blob_range`), and `fetch_live_segment_mesh`.
-  - Do not attach permanent `autopin-<hash>` tags to unsubscribed thumbnail reads.
-  - Gate remote thumbnail loading on 0-trust unverified channels behind a local click-to-preview placeholder.
-- [ ] **Default Trusted & Verified Discovery + Live Re-Seeding Eligibility Gate:**
-  - Default Discover, Search, and Live views filter to `is_self || is_subscribed || is_domain_verified || wot_distance <= 2` (`discover_trusted_only_default = true`), with an explicit UI filter toggle for unverified channels.
-  - Restrict automatic `LiveSegmentSeeder` mesh announcements to subscribed or verified/WoT channels.
-- [ ] **IPFS `BadBits`-Style Opaque Double-Hashed Refusal Targets + Physical Disk Purge:**
-  - Add `OpaqueBlob(BlobHash)` and `OpaqueChannel(BlobHash)` (`BLAKE3("localpeer:badbits:v1:" || raw)`) to `SafetyLabelTarget` + default-on `IllegalContentRefusal` verification slot.
-  - Implement `LocalPeerNode::purge_refused_blob` to delete `FsStore` tags/data and scrub SQLite + `tantivy` entries whenever a blob is refused locally or via labeler sync.
-- [ ] **Static Launcher Hardening (`docs/index.html`):**
+### Phase 1 — P0 Legal, Launcher & Disk-Safety Hardening (`v0.7.2` — Implemented)
+- [x] **Universal Refusal Enforcement & Non-Pinning Ephemeral Previews:**
+  - Enforce `is_blob_locally_refused` across `ensure_blob_available`, `read_blob_bytes`, `HttpRangeGateway` (`serve_blob_range`), QUIC `BlobsProtocol` (`InterceptLog`), and `fetch_live_segment_mesh`.
+  - Do not attach permanent `autopin-<hash>` tags to unsubscribed thumbnail reads (`read_blob_bytes_ephemeral`).
+  - Gate remote thumbnail loading on 0-trust unverified channels behind a local click-to-preview placeholder (`?confirm=1` + `Cache-Control: private, no-store`).
+- [x] **Default Trusted & Verified Discovery + Live Re-Seeding Eligibility Gate:**
+  - Default Discover view filters to `is_self || is_subscribed || is_domain_verified || wot_distance <= 2 || lan_mdns` (`discover_trusted_only_default = true`), with an explicit UI filter toggle for unverified channels.
+  - Restrict automatic `LiveSegmentSeeder` mesh announcements and `live-mesh-*` pinning to subscribed or owned channels.
+- [x] **IPFS `BadBits`-Style Opaque Double-Hashed Refusal Targets + Physical Disk Purge:**
+  - Add `OpaqueBlob(BlobHash)`, `OpaqueChannel(BlobHash)`, and `OpaquePerceptualHash(BlobHash)` (`BLAKE3("localpeer:badbits:v1:<domain>:" || raw)`) to `SafetyLabelTarget`.
+  - Implement `LocalPeerNode::purge_refused_blob` to delete `FsStore` tags/data (via 2s `GcConfig` sweep) and scrub SQLite + `tantivy` entries whenever a blob is refused locally or via labeler sync.
+- [x] **Static Launcher Hardening (`docs/index.html`):**
   - Keep `ricafort.github.io/LocalPeer` strictly a local `127.0.0.1` loopback app launcher and release download page (removing arbitrary unverified third-party `?m=` inline `<video>` embedding from the project's GitHub Pages domain).
-- [ ] **1-Click Zero-Custody "Block, Purge & Report" UI + Class 1A Search Deterrence:**
-  - Add 1-click Watch page action that blocks + wipes cached bytes locally, optionally signs a WoT warning, and generates a **metadata-only** forensic card (`ChannelId`, `BlobHash`, `pHash`, timestamp — zero media bytes) linking directly to **Australia eSafety / ACCCE**, **US NCMEC CyberTipline**, **UK IWF**, and **INHOPE**.
+- [x] **1-Click Zero-Custody "Block, Purge & Report" UI + Class 1A Search Deterrence:**
+  - Add 1-click Watch page action (`POST /api/safety/block-and-report`, `localpeerd safety block-and-report`, and MCP `localpeer_safety_block_and_report`) that blocks + wipes cached bytes locally, signs an irreversible BadBits `SafetyLabelList`, and generates a **metadata-only** forensic card (`ChannelId`, `BlobHash`, `pHash`, `frame_phashes`, timestamp — zero media bytes) linking directly to **Australia eSafety / ACCCE**, **US NCMEC CyberTipline**, **UK IWF**, and **INHOPE**.
   - Add client-side Class 1A prohibited-search warning signpost (*Stop It Now!* / *eSafety*).
 
-### Phase 2 — Decoded Multi-Frame Visual Perceptual Hashing (`v0.7.3`)
-- [ ] **8-Frame Decoded Visual `dHash` / DCT `pHash` (`crates/localpeer-media`):**
-  - Sample 1 thumbnail + up to 8 evenly spaced grayscale frames (`32×32`) across video duration via FFmpeg pipe so re-encodes, resolution changes, crops, and `"5 seconds of clean gameplay prepended"` splice attacks still match refused perceptual hashes within Hamming distance `<= 10`.
+### Phase 2 — Decoded Multi-Frame Visual Perceptual Hashing (`v0.7.2` — Implemented)
+- [x] **8-Frame Decoded Visual `dHash` (`crates/localpeer-media`):**
+  - Sample up to 8 evenly spaced decoded grayscale frames (`9×9` 2D horizontal + vertical gradient `128-bit` `dHash`) across video duration via FFmpeg pipe (`CreationManifest.frame_phashes`) so re-encodes, resolution changes, and `"5 seconds of clean gameplay prepended"` splice attacks still match refused perceptual hashes within Hamming distance `<= 14`.
 
 ### Phase 3 — Local On-Device Visual NSFW/Graphic Frame Guardrail (`v0.8.0`)
 - [ ] **100% On-Device `Apache-2.0` Vision Classifier (`crates/localpeer-ai`):**

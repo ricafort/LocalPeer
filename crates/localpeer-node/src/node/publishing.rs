@@ -161,6 +161,7 @@ impl LocalPeerNode {
             tags,
             license: LicenseKind::AllRightsReserved,
             provenance_phash: None,
+            frame_phashes: vec![],
             remixed_from: vec![],
             member_tier_key_id: Some(clean_tier),
             youtube_mirror_video_id: None,
@@ -684,6 +685,13 @@ impl LocalPeerNode {
             .await
             .map_err(|e| NodeError::Storage(format!("import file into iroh-blobs: {e:#}")))?;
         let blob_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
+        if self.is_blob_locally_refused(&blob_hash) {
+            let _ = self.blobs.tags().delete(tag_info.name).await;
+            return Err(NodeError::Storage(format!(
+                "refused to publish blob {} matching local safety refusal policy",
+                blob_hash.to_hex()
+            )));
+        }
 
         let thumbnail_blob = if let Some(tp) = thumbnail_path {
             let abs_thumb_path = std::path::absolute(tp)
@@ -751,6 +759,7 @@ impl LocalPeerNode {
             tags,
             license: LicenseKind::AllRightsReserved,
             provenance_phash: None,
+            frame_phashes: vec![],
             remixed_from: vec![],
             member_tier_key_id: None,
             youtube_mirror_video_id: None,
@@ -847,6 +856,7 @@ impl LocalPeerNode {
             tags,
             license: LicenseKind::AllRightsReserved,
             provenance_phash: None,
+            frame_phashes: vec![],
             remixed_from: vec![],
             member_tier_key_id: None,
             youtube_mirror_video_id: None,
@@ -1160,6 +1170,47 @@ impl LocalPeerNode {
         }
         if !remixed_from.is_empty() {
             manifest.remixed_from = remixed_from;
+        }
+        manifest.updated_at = unix_now().max(manifest.updated_at.saturating_add(1));
+
+        let env = SignedEnvelope::sign(&self.identity, unix_now(), manifest)?;
+        self.store.put_creation(env.clone()).await?;
+        if self.discovery.is_public_broadcast_enabled() {
+            let _ = self
+                .gossip_broadcast_message(&DiscoveryGossipMessage::Creation(env.clone()))
+                .await;
+        }
+        Ok(env)
+    }
+
+    /// Attach multi-frame decoded visual `dHash` fingerprints (`frame_phashes`) and optional
+    /// primary `provenance_phash` to an owned creation, enforcing local perceptual-hash refusal
+    /// BEFORE re-signing or broadcasting (`VULN-2`).
+    pub async fn set_creation_visual_phashes(
+        &self,
+        slug: &str,
+        provenance_phash: Option<PerceptualHash>,
+        frame_phashes: Vec<PerceptualHash>,
+    ) -> Result<SignedEnvelope<CreationManifest>, NodeError> {
+        let policy = self.load_safety_policy();
+        if policy.is_any_phash_refused(provenance_phash.as_ref(), &frame_phashes) {
+            return Err(NodeError::Storage(
+                "media frames match a refused perceptual hash in your local safety policy".into(),
+            ));
+        }
+
+        let local_ch = self.identity.channel_id();
+        let existing = self
+            .store
+            .get_creation(&local_ch, slug)?
+            .ok_or_else(|| NodeError::NotFound(format!("creation '{slug}' not found")))?;
+
+        let mut manifest = existing.payload;
+        if provenance_phash.is_some() {
+            manifest.provenance_phash = provenance_phash;
+        }
+        if !frame_phashes.is_empty() {
+            manifest.frame_phashes = frame_phashes;
         }
         manifest.updated_at = unix_now().max(manifest.updated_at.saturating_add(1));
 

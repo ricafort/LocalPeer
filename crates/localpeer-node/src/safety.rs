@@ -20,7 +20,8 @@ use std::path::Path;
 
 use localpeer_proto::{
     BlobHash, ChannelId, PerceptualHash, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget,
-    SignedEnvelope, hash_family_pin, verify_family_pin,
+    SignedEnvelope, hash_family_pin, opaque_deny_hash_blob, opaque_deny_hash_channel,
+    opaque_deny_hash_phash, verify_family_pin,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,12 @@ use crate::{NodeError, hex_decode, hex_encode, iroh_secret_key_random};
 
 /// Filename inside `<data_dir>` storing the local user's safety preferences and opt-in labelers.
 pub const SAFETY_POLICY_FILENAME: &str = "safety_policy.json";
+
+/// Maximum Hamming distance (out of 128 bits, ~89% structural match) considered a perceptual
+/// match when checking visual `dHash` frames against `RefusedContent` perceptual hashes.
+/// Catches H.264/AV1 re-encodes, resolution changes, and light crops without colliding on
+/// unrelated clips (random 128-bit hashes average 64 bits apart).
+pub const VISUAL_PHASH_MAX_HAMMING_BITS: u32 = 14;
 
 /// Persisted local safety configuration for a viewer or creator node.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +47,12 @@ pub struct LocalSafetyPolicy {
     /// ahead of unverified zero-seeder noise (`true` out of the box).
     #[serde(default = "default_true")]
     pub wot_ranking_enabled: bool,
+    /// Quarantine unsolicited 0-trust anonymous global-gossip/DHT keys out of the default
+    /// Discover feed unless the viewer opts into unverified results (`true` out of the box).
+    /// Own videos, direct subscriptions, 2-hop Web-of-Trust peers, verified `@domain` channels,
+    /// LAN mDNS peers, and explicit 64-hex `ChannelId` lookups always remain visible.
+    #[serde(default = "default_true")]
+    pub discover_trusted_only_default: bool,
     /// When `true`, this device NEVER emits unlinkable 30-second `ViewReceipt`s when watching
     /// videos (100% invisible viewing; also honored automatically when Family Mode is active).
     #[serde(default)]
@@ -68,6 +81,10 @@ pub struct LocalSafetyPolicy {
     /// Viewer's local BLAKE3 refusal list (`64-hex BlobHash`es) — blocked from playback & co-seeding.
     #[serde(default)]
     pub refused_blobs: Vec<String>,
+    /// Viewer's local BadBits double-hashed opaque refusal list (`64-hex` `opaque_deny_hash_blob` digests)
+    /// so community illegal-content deny lists never expose raw content hashes in cleartext.
+    #[serde(default)]
+    pub refused_opaque_blobs: Vec<String>,
     /// Viewer's local perceptual hash refusal list (`hex PerceptualHash`es).
     #[serde(default)]
     pub refused_phashes: Vec<String>,
@@ -85,6 +102,7 @@ impl Default for LocalSafetyPolicy {
         Self {
             safe_mode_default: true,
             wot_ranking_enabled: true,
+            discover_trusted_only_default: true,
             watch_privately: false,
             family_mode_enabled: false,
             family_allowlist: Vec::new(),
@@ -94,6 +112,7 @@ impl Default for LocalSafetyPolicy {
             family_pin_hash_hex: None,
             muted_channels: Vec::new(),
             refused_blobs: Vec::new(),
+            refused_opaque_blobs: Vec::new(),
             refused_phashes: Vec::new(),
             subscribed_labelers: Vec::new(),
         }
@@ -294,8 +313,9 @@ impl LocalSafetyPolicy {
         self.subscribed_labelers.len() != before
     }
 
-    /// Returns `true` if `blob` is locally refused (either directly or via a subscribed labeler's
-    /// `SafetyLabelKind::RefusedContent` entry). Used to block both playback AND auto-pin co-seeding.
+    /// Returns `true` if `blob` is locally refused (directly by BLAKE3 hash, via an irreversible
+    /// BadBits double-hashed `OpaqueBlob` digest, or via a subscribed labeler's `RefusedContent`
+    /// entry). Used to block playback, gateway byte-range serving, thumbnail fetches, & co-seeding.
     pub fn is_blob_refused(&self, blob: &BlobHash) -> bool {
         let hex = blob.to_hex();
         if self
@@ -305,30 +325,80 @@ impl LocalSafetyPolicy {
         {
             return true;
         }
-        self.subscribed_labelers.iter().any(|env| {
-            env.payload.entries.iter().any(|entry| {
-                entry.kind == SafetyLabelKind::RefusedContent
-                    && matches!(entry.target, SafetyLabelTarget::Blob(ref h) if h == blob)
-            })
-        })
-    }
-
-    /// Returns `true` if `phash` matches a local or subscribed-labeler `RefusedContent` entry.
-    pub fn is_phash_refused(&self, phash: &PerceptualHash) -> bool {
-        let hex = phash.to_hex();
+        let opaque = opaque_deny_hash_blob(blob);
+        let opaque_hex = opaque.to_hex();
         if self
-            .refused_phashes
+            .refused_opaque_blobs
             .iter()
-            .any(|p| p.eq_ignore_ascii_case(&hex))
+            .any(|b| b.eq_ignore_ascii_case(&opaque_hex))
         {
             return true;
         }
         self.subscribed_labelers.iter().any(|env| {
             env.payload.entries.iter().any(|entry| {
                 entry.kind == SafetyLabelKind::RefusedContent
-                    && matches!(entry.target, SafetyLabelTarget::PerceptualHash(ref p) if p == phash)
+                    && match &entry.target {
+                        SafetyLabelTarget::Blob(h) => h == blob,
+                        SafetyLabelTarget::OpaqueBlob(oh) => oh == &opaque,
+                        _ => false,
+                    }
             })
         })
+    }
+
+    /// Returns `true` if `channel` is marked `RefusedContent` by any subscribed Safety Labeler
+    /// (matching either raw `ChannelId` or irreversible BadBits `OpaqueChannel` digest).
+    pub fn is_channel_refused(&self, channel: &ChannelId) -> bool {
+        let opaque = opaque_deny_hash_channel(channel);
+        self.subscribed_labelers.iter().any(|env| {
+            env.payload.entries.iter().any(|entry| {
+                entry.kind == SafetyLabelKind::RefusedContent
+                    && match &entry.target {
+                        SafetyLabelTarget::Channel(ch) => ch == channel,
+                        SafetyLabelTarget::OpaqueChannel(oh) => oh == &opaque,
+                        _ => false,
+                    }
+            })
+        })
+    }
+
+    /// Returns `true` if `phash` matches a local or subscribed-labeler `RefusedContent` entry
+    /// (via exact match, Hamming distance `<= VISUAL_PHASH_MAX_HAMMING_BITS`, or BadBits
+    /// `OpaquePerceptualHash` exact digest).
+    pub fn is_phash_refused(&self, phash: &PerceptualHash) -> bool {
+        let hex = phash.to_hex();
+        if self.refused_phashes.iter().any(|p| {
+            p.eq_ignore_ascii_case(&hex)
+                || PerceptualHash::from_hex(p)
+                    .is_ok_and(|parsed| phash_matches_within_hamming(&parsed, phash))
+        }) {
+            return true;
+        }
+        let opaque = opaque_deny_hash_phash(phash);
+        self.subscribed_labelers.iter().any(|env| {
+            env.payload.entries.iter().any(|entry| {
+                entry.kind == SafetyLabelKind::RefusedContent
+                    && match &entry.target {
+                        SafetyLabelTarget::PerceptualHash(p) => {
+                            phash_matches_within_hamming(p, phash)
+                        }
+                        SafetyLabelTarget::OpaquePerceptualHash(oh) => oh == &opaque,
+                        _ => false,
+                    }
+            })
+        })
+    }
+
+    /// Returns `true` if either `primary` (`provenance_phash`) OR any sampled timeline frame in
+    /// `frame_phashes` matches a refused perceptual hash (defeating `"5s of GTA 6 prepended"`
+    /// splice and re-encode evasion).
+    pub fn is_any_phash_refused(
+        &self,
+        primary: Option<&PerceptualHash>,
+        frame_phashes: &[PerceptualHash],
+    ) -> bool {
+        primary.is_some_and(|p| self.is_phash_refused(p))
+            || frame_phashes.iter().any(|f| self.is_phash_refused(f))
     }
 
     /// Evaluates a creation strictly on the viewer's device according to `self`.
@@ -342,18 +412,44 @@ impl LocalSafetyPolicy {
         is_subscribed: bool,
         is_self: bool,
     ) -> SafetyEvaluation {
+        self.evaluate_creation_with_frames(
+            creator,
+            primary_blob,
+            provenance_phash,
+            &[],
+            tags,
+            is_subscribed,
+            is_self,
+        )
+    }
+
+    /// Evaluates a creation (including multi-frame visual `frame_phashes` and opaque BadBits
+    /// targets) strictly on the viewer's device according to `self`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_creation_with_frames(
+        &self,
+        creator: &ChannelId,
+        primary_blob: Option<&BlobHash>,
+        provenance_phash: Option<&PerceptualHash>,
+        frame_phashes: &[PerceptualHash],
+        tags: &[String],
+        is_subscribed: bool,
+        is_self: bool,
+    ) -> SafetyEvaluation {
         let creator_hex = creator.to_hex();
 
-        // 1. Client-side BLAKE3 / pHash refusal lists ALWAYS win locally (even over subscriptions).
-        if primary_blob.is_some_and(|b| self.is_blob_refused(b))
-            || provenance_phash.is_some_and(|p| self.is_phash_refused(p))
+        // 1. Client-side BLAKE3 / BadBits / multi-frame pHash refusal lists ALWAYS win locally
+        //    (even over subscriptions).
+        if self.is_channel_refused(creator)
+            || primary_blob.is_some_and(|b| self.is_blob_refused(b))
+            || self.is_any_phash_refused(provenance_phash, frame_phashes)
         {
             return SafetyEvaluation {
                 allowed: false,
                 refused: true,
                 blurred: true,
                 labels: vec![SafetyLabelKind::RefusedContent.as_str().to_string()],
-                reasons: vec!["Blocked by local BLAKE3/pHash refusal list".to_string()],
+                reasons: vec!["Blocked by local BLAKE3/BadBits/pHash refusal list".to_string()],
             };
         }
 
@@ -414,13 +510,29 @@ impl LocalSafetyPolicy {
             }
         }
 
+        let opaque_creator = opaque_deny_hash_channel(creator);
+        let opaque_blob = primary_blob.map(opaque_deny_hash_blob);
+
         for env in &self.subscribed_labelers {
             for entry in &env.payload.entries {
                 let matches = match &entry.target {
                     SafetyLabelTarget::Channel(ch) => ch == creator,
                     SafetyLabelTarget::Blob(b) => primary_blob.is_some_and(|pb| pb == b),
                     SafetyLabelTarget::PerceptualHash(p) => {
-                        provenance_phash.is_some_and(|pp| pp == p)
+                        provenance_phash.is_some_and(|pp| phash_matches_within_hamming(p, pp))
+                            || frame_phashes
+                                .iter()
+                                .any(|fp| phash_matches_within_hamming(p, fp))
+                    }
+                    SafetyLabelTarget::OpaqueChannel(oh) => oh == &opaque_creator,
+                    SafetyLabelTarget::OpaqueBlob(oh) => {
+                        opaque_blob.as_ref().is_some_and(|ob| ob == oh)
+                    }
+                    SafetyLabelTarget::OpaquePerceptualHash(oh) => {
+                        provenance_phash.is_some_and(|pp| opaque_deny_hash_phash(pp) == *oh)
+                            || frame_phashes
+                                .iter()
+                                .any(|fp| opaque_deny_hash_phash(fp) == *oh)
                     }
                 };
                 if matches {
@@ -446,6 +558,10 @@ impl LocalSafetyPolicy {
     }
 }
 
+fn phash_matches_within_hamming(a: &PerceptualHash, b: &PerceptualHash) -> bool {
+    a == b || a.hamming_distance(b) <= VISUAL_PHASH_MAX_HAMMING_BITS
+}
+
 fn push_unique(vec: &mut Vec<String>, item: &str) {
     if !vec.iter().any(|existing| existing == item) {
         vec.push(item.to_string());
@@ -462,4 +578,83 @@ pub fn normalize_hex_list(items: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+/// Lock-light in-memory refusal filter shared across `LocalPeerNode`, `HttpRangeGateway`,
+/// `BlobsProtocol` QUIC provider interceptor, and `FsStore` GC protection callbacks.
+///
+/// Why an in-memory `HashSet` pair instead of reading `safety_policy.json` on every chunk:
+/// Byte-range streaming and QUIC `GetRequest` interception run on hot media paths. Caching the
+/// exact `BlobHash` set + BadBits double-hashed `OpaqueBlob` set lets both local HTTP `/blob/{hash}`
+/// and remote P2P QUIC connections reject refused content in ~50 nanoseconds with zero disk I/O.
+#[derive(Clone, Default)]
+pub struct RefusedBlobFastFilter {
+    inner: std::sync::Arc<
+        std::sync::RwLock<(
+            std::collections::HashSet<BlobHash>,
+            std::collections::HashSet<BlobHash>,
+        )>,
+    >,
+}
+
+impl RefusedBlobFastFilter {
+    pub fn from_policy(policy: &LocalSafetyPolicy) -> Self {
+        let filter = Self::default();
+        filter.sync_from_policy(policy);
+        filter
+    }
+
+    pub fn sync_from_policy(&self, policy: &LocalSafetyPolicy) {
+        let mut exact = std::collections::HashSet::new();
+        let mut opaque = std::collections::HashSet::new();
+
+        for hex in &policy.refused_blobs {
+            if let Ok(b) = BlobHash::from_hex(hex.trim()) {
+                exact.insert(b);
+            }
+        }
+        for hex in &policy.refused_opaque_blobs {
+            if let Ok(ob) = BlobHash::from_hex(hex.trim()) {
+                opaque.insert(ob);
+            }
+        }
+        for env in &policy.subscribed_labelers {
+            for entry in &env.payload.entries {
+                if entry.kind == SafetyLabelKind::RefusedContent {
+                    match &entry.target {
+                        SafetyLabelTarget::Blob(b) => {
+                            exact.insert(*b);
+                        }
+                        SafetyLabelTarget::OpaqueBlob(ob) => {
+                            opaque.insert(*ob);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = (exact, opaque);
+        }
+    }
+
+    /// Immediately mark `blob` (and its opaque BadBits digest) refused in memory.
+    pub fn insert_blob(&self, blob: BlobHash) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.0.insert(blob);
+            guard.1.insert(opaque_deny_hash_blob(&blob));
+        }
+    }
+
+    /// Returns `true` if `blob` matches either an exact refused `BlobHash` or an opaque BadBits digest.
+    pub fn is_refused(&self, blob: &BlobHash) -> bool {
+        let Ok(guard) = self.inner.read() else {
+            return false;
+        };
+        if guard.0.contains(blob) {
+            return true;
+        }
+        !guard.1.is_empty() && guard.1.contains(&opaque_deny_hash_blob(blob))
+    }
 }

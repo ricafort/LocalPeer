@@ -67,6 +67,7 @@ impl LocalPeerNode {
             return policy.clone();
         }
         let fresh = crate::LocalSafetyPolicy::load_from_dir(&self.config.data_dir);
+        self.refused_filter.sync_from_policy(&fresh);
         if let Ok(mut guard) = self.safety_cache.write() {
             *guard = Some((current_mtime, fresh.clone()));
         }
@@ -74,12 +75,13 @@ impl LocalPeerNode {
     }
 
     /// Persist updated local safety preferences into `<data_dir>/safety_policy.json` and refresh
-    /// the in-memory policy cache immediately.
+    /// both the in-memory policy cache and the fast gateway/QUIC refusal filter immediately.
     pub fn save_safety_policy(
         &self,
         policy: &crate::LocalSafetyPolicy,
     ) -> Result<(), NodeError> {
         policy.save_to_dir(&self.config.data_dir)?;
+        self.refused_filter.sync_from_policy(policy);
         let path = self.config.data_dir.join(crate::SAFETY_POLICY_FILENAME);
         let new_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if let Ok(mut guard) = self.safety_cache.write() {
@@ -88,10 +90,71 @@ impl LocalPeerNode {
         Ok(())
     }
 
-    /// Returns `true` if `blob` is blocked by the user's local BLAKE3 refusal list or an
+    /// Returns `true` if `blob` is blocked by the user's local BLAKE3 / BadBits refusal list or an
     /// opt-in subscribed Safety Labeler's `RefusedContent` entry.
     pub fn is_blob_locally_refused(&self, blob: &BlobHash) -> bool {
-        self.load_safety_policy().is_blob_refused(blob)
+        self.refused_filter.is_refused(blob) || self.load_safety_policy().is_blob_refused(blob)
+    }
+
+    /// Physically unpin, scrub from SQLite + in-memory discovery + HTTP range gateway, block at
+    /// the QUIC provider boundary, and await `FsStore` garbage collection for a refused `blob`
+    /// (`VULN-5` zero-possession purge).
+    ///
+    /// Returns `(purged_from_disk, scrubbed_creations)` where `purged_from_disk` is `true` once
+    /// `FsStore` confirms zero complete bytes remain for `blob`.
+    pub async fn purge_refused_blob(
+        &self,
+        blob: BlobHash,
+    ) -> Result<(bool, Vec<(ChannelId, String)>), NodeError> {
+        // 1. Immediately block `/blob/{hash}` HTTP range requests and inbound QUIC `GetRequest`s.
+        self.refused_filter.insert_blob(blob);
+        self.gateway.purge_blob_state(&blob).await;
+
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let hex = blob.to_hex();
+
+        // 2. Delete known pin tags (`autopin-*`, `live-mesh-*`) and any named/auto-generated tag
+        //    in `FsStore` pointing to `iroh_hash` so GC sees zero live roots.
+        let autopin_tag = format!("autopin-{hex}");
+        let live_tag = format!("live-mesh-{hex}");
+        let _ = self.blobs.tags().delete(&autopin_tag).await;
+        let _ = self.blobs.tags().delete(&live_tag).await;
+        if let Ok(mut ring) = self.live_mesh_tags.lock() {
+            ring.retain(|t| t != &live_tag);
+        }
+        if let Ok(mut tag_stream) = self.blobs.tags().list().await {
+            let mut matching_tags = Vec::new();
+            while let Some(Ok(info)) = tag_stream.next().await {
+                if info.hash == iroh_hash {
+                    matching_tags.push(info.name);
+                }
+            }
+            for tag_name in matching_tags {
+                let _ = self.blobs.tags().delete(tag_name).await;
+            }
+        }
+
+        // 3. Scrub SQLite `auto_pin_ledger`, creation manifests, history/playlist rows, and
+        //    in-memory `NetworkDiscoveryState`.
+        let scrubbed_creations = self
+            .store
+            .purge_refused_blob_records(&self.identity.channel_id(), &blob)
+            .unwrap_or_default();
+        let _ = self.discovery.purge_creations_referencing_blob(&blob);
+
+        // 4. If `FsStore` held cached bytes for `blob`, wait briefly for the 2-second `FsStore` GC
+        //    sweep to physically erase the data & outboard entries from disk.
+        let mut still_present = self.blobs.blobs().has(iroh_hash).await.unwrap_or(false);
+        if still_present {
+            for _ in 0..35 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                still_present = self.blobs.blobs().has(iroh_hash).await.unwrap_or(false);
+                if !still_present {
+                    break;
+                }
+            }
+        }
+        Ok((!still_present, scrubbed_creations))
     }
 
     /// Signs a community-curated `SafetyLabelList` using this node's Ed25519 identity so
@@ -279,6 +342,11 @@ impl LocalPeerNode {
                     local.refused_blobs.push(b);
                 }
             }
+            for ob in incoming_safety.refused_opaque_blobs {
+                if !local.refused_opaque_blobs.contains(&ob) {
+                    local.refused_opaque_blobs.push(ob);
+                }
+            }
             for p in incoming_safety.refused_phashes {
                 if !local.refused_phashes.contains(&p) {
                     local.refused_phashes.push(p);
@@ -412,6 +480,12 @@ impl LocalPeerNode {
 
         let blob_hash = BlobHash::from_hex(&payload.bundle_blob)?;
         let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
+        let _temp_tag = self
+            .blobs
+            .tags()
+            .temp_tag(HashAndFormat::raw(iroh_hash))
+            .await
+            .ok();
 
         // Fetch encrypted `.lpsync` blob directly from the host over `iroh-blobs` if not local.
         let already_have = self
@@ -785,6 +859,12 @@ impl LocalPeerNode {
         }
 
         let iroh_hash = iroh_blobs::Hash::from_bytes(*pack.archive_blob.as_bytes());
+        let _temp_tag = self
+            .blobs
+            .tags()
+            .temp_tag(HashAndFormat::raw(iroh_hash))
+            .await
+            .ok();
         let already_have = self
             .blobs
             .blobs()

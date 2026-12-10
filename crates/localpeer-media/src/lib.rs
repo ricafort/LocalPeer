@@ -233,6 +233,131 @@ impl FfmpegMediaPipeline {
         }
         Ok(output_jpg.to_path_buf())
     }
+
+    /// Decodes up to `max_frames` (`1..=16`, typically `8`) grayscale `9x9` video/image frames
+    /// across `input` via FFmpeg pipe and computes 128-bit 2D visual `dHash` perceptual digests.
+    ///
+    /// Why decoded multi-frame visual `dHash` (`VULN-2` fix):
+    /// Raw compressed container byte hashes break completely when an uploader re-encodes bitrate,
+    /// switches codec (H.264 -> AV1), crops borders, or splices 5 seconds of clean gameplay in
+    /// front of prohibited footage. Sampling decoded luminance frames across the video timeline
+    /// produces stable 16-byte `PerceptualHash` digests where surviving frames still match within
+    /// a low Hamming distance (`<= 14` of 128 bits).
+    pub async fn compute_visual_frame_phashes(
+        &self,
+        input: &Path,
+        max_frames: usize,
+        duration_ms: Option<u64>,
+    ) -> Result<Vec<PerceptualHash>, MediaError> {
+        let cap = max_frames.clamp(1, 16);
+        // Space sampled frames across the duration when known (`>= 4s`), otherwise sample at 1 fps.
+        let vf = match duration_ms.filter(|&ms| ms >= 4_000) {
+            Some(ms) => {
+                let dur_secs = (ms as f64 / 1000.0).max(1.0);
+                let interval = (dur_secs / (cap as f64)).max(0.5);
+                format!("fps=1/{interval:.3},scale=9:9:flags=area,format=gray")
+            }
+            None => "fps=1,scale=9:9:flags=area,format=gray".to_string(),
+        };
+
+        let out = Command::new(&self.ffmpeg_bin)
+            .args(["-nostdin", "-v", "error", "-hide_banner", "-i"])
+            .arg(input)
+            .args([
+                "-vf",
+                &vf,
+                "-frames:v",
+                &cap.to_string(),
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .kill_on_drop(true)
+            .output()
+            .await
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    MediaError::FfmpegNotFound
+                } else {
+                    MediaError::Io(e)
+                }
+            })?;
+
+        // Fallback for still images or sub-second clips where `fps=` emitted 0 frames:
+        let raw_bytes = if out.status.success() && out.stdout.len() >= 81 {
+            out.stdout
+        } else {
+            let single = Command::new(&self.ffmpeg_bin)
+                .args(["-nostdin", "-v", "error", "-hide_banner", "-i"])
+                .arg(input)
+                .args([
+                    "-vf",
+                    "scale=9:9:flags=area,format=gray",
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .kill_on_drop(true)
+                .output()
+                .await
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        MediaError::FfmpegNotFound
+                    } else {
+                        MediaError::Io(e)
+                    }
+                })?;
+            if !single.status.success() || single.stdout.len() < 81 {
+                return Err(MediaError::ProcessingFailed(
+                    String::from_utf8_lossy(&single.stderr).into_owned(),
+                ));
+            }
+            single.stdout
+        };
+
+        let mut hashes = Vec::new();
+        for chunk in raw_bytes.chunks_exact(81).take(cap) {
+            let mut grid = [0u8; 81];
+            grid.copy_from_slice(chunk);
+            let h = visual_dhash_from_gray_9x9(&grid);
+            if !hashes.contains(&h) {
+                hashes.push(h);
+            }
+        }
+        Ok(hashes)
+    }
+}
+
+/// Computes a 128-bit (16-byte) 2D visual difference hash (`dHash`) from a `9x9` grayscale frame:
+/// - Bits `0..64`: horizontal luminance gradients across `8` rows × `8` adjacent column pairs.
+/// - Bits `64..128`: vertical luminance gradients across `8` row pairs × `8` columns.
+///
+/// Resilient to scaling, aspect-ratio padding, brightness/gamma shifts, and H.264/AV1 recompression.
+pub fn visual_dhash_from_gray_9x9(grid: &[u8; 81]) -> PerceptualHash {
+    let mut digest = [0u8; 16];
+    let mut bit_idx = 0usize;
+
+    // 64 horizontal gradient bits (rows 0..8, cols 0..8 comparing [r, c] vs [r, c+1])
+    for r in 0..8 {
+        for c in 0..8 {
+            if grid[r * 9 + c] >= grid[r * 9 + (c + 1)] {
+                digest[bit_idx / 8] |= 1u8 << (7 - (bit_idx % 8));
+            }
+            bit_idx += 1;
+        }
+    }
+    // 64 vertical gradient bits (rows 0..8 comparing [r, c] vs [r+1, c], cols 0..8)
+    for r in 0..8 {
+        for c in 0..8 {
+            if grid[r * 9 + c] >= grid[(r + 1) * 9 + c] {
+                digest[bit_idx / 8] |= 1u8 << (7 - (bit_idx % 8));
+            }
+            bit_idx += 1;
+        }
+    }
+    PerceptualHash::from_bytes(digest)
 }
 
 /// Sanitizes an output filename component (`stem` or `profile.label`) strictly to `[a-zA-Z0-9_-]`

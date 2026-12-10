@@ -98,6 +98,7 @@ pub(crate) struct CreationDto {
     pub(crate) member_tier_key_id: Option<String>,
     pub(crate) has_member_access: bool,
     pub(crate) provenance_phash: Option<String>,
+    pub(crate) frame_phashes: Vec<String>,
     pub(crate) provenance_status: String,
     pub(crate) provenance_original_creator: Option<String>,
     pub(crate) provenance_original_slug: Option<String>,
@@ -105,6 +106,7 @@ pub(crate) struct CreationDto {
     pub(crate) safety_blurred: bool,
     pub(crate) safety_labels: Vec<String>,
     pub(crate) safety_reasons: Vec<String>,
+    pub(crate) is_trusted_channel: bool,
     pub(crate) wot_score: i64,
 }
 
@@ -408,14 +410,13 @@ pub(crate) fn manifest_to_dto(
         })
         .collect();
 
-    let provenance_phash = env.payload.provenance_phash.map(|p| {
-        let mut s = String::with_capacity(32);
-        for b in p.as_bytes() {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{b:02x}");
-        }
-        s
-    });
+    let provenance_phash = env.payload.provenance_phash.map(|p| p.to_hex());
+    let frame_phashes: Vec<String> = env
+        .payload
+        .frame_phashes
+        .iter()
+        .map(|p| p.to_hex())
+        .collect();
     let remixed_from = env
         .payload
         .remixed_from
@@ -466,6 +467,7 @@ pub(crate) fn manifest_to_dto(
         member_tier_key_id: env.payload.member_tier_key_id,
         has_member_access,
         provenance_phash,
+        frame_phashes,
         provenance_status: "original".to_string(),
         provenance_original_creator: None,
         provenance_original_slug: None,
@@ -473,6 +475,7 @@ pub(crate) fn manifest_to_dto(
         safety_blurred: false,
         safety_labels: Vec::new(),
         safety_reasons: Vec::new(),
+        is_trusted_channel: origin == "local" || origin == "subscription",
         wot_score: 0,
     })
 }
@@ -922,6 +925,7 @@ pub(crate) fn safety_policy_redacted_json(policy: &localpeer_node::LocalSafetyPo
     serde_json::json!({
         "safe_mode_default": policy.safe_mode_default,
         "wot_ranking_enabled": policy.wot_ranking_enabled,
+        "discover_trusted_only_default": policy.discover_trusted_only_default,
         "watch_privately": policy.watch_privately,
         "family_mode_enabled": policy.family_mode_enabled,
         "has_family_pin": policy.has_family_pin(),
@@ -930,6 +934,7 @@ pub(crate) fn safety_policy_redacted_json(policy: &localpeer_node::LocalSafetyPo
         "family_disable_global_search": policy.family_disable_global_search,
         "muted_channels": policy.muted_channels,
         "refused_blobs": policy.refused_blobs,
+        "refused_opaque_blobs": policy.refused_opaque_blobs,
         "refused_phashes": policy.refused_phashes,
         "subscribed_labelers": labelers,
     })

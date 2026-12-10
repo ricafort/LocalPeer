@@ -40,6 +40,7 @@ use tokio::task::JoinHandle;
 #[derive(Clone)]
 struct PublicWebState {
     channel_id: ChannelId,
+    data_dir: std::path::PathBuf,
     store: SqliteReplicaStore,
     gateway_base_url: String,
     http_client: reqwest::Client,
@@ -62,6 +63,7 @@ pub async fn serve_public_web(
 
     let state = PublicWebState {
         channel_id: node.channel_id(),
+        data_dir: node.data_dir().to_path_buf(),
         store: node.store().clone(),
         gateway_base_url: node.http_gateway_base_url(),
         http_client: reqwest::Client::new(),
@@ -117,13 +119,28 @@ async fn collect_public_creations(
         }
     }
 
+    let safety = localpeer_node::LocalSafetyPolicy::load_from_dir(&state.data_dir);
     let mut out = Vec::new();
     for ch in channels {
+        if safety.is_channel_refused(&ch) {
+            continue;
+        }
         let profile = state.store.get_channel_profile(&ch).await.ok().flatten();
         if let Ok(list) = state.store.list_creations(&ch).await {
             for env in list {
-                // Never publish members-only encrypted content on the public web mirror.
+                // Never publish members-only encrypted or locally refused content on the public web mirror.
                 if env.payload.member_tier_key_id.is_some() {
+                    continue;
+                }
+                let refused = safety.is_any_phash_refused(
+                    env.payload.provenance_phash.as_ref(),
+                    &env.payload.frame_phashes,
+                ) || env
+                    .payload
+                    .renditions
+                    .iter()
+                    .any(|r| safety.is_blob_refused(&r.blob));
+                if refused {
                     continue;
                 }
                 out.push((ch, profile.clone(), env));
@@ -149,12 +166,20 @@ async fn allowed_public_blob_hashes(state: &PublicWebState) -> HashSet<String> {
         }
     }
 
+    let safety = localpeer_node::LocalSafetyPolicy::load_from_dir(&state.data_dir);
     for ch in channels {
+        if safety.is_channel_refused(&ch) {
+            continue;
+        }
         if let Ok(Some(prof)) = state.store.get_channel_profile(&ch).await {
-            if let Some(av) = prof.payload.avatar_blob {
+            if let Some(av) = prof.payload.avatar_blob
+                && !safety.is_blob_refused(&av)
+            {
                 allowed.insert(av.to_hex());
             }
-            if let Some(bn) = prof.payload.banner_blob {
+            if let Some(bn) = prof.payload.banner_blob
+                && !safety.is_blob_refused(&bn)
+            {
                 allowed.insert(bn.to_hex());
             }
         }
@@ -163,14 +188,26 @@ async fn allowed_public_blob_hashes(state: &PublicWebState) -> HashSet<String> {
                 if env.payload.member_tier_key_id.is_some() {
                     continue;
                 }
-                for r in &env.payload.renditions {
-                    allowed.insert(r.blob.to_hex());
+                if safety.is_any_phash_refused(
+                    env.payload.provenance_phash.as_ref(),
+                    &env.payload.frame_phashes,
+                ) {
+                    continue;
                 }
-                if let Some(th) = env.payload.thumbnail_blob {
+                for r in &env.payload.renditions {
+                    if !safety.is_blob_refused(&r.blob) {
+                        allowed.insert(r.blob.to_hex());
+                    }
+                }
+                if let Some(th) = env.payload.thumbnail_blob
+                    && !safety.is_blob_refused(&th)
+                {
                     allowed.insert(th.to_hex());
                 }
                 for cap in &env.payload.captions {
-                    allowed.insert(cap.vtt_blob.to_hex());
+                    if !safety.is_blob_refused(&cap.vtt_blob) {
+                        allowed.insert(cap.vtt_blob.to_hex());
+                    }
                 }
             }
         }

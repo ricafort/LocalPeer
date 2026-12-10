@@ -85,13 +85,20 @@ impl LocalPeerNode {
     }
 
     /// Fetch `blob` on demand if missing and return its verified bytes (bounded by `max_bytes`).
-    /// Ideal for serving remote 16:9 JPEG/WebP creator thumbnails cleanly inside Discover cards.
+    /// Enforces local BLAKE3 / BadBits / channel refusal policies before dialing or reading.
     pub async fn read_blob_bytes(
         &self,
         creator: ChannelId,
         blob: BlobHash,
         max_bytes: usize,
     ) -> Result<Vec<u8>, NodeError> {
+        let policy = self.load_safety_policy();
+        if policy.is_blob_refused(&blob) || policy.is_channel_refused(&creator) {
+            return Err(NodeError::Storage(format!(
+                "blob {} is blocked by your local safety refusal list",
+                blob.to_hex()
+            )));
+        }
         self.ensure_blob_available(creator, blob).await?;
         let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
         let bytes = self
@@ -100,6 +107,87 @@ impl LocalPeerNode {
             .get_bytes(iroh_hash)
             .await
             .map_err(|e| NodeError::Storage(format!("read blob bytes {blob}: {e}")))?;
+        if bytes.len() > max_bytes {
+            return Err(NodeError::Storage(format!(
+                "blob {blob} exceeds max_bytes ({} > {max_bytes})",
+                bytes.len()
+            )));
+        }
+        Ok(bytes.to_vec())
+    }
+
+    /// Read verified bytes for a thumbnail or `.vtt` subtitle track WITHOUT permanently pinning
+    /// `autopin-<hash>` or co-seeding when `pin_permanently` is `false` (`VULN-1` defense).
+    ///
+    /// Why this exists:
+    /// Previously, loading a remote Discover thumbnail called `ensure_blob_available`, which
+    /// pinned `autopin-<hash>` in `FsStore` and caused the viewer's PC to permanently store and
+    /// co-seed strangers' images. With `pin_permanently = false`, we hold only a scoped RAII
+    /// `temp_tag` during the read so `FsStore`'s background GC sweeps unsubscribed remote
+    /// previews off disk automatically once served.
+    pub async fn read_blob_bytes_ephemeral(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        max_bytes: usize,
+        pin_permanently: bool,
+    ) -> Result<Vec<u8>, NodeError> {
+        if pin_permanently {
+            return self.read_blob_bytes(creator, blob, max_bytes).await;
+        }
+        let policy = self.load_safety_policy();
+        if policy.is_blob_refused(&blob) || policy.is_channel_refused(&creator) {
+            return Err(NodeError::Storage(format!(
+                "blob {} is blocked by your local safety refusal list",
+                blob.to_hex()
+            )));
+        }
+
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        // Scoped temp tag protects the blob only for the duration of this read; drops at return.
+        let _temp_tag = self
+            .blobs
+            .tags()
+            .temp_tag(HashAndFormat::raw(iroh_hash))
+            .await
+            .ok();
+
+        let already_have = self
+            .blobs
+            .blobs()
+            .has(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("check blob presence: {e}")))?;
+        if !already_have {
+            let peer_addr = self.resolve_peer_addr(creator)?;
+            let connect_timeout = if self.config.relay_only {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(10)
+            };
+            let blob_conn = tokio::time::timeout(
+                connect_timeout,
+                self.endpoint.connect(peer_addr, iroh_blobs::ALPN),
+            )
+            .await
+            .map_err(|_| NodeError::Transport("timeout dialing creator for ephemeral preview".into()))?
+            .map_err(|e| NodeError::Transport(format!("dial creator for ephemeral preview: {e}")))?;
+
+            self.blobs
+                .remote()
+                .execute_get(blob_conn.clone(), GetRequest::blob(iroh_hash))
+                .complete()
+                .await
+                .map_err(|e| NodeError::Transport(format!("fetch ephemeral preview {blob}: {e}")))?;
+            blob_conn.close(0u32.into(), b"ephemeral-preview-done");
+        }
+
+        let bytes = self
+            .blobs
+            .blobs()
+            .get_bytes(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("read ephemeral blob bytes {blob}: {e}")))?;
         if bytes.len() > max_bytes {
             return Err(NodeError::Storage(format!(
                 "blob {blob} exceeds max_bytes ({} > {max_bytes})",
@@ -400,7 +488,21 @@ impl LocalPeerNode {
         creator: ChannelId,
         blob: BlobHash,
     ) -> Result<bool, NodeError> {
+        // Universal client-side refusal gate (`VULN-1`): never fetch, pin, or serve a refused hash.
+        let policy = self.load_safety_policy();
+        if policy.is_blob_refused(&blob) || policy.is_channel_refused(&creator) {
+            return Err(NodeError::Storage(format!(
+                "blob {} is blocked by your local safety refusal list",
+                blob.to_hex()
+            )));
+        }
         let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let _temp_tag = self
+            .blobs
+            .tags()
+            .temp_tag(HashAndFormat::raw(iroh_hash))
+            .await
+            .ok();
         let already_have = self
             .blobs
             .blobs()
@@ -599,9 +701,25 @@ impl LocalPeerNode {
         let records = fetch_all_records_paginated(&sync_conn, channel, 20).await?;
         let mut records_ingested = 0usize;
         let mut blobs_to_pin: Vec<(BlobHash, u64)> = Vec::new();
+        let pre_sync_safety = self.load_safety_policy();
+        let channel_refused = pre_sync_safety.is_channel_refused(&channel);
 
         for rec in records {
             if let SyncRecord::CreationManifest(ref env) = rec {
+                // Skip ingesting or auto-pinning any manifest matched by multi-frame pHash,
+                // BLAKE3, or BadBits opaque refusal entries.
+                let phash_refused = pre_sync_safety.is_any_phash_refused(
+                    env.payload.provenance_phash.as_ref(),
+                    &env.payload.frame_phashes,
+                );
+                let any_blob_refused = env
+                    .payload
+                    .renditions
+                    .iter()
+                    .any(|r| pre_sync_safety.is_blob_refused(&r.blob));
+                if channel_refused || phash_refused || any_blob_refused {
+                    continue;
+                }
                 for r in &env.payload.renditions {
                     blobs_to_pin.push((r.blob, r.byte_len));
                 }
@@ -642,6 +760,12 @@ impl LocalPeerNode {
                     continue;
                 }
                 let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
+                let _temp_tag = self
+                    .blobs
+                    .tags()
+                    .temp_tag(HashAndFormat::raw(iroh_hash))
+                    .await
+                    .ok();
                 let already_have = self
                     .blobs
                     .blobs()

@@ -427,6 +427,7 @@ pub(crate) async fn build_studio_router_internal(
         .route("/api/safety/family-mode", post(api_set_family_mode))
         .route("/api/safety/mute-channel", post(api_mute_channel))
         .route("/api/safety/refuse-blob", post(api_refuse_blob))
+        .route("/api/safety/block-and-report", post(api_block_and_report_illegal))
         .route("/api/safety/labelers/import", post(api_import_safety_labeler))
         .route("/api/safety/labelers/remove", post(api_remove_safety_labeler))
         .route("/api/safety/labelers/sign", post(api_sign_safety_labeler))

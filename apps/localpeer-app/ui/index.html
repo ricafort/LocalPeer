@@ -188,8 +188,10 @@
           <button class="scope-pill" data-scope="network">Online P2P</button>
           <button class="scope-pill" data-scope="subscription">Subscribed</button>
           <button class="scope-pill" data-scope="local">My Videos</button>
+          <button class="btn secondary sm" id="btn-toggle-unverified" type="button" title="By default, unsolicited 0-trust anonymous internet broadcasts are quarantined out of Discover">Trusted Only ✓</button>
         </div>
 
+        <div id="class1a-deterrence-banner" class="card" style="display:none;margin-bottom:14px;border-color:rgba(251,113,133,0.6);background:rgba(251,113,133,0.08)"></div>
         <div id="search-banner" class="muted" style="margin-bottom:12px;display:none"></div>
         <div id="live-now-strip" class="live-strip"></div>
         <div id="online-peers-strip" class="peer-strip"></div>
@@ -369,6 +371,7 @@
                 <button class="btn contrast-pill" id="btn-watch-subscribe" style="margin-left:6px;display:none">Subscribe</button>
                 <button class="btn secondary pill-btn" id="btn-watch-coseed" style="display:none" title="Auto-pin this creator's videos inside your local vault disk budget so their channel stays online 24/7 even when their PC sleeps">Help Co-Seed Channel</button>
                 <button class="btn secondary pill-btn" id="btn-watch-mute" style="display:none" title="Hide this channel locally on your own device only (never bans anyone globally)">Mute Locally</button>
+                <button class="btn secondary pill-btn" id="btn-watch-report-illegal" style="display:none;border-color:rgba(251,113,133,0.45);color:#fb7185" title="Immediately refuse hash, physically purge cached bytes from your disk, mute channel locally, and generate a zero-custody forensic metadata receipt for statutory authorities">Block &amp; Report Illegal</button>
                 <button class="btn secondary pill-btn" id="btn-watch-tip" style="display:none">Support (0% Cut)</button>
               </div>
               <div class="row" style="margin-top:0">
@@ -1891,6 +1894,54 @@
               <button type="button" class="btn secondary" id="btn-step-next">Next Step →</button>
               <button type="button" class="btn" id="btn-publish">Publish Video</button>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Zero-Custody "Block, Purge Disk & Report Illegal Content" Modal (VULN-5 + VULN-8) -->
+  <div id="report-illegal-modal" class="modal-backdrop">
+    <div class="modal-dialog" style="max-width:680px">
+      <div class="modal-header">
+        <strong style="font-size:16px;color:#fb7185">Block, Purge Disk &amp; Report Illegal Content</strong>
+        <button class="btn secondary sm" type="button" id="btn-close-report-modal">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="card" style="background:var(--surface-2);border-color:rgba(251,113,133,0.4);margin-bottom:12px">
+          <strong style="font-size:13.5px">Zero-Custody Legal Protection (Zero Media Bytes Transmitted)</strong>
+          <p class="muted" style="margin-top:6px;font-size:12.5px">
+            Clicking <strong>Block &amp; Purge From My Disk Now</strong> immediately adds this item's BLAKE3 hash,
+            irreversible BadBits digest, and visual timeline frame hashes to your local refusal list, mutes the channel,
+            and physically erases any cached bytes from your local vault. LocalPeer never sends prohibited files or
+            screenshots to open-source developers — submit the cryptographic metadata receipt below directly to
+            statutory law-enforcement hotlines.
+          </p>
+        </div>
+        <div class="field">
+          <label>Target Identifiers (Metadata Only)</label>
+          <div id="report-target-summary" class="mono muted" style="font-size:12px;word-break:break-all;padding:8px 10px;background:var(--surface-2);border-radius:8px;border:1px solid var(--border)"></div>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label>Reason / Category Note (recorded in your local forensic receipt)</label>
+          <input id="report-illegal-reason" placeholder="e.g. Suspected Class 1A CSAM / illegal violent extremism / non-consensual abuse" />
+        </div>
+        <div class="row" style="margin-top:12px;justify-content:space-between">
+          <span class="muted" id="report-purge-status"></span>
+          <button class="btn" type="button" id="btn-confirm-block-purge" style="background:#e11d48;color:#fff">Block &amp; Purge From My Disk Now</button>
+        </div>
+        <div id="report-evidence-box" style="display:none;margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <strong style="font-size:13.5px;color:var(--emerald)">✓ Blocked &amp; Purged Locally · Forensic Metadata Receipt</strong>
+            <div class="row" style="margin-top:0;gap:6px">
+              <button class="btn secondary sm" type="button" id="btn-copy-report-receipt">Copy Forensic Receipt JSON</button>
+              <button class="btn secondary sm" type="button" id="btn-copy-opaque-pack">Copy Opaque BadBits Pack</button>
+            </div>
+          </div>
+          <textarea id="report-receipt-json" class="mono" rows="6" readonly style="font-size:11.5px"></textarea>
+          <div style="margin-top:12px">
+            <strong style="font-size:13px">Report Directly to Official Statutory Hotlines</strong>
+            <div id="report-hotline-links" class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px"></div>
           </div>
         </div>
       </div>

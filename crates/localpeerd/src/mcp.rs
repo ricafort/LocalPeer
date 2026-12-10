@@ -224,6 +224,19 @@ pub async fn handle_jsonrpc_line(daemon: &LocalDaemon, line: &str) -> Option<Val
                             "tags": { "type": "array", "items": { "type": "string" } }
                         }
                     }
+                },
+                {
+                    "name": "localpeer_safety_block_and_report",
+                    "description": "Refuse a BLAKE3 blob hash (and optional channel/pHash) locally, physically purge cached bytes from FsStore & SQLite, and return a zero-custody cryptographic metadata receipt + statutory reporting hotlines (zero media bytes).",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["blob_hash"],
+                        "properties": {
+                            "blob_hash": { "type": "string" },
+                            "channel_id": { "type": "string" },
+                            "reason": { "type": "string" }
+                        }
+                    }
                 }
             ]
         })),
@@ -506,6 +519,79 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                 "kind": "article",
                 "blob": blob_hex,
             })
+        }
+        "localpeer_safety_block_and_report" => {
+            let blob_raw = args
+                .get("blob_hash")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "missing blob_hash".to_string()))?;
+            let bh = match localpeer_proto::BlobHash::from_hex(blob_raw.trim()) {
+                Ok(b) => b,
+                Err(e) => return Ok(mcp_tool_error(format!("invalid blob_hash: {e}"))),
+            };
+            let mut policy = daemon.node().load_safety_policy();
+            let b_hex = bh.to_hex();
+            let ob_hex = localpeer_proto::opaque_deny_hash_blob(&bh).to_hex();
+            if !policy.refused_blobs.contains(&b_hex) {
+                policy.refused_blobs.push(b_hex.clone());
+            }
+            if !policy.refused_opaque_blobs.contains(&ob_hex) {
+                policy.refused_opaque_blobs.push(ob_hex.clone());
+            }
+
+            let mut ch_hex_opt = None;
+            let mut och_hex_opt = None;
+            if let Some(ch_raw) = args
+                .get("channel_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                match ChannelId::from_hex(ch_raw) {
+                    Ok(ch) => {
+                        let ch_hex = ch.to_hex();
+                        if !policy.muted_channels.contains(&ch_hex) {
+                            policy.muted_channels.push(ch_hex.clone());
+                        }
+                        och_hex_opt = Some(localpeer_proto::opaque_deny_hash_channel(&ch).to_hex());
+                        ch_hex_opt = Some(ch_hex);
+                    }
+                    Err(e) => return Ok(mcp_tool_error(format!("invalid channel_id: {e}"))),
+                }
+            }
+            if let Err(e) = daemon.node().save_safety_policy(&policy) {
+                return Ok(mcp_tool_error(e.to_string()));
+            }
+            let (disk_purged, scrubbed) = match daemon.node().purge_refused_blob(bh).await {
+                Ok(r) => r,
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            };
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let reason = args
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Blocked & purged via MCP safety tool")
+                .to_string();
+            let receipt = localpeer_proto::ZeroCustodyEvidenceReceipt {
+                schema: "localpeer/zero-custody-safety-evidence/v1".to_string(),
+                zero_media_bytes_policy:
+                    "ZERO media bytes or thumbnails included. Submit hashes directly to statutory authorities.".to_string(),
+                reported_at_unix: now,
+                blob_hash_blake3: b_hex,
+                opaque_badbits_hash: ob_hex,
+                channel_id_ed25519: ch_hex_opt,
+                opaque_channel_hash: och_hex_opt,
+                slug: scrubbed.first().map(|(_, s)| s.clone()),
+                provenance_phash: None,
+                frame_phashes: Vec::new(),
+                reason,
+                local_disk_purged: disk_purged,
+                official_hotlines: localpeer_proto::official_illegal_content_hotlines(),
+            };
+            serde_json::to_value(receipt).unwrap_or_else(|_| json!({}))
         }
         other => return Err((-32602, format!("unknown tool: {other}"))),
     };

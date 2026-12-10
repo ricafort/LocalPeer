@@ -374,6 +374,22 @@ enum SafetyCommand {
         /// 64-hex BLAKE3 blob hash to refuse on this device.
         blob_hash: String,
     },
+    /// Refuse a blob/channel/pHash locally, physically purge cached bytes from disk (`FsStore` +
+    /// SQLite), and print a zero-custody cryptographic metadata receipt + official hotline URLs.
+    BlockAndReport {
+        /// 64-hex BLAKE3 blob hash to refuse and purge from this device.
+        #[arg(long)]
+        blob_hash: String,
+        /// Optional 64-hex ChannelId to mute locally and include in the receipt.
+        #[arg(long)]
+        channel_id: Option<String>,
+        /// Optional 32-hex perceptual hash(es) (`pHash` / `frame_phashes`) to refuse locally.
+        #[arg(long = "phash")]
+        phashes: Vec<String>,
+        /// Short local reason note recorded in the forensic metadata receipt.
+        #[arg(long, default_value = "Suspected illegal content blocked and purged locally")]
+        reason: String,
+    },
     /// Sign a composable Ed25519 `SafetyLabelList` JSON pack using this node's identity.
     SignLabelList {
         /// Human-readable pack name (e.g. `"Community Safe Pack"`).
@@ -388,6 +404,10 @@ enum SafetyCommand {
         /// Optional target 64-hex BLAKE3 blob hash.
         #[arg(long)]
         target_blob: Option<String>,
+        /// Hash targets using irreversible BadBits double-hashing (`OpaqueChannel` / `OpaqueBlob`)
+        /// so illegal-content refusal lists can never be scraped as a content directory.
+        #[arg(long, default_value_t = false)]
+        opaque: bool,
         /// Label kind: `nsfw`, `scam`, `impersonator`, `spam`, or `refused`.
         #[arg(long, default_value = "nsfw")]
         kind: String,
@@ -1038,17 +1058,94 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 SafetyCommand::RefuseBlob { blob_hash } => {
                     let parsed = localpeer_proto::BlobHash::from_hex(blob_hash.trim())?;
                     let hex = parsed.to_hex();
+                    let opaque_hex = localpeer_proto::opaque_deny_hash_blob(&parsed).to_hex();
                     if !policy.refused_blobs.contains(&hex) {
                         policy.refused_blobs.push(hex.clone());
                     }
+                    if !policy.refused_opaque_blobs.contains(&opaque_hex) {
+                        policy.refused_opaque_blobs.push(opaque_hex);
+                    }
                     policy.save_to_dir(&cli.vault)?;
                     println!("Refused BLAKE3 blob {hex} locally (blocked from playback & co-seeding).");
+                }
+                SafetyCommand::BlockAndReport {
+                    blob_hash,
+                    channel_id,
+                    phashes,
+                    reason,
+                } => {
+                    let parsed_blob = localpeer_proto::BlobHash::from_hex(blob_hash.trim())?;
+                    let blob_hex = parsed_blob.to_hex();
+                    let opaque_blob = localpeer_proto::opaque_deny_hash_blob(&parsed_blob).to_hex();
+                    if !policy.refused_blobs.contains(&blob_hex) {
+                        policy.refused_blobs.push(blob_hex.clone());
+                    }
+                    if !policy.refused_opaque_blobs.contains(&opaque_blob) {
+                        policy.refused_opaque_blobs.push(opaque_blob.clone());
+                    }
+
+                    let mut parsed_ch_hex = None;
+                    let mut opaque_ch_hex = None;
+                    if let Some(raw_ch) = channel_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let ch = localpeer_proto::ChannelId::from_hex(raw_ch)?;
+                        let ch_hex = ch.to_hex();
+                        if !policy.muted_channels.contains(&ch_hex) {
+                            policy.muted_channels.push(ch_hex.clone());
+                        }
+                        opaque_ch_hex = Some(localpeer_proto::opaque_deny_hash_channel(&ch).to_hex());
+                        parsed_ch_hex = Some(ch_hex);
+                    }
+
+                    let mut clean_phashes = Vec::new();
+                    for raw_p in phashes {
+                        let p = localpeer_proto::PerceptualHash::from_hex(raw_p.trim())?;
+                        let p_hex = p.to_hex();
+                        if !policy.refused_phashes.contains(&p_hex) {
+                            policy.refused_phashes.push(p_hex.clone());
+                        }
+                        clean_phashes.push(p_hex);
+                    }
+                    policy.save_to_dir(&cli.vault)?;
+
+                    let offline_cfg = NodeConfig {
+                        data_dir: cli.vault.clone(),
+                        relay: RelaySetting::Disabled,
+                        enable_mdns: false,
+                        enable_mainline_dht: false,
+                        ..NodeConfig::default()
+                    };
+                    let daemon = LocalDaemon::start(slug.clone(), offline_cfg).await?;
+                    let (disk_purged, _) = daemon.node().purge_refused_blob(parsed_blob).await?;
+                    daemon.shutdown().await?;
+
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let receipt = localpeer_proto::ZeroCustodyEvidenceReceipt {
+                        schema: "localpeer/zero-custody-safety-evidence/v1".to_string(),
+                        zero_media_bytes_policy:
+                            "ZERO media bytes or thumbnails included. Submit hashes directly to statutory authorities; never send prohibited files to developers.".to_string(),
+                        reported_at_unix: now,
+                        blob_hash_blake3: blob_hex,
+                        opaque_badbits_hash: opaque_blob,
+                        channel_id_ed25519: parsed_ch_hex,
+                        opaque_channel_hash: opaque_ch_hex,
+                        slug: None,
+                        provenance_phash: clean_phashes.first().cloned(),
+                        frame_phashes: clean_phashes,
+                        reason,
+                        local_disk_purged: disk_purged,
+                        official_hotlines: localpeer_proto::official_illegal_content_hotlines(),
+                    };
+                    println!("{}", serde_json::to_string_pretty(&receipt)?);
                 }
                 SafetyCommand::SignLabelList {
                     name,
                     description,
                     target_channel,
                     target_blob,
+                    opaque,
                     kind,
                     reason,
                     out,
@@ -1058,16 +1155,30 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let mut entries = Vec::new();
                     if let Some(ch_hex) = target_channel {
                         let ch = localpeer_proto::ChannelId::from_hex(ch_hex.trim())?;
+                        let target = if opaque {
+                            localpeer_proto::SafetyLabelTarget::OpaqueChannel(
+                                localpeer_proto::opaque_deny_hash_channel(&ch),
+                            )
+                        } else {
+                            localpeer_proto::SafetyLabelTarget::Channel(ch)
+                        };
                         entries.push(localpeer_proto::SafetyLabelEntry {
-                            target: localpeer_proto::SafetyLabelTarget::Channel(ch),
+                            target,
                             kind: label_kind,
                             reason: reason.clone(),
                         });
                     }
                     if let Some(blob_hex) = target_blob {
                         let bh = localpeer_proto::BlobHash::from_hex(blob_hex.trim())?;
+                        let target = if opaque {
+                            localpeer_proto::SafetyLabelTarget::OpaqueBlob(
+                                localpeer_proto::opaque_deny_hash_blob(&bh),
+                            )
+                        } else {
+                            localpeer_proto::SafetyLabelTarget::Blob(bh)
+                        };
                         entries.push(localpeer_proto::SafetyLabelEntry {
-                            target: localpeer_proto::SafetyLabelTarget::Blob(bh),
+                            target,
                             kind: label_kind,
                             reason,
                         });

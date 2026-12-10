@@ -115,6 +115,74 @@ impl SqliteReplicaStore {
         Ok(affected > 0)
     }
 
+    /// Purge `blob` from `auto_pin_ledger` and scrub any synced creation manifests (and local
+    /// history/watch-later/playlist pointers) referencing `blob` from SQLite.
+    ///
+    /// Why this exists (`VULN-5` physical purge on refusal):
+    /// When a user blocks/reports illegal content or imports a `RefusedContent` Safety Labeler,
+    /// their device must immediately forget both the cached blob ledger row and any foreign
+    /// metadata pointing at that hash so it can never be re-indexed, re-pinned, or re-gossiped.
+    pub fn purge_refused_blob_records(
+        &self,
+        local_owner: &ChannelId,
+        blob: &BlobHash,
+    ) -> Result<Vec<(ChannelId, String)>, NodeError> {
+        let targets: Vec<(ChannelId, String)> = {
+            let conn = self.lock_conn()?;
+            let _ = conn.execute(
+                "DELETE FROM auto_pin_ledger WHERE blob_hash = ?1",
+                params![blob.as_bytes().as_slice()],
+            );
+            let mut stmt = conn
+                .prepare("SELECT envelope_cbor FROM creations")
+                .map_err(|e| NodeError::Storage(format!("prepare purge creation scan: {e}")))?;
+            let rows: Vec<Vec<u8>> = stmt
+                .query_map([], |r| r.get::<_, Vec<u8>>(0))
+                .map_err(|e| NodeError::Storage(format!("query purge creation scan: {e}")))?
+                .flatten()
+                .collect();
+            drop(stmt);
+
+            let mut matched = Vec::new();
+            for raw in rows {
+                if let Ok(env) =
+                    ciborium::from_reader::<SignedEnvelope<CreationManifest>, _>(raw.as_slice())
+                {
+                    let m = &env.payload;
+                    let refs_blob = m.thumbnail_blob.as_ref() == Some(blob)
+                        || m.renditions.iter().any(|r| &r.blob == blob)
+                        || m.captions.iter().any(|c| &c.vtt_blob == blob);
+                    // Scrub foreign creations referencing a refused blob (and even local ones if
+                    // explicitly refused on this node).
+                    let _ = local_owner;
+                    if refs_blob {
+                        matched.push((env.author, m.slug.clone()));
+                    }
+                }
+            }
+            matched
+        };
+
+        for (author, slug) in &targets {
+            let _ = self.delete_creation(author, slug);
+            if let Ok(conn) = self.lock_conn() {
+                let _ = conn.execute(
+                    "DELETE FROM watch_history WHERE creator_id = ?1 AND slug = ?2",
+                    params![author.as_bytes().as_slice(), slug.as_str()],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM watch_later WHERE creator_id = ?1 AND slug = ?2",
+                    params![author.as_bytes().as_slice(), slug.as_str()],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM playlist_items WHERE creator_id = ?1 AND slug = ?2",
+                    params![author.as_bytes().as_slice(), slug.as_str()],
+                );
+            }
+        }
+        Ok(targets)
+    }
+
     /// Fetch the author-signed `ThreadModerationList` for `(creation_author, creation_slug)`.
     pub fn get_thread_moderation(
         &self,

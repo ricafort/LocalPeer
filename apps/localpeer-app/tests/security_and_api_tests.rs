@@ -1723,4 +1723,185 @@ fn wave4_ui_navigation_persistence_and_firefox_mv3_companion_invariants() {
     assert!(content_js.contains("expectedGen !== navGeneration"));
     assert!(content_js.contains("if (!hasSpaNavigated)"));
     assert!(popup_js.contains("isFirefoxPromiseApi"));
+
+    // Legal compliance & domain isolation (`VULN-3`): static GitHub Pages launcher (`docs/index.html`)
+    // MUST NEVER allow arbitrary external `https:` in `media-src` / `img-src` or auto-assign
+    // third-party `https://` mirrors to `<video>.src`.
+    let docs_launcher = include_str!("../../../docs/index.html").replace("\r\n", "\n");
+    assert!(
+        docs_launcher.contains("media-src 'self' http://127.0.0.1:*;"),
+        "docs/index.html CSP must restrict inline media playback strictly to 'self' and 127.0.0.1 loopback"
+    );
+    assert!(
+        !docs_launcher.contains("media-src 'self' https:"),
+        "docs/index.html must not permit arbitrary third-party https: inline video framing"
+    );
+    assert!(docs_launcher.contains("mirrorInfo.kind === \"loopback\""));
+    assert!(!ui_html.contains("onclick="));
+}
+
+#[tokio::test]
+async fn zero_custody_illegal_content_block_purge_report_class1a_search_and_zero_trust_thumb_gate() {
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        relay: RelaySetting::Disabled,
+        enable_mdns: false,
+        enable_mainline_dht: false,
+        public_discovery: false,
+        unknown_key_pow_bits: 0,
+        ..NodeConfig::default()
+    };
+    let daemon = LocalDaemon::start("safe-studio".to_string(), cfg)
+        .await
+        .expect("start daemon");
+    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+    let (addr, handle) =
+        localpeer_app::serve_local_shell_with_shutdown(daemon, 0, Some(shutdown_tx.clone()))
+            .await
+            .expect("serve shell");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Class 1A prohibited CSAM search deterrence (`VULN-8`): blocks query immediately with
+    //    confidential prevention & reporting helplines and zero results.
+    let blocked_search: serde_json::Value = client
+        .get(format!("{base}/api/discover?q=child%20pornography"))
+        .send()
+        .await
+        .expect("class1a search")
+        .json()
+        .await
+        .expect("class1a json");
+    assert_eq!(blocked_search["class1a_search_blocked"], true);
+    assert_eq!(
+        blocked_search["items"].as_array().map(|a| a.len()),
+        Some(0)
+    );
+    assert!(
+        blocked_search["helplines"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "Class 1A block response must surface Stop It Now! / eSafety helplines"
+    );
+
+    // Normal technical search (`child process`) MUST NOT be blocked.
+    let clean_search: serde_json::Value = client
+        .get(format!("{base}/api/discover?q=child%20process"))
+        .send()
+        .await
+        .expect("clean search")
+        .json()
+        .await
+        .expect("clean json");
+    assert_eq!(clean_search["class1a_search_blocked"], false);
+
+    // 2. 0-trust remote thumbnail gate (`VULN-1`): requesting `/api/thumb/{stranger}/{blob}`
+    //    WITHOUT `?confirm=1` MUST return 403 Forbidden without dialing any remote peer!
+    let stranger_hex = "99".repeat(32);
+    let dummy_blob_hex = "aa".repeat(32);
+    let unconfirmed_thumb = client
+        .get(format!("{base}/api/thumb/{stranger_hex}/{dummy_blob_hex}"))
+        .send()
+        .await
+        .expect("unconfirmed 0-trust thumb");
+    assert_eq!(
+        unconfirmed_thumb.status(),
+        reqwest::StatusCode::FORBIDDEN,
+        "0-trust remote thumbnail must require explicit ?confirm=1 user click"
+    );
+
+    // 3. Publish a local test file, verify it appears in `/api/discover`, then invoke
+    //    `POST /api/safety/block-and-report` and verify physical disk purge + 451 gateway block +
+    //    zero-custody forensic metadata receipt + opaque BadBits pack (`VULN-4`, `VULN-5`, `VULN-8`)!
+    let sample_file = dir.path().join("suspect.mp4");
+    std::fs::write(&sample_file, b"0000ftypisom-suspect-test-bytes-for-purge").unwrap();
+    let pub_resp: serde_json::Value = client
+        .post(format!("{base}/api/publish"))
+        .json(&serde_json::json!({
+            "file_path": sample_file.to_string_lossy(),
+            "title": "Suspect Upload",
+            "description_md": "Test item to purge",
+            "tags": ["test"]
+        }))
+        .send()
+        .await
+        .expect("publish test item")
+        .json()
+        .await
+        .expect("publish json");
+    let blob_hex = pub_resp["blob"].as_str().expect("blob hex").to_string();
+    let slug = pub_resp["slug"].as_str().expect("slug").to_string();
+
+    let disc_before: serde_json::Value = client
+        .get(format!("{base}/api/discover?q=Suspect"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let stream_url = disc_before["items"][0]["stream_url"]
+        .as_str()
+        .expect("stream_url")
+        .to_string();
+
+    let report_resp: serde_json::Value = client
+        .post(format!("{base}/api/safety/block-and-report"))
+        .json(&serde_json::json!({
+            "blob_hash": blob_hex,
+            "channel_id": stranger_hex,
+            "slug": slug,
+            "reason": "Offline legal compliance purge test"
+        }))
+        .send()
+        .await
+        .expect("block-and-report")
+        .json()
+        .await
+        .expect("block-and-report json");
+
+    assert_eq!(report_resp["ok"], true);
+    assert_eq!(
+        report_resp["local_disk_purged"], true,
+        "block-and-report must physically erase cached bytes from FsStore"
+    );
+    assert_eq!(
+        report_resp["receipt"]["blob_hash_blake3"].as_str(),
+        Some(blob_hex.as_str())
+    );
+    assert!(
+        report_resp["receipt"]["official_hotlines"]
+            .as_array()
+            .is_some_and(|arr| arr.len() >= 4)
+    );
+    let opaque_pack_str = serde_json::to_string(&report_resp["signed_opaque_pack"]).unwrap();
+    assert!(
+        !opaque_pack_str.contains(&blob_hex),
+        "signed_opaque_pack must use irreversible BadBits double-hashing and never contain raw blob_hex"
+    );
+
+    // Loopback HTTP 206 gateway MUST now reject `/blob/{hash}` with 451 Unavailable For Legal Reasons,
+    // and `/api/discover?q=Suspect` MUST return 0 items (scrubbed from SQLite & Tantivy!).
+    let gw_after = client.get(&stream_url).send().await.expect("gateway after purge");
+    assert_eq!(
+        gw_after.status(),
+        reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+    );
+    let disc_after: serde_json::Value = client
+        .get(format!("{base}/api/discover?q=Suspect"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        disc_after["items"].as_array().map(|a| a.len()),
+        Some(0),
+        "purged item must disappear from both SQLite and Tantivy full-text search"
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
 }

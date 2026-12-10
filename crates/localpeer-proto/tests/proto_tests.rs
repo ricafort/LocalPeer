@@ -50,6 +50,7 @@ fn signed_envelope_verifies_and_rejects_tampering() {
         tags: vec!["local-ai".to_string(), "opensource".to_string()],
         license: LicenseKind::CcBy4,
         provenance_phash: Some(PerceptualHash::from_bytes([0xAB; 16])),
+        frame_phashes: vec![],
         remixed_from: vec![CreationRef {
             creator: test_identity(0x22).channel_id(),
             slug: "upstream-benchmark".to_string(),
@@ -751,4 +752,99 @@ fn wave1_crockford_tag_rejects_multibyte_utf8_and_curated_url_hardens_scheme_hos
     assert!(canonicalize_curated_url("https://example.org/a\"b").is_err());
     assert!(canonicalize_curated_url("https://example.org/a<b>c").is_err());
     assert!(canonicalize_curated_url("javascript:alert(1)").is_err());
+}
+
+#[test]
+fn badbits_opaque_deny_hashes_and_class1a_search_deterrence_are_exact() {
+    use localpeer_proto::{
+        PerceptualHash, SafetyLabelEntry, SafetyLabelKind, SafetyLabelList, SafetyLabelTarget,
+        class1a_deterrence_helplines, is_prohibited_class1a_search_query,
+        official_illegal_content_hotlines, opaque_deny_hash_blob, opaque_deny_hash_channel,
+        opaque_deny_hash_phash,
+    };
+
+    // 1. BadBits double-hashing is deterministic, domain-separated, and never leaks raw bytes.
+    let raw_bytes = [0x42u8; 32];
+    let blob = BlobHash::from_bytes(raw_bytes);
+    let channel = ChannelId::from_bytes(raw_bytes);
+    let phash = PerceptualHash::from_bytes([0x42u8; 16]);
+
+    let ob1 = opaque_deny_hash_blob(&blob);
+    let ob2 = opaque_deny_hash_blob(&blob);
+    let oc = opaque_deny_hash_channel(&channel);
+    let op = opaque_deny_hash_phash(&phash);
+
+    assert_eq!(ob1, ob2);
+    assert_ne!(ob1, blob, "opaque hash must never equal raw BlobHash");
+    assert_ne!(
+        ob1, oc,
+        "domain separation must distinguish OpaqueBlob from OpaqueChannel even for identical 32-byte inputs"
+    );
+
+    // 2. Signed SafetyLabelList containing opaque BadBits targets round-trips & verifies via CBOR.
+    let steward = test_identity(0x95);
+    let list = SafetyLabelList {
+        list_name: "Opaque Illegal-Content Deny Feed".to_string(),
+        description: "BadBits double-hashed refusal feed".to_string(),
+        entries: vec![
+            SafetyLabelEntry {
+                target: SafetyLabelTarget::OpaqueBlob(ob1),
+                kind: SafetyLabelKind::RefusedContent,
+                reason: "Statutory Class 1A hash".to_string(),
+            },
+            SafetyLabelEntry {
+                target: SafetyLabelTarget::OpaqueChannel(oc),
+                kind: SafetyLabelKind::RefusedContent,
+                reason: "Repeated illegal distribution key".to_string(),
+            },
+            SafetyLabelEntry {
+                target: SafetyLabelTarget::OpaquePerceptualHash(op),
+                kind: SafetyLabelKind::RefusedContent,
+                reason: "Opaque frame dHash".to_string(),
+            },
+        ],
+        seq: 7,
+    };
+    let signed = SignedEnvelope::sign(&steward, 1_770_000_000, list).expect("sign opaque list");
+    signed.verify().expect("verify opaque list");
+    let cbor_bytes = localpeer_proto::canonical_cbor_bytes(&signed).expect("canonical cbor");
+    assert!(
+        !cbor_bytes.windows(32).any(|w| w == blob.as_bytes()),
+        "serialized opaque SafetyLabelList MUST NEVER expose the raw 32-byte illegal BlobHash on the wire"
+    );
+
+    // 3. Class 1A search deterrence blocks explicit CSAM terms with zero false positives on tech/family queries.
+    for blocked in [
+        "child porn",
+        "Child Pornography download",
+        "pthc videos",
+        "kiddie-porn",
+        "child sexual abuse",
+        "hurtcore",
+    ] {
+        assert!(
+            is_prohibited_class1a_search_query(blocked),
+            "expected Class 1A search block for `{blocked}`"
+        );
+    }
+    for clean in [
+        "rust child process spawn",
+        "linux cp command tutorial",
+        "kid friendly indie game",
+        "gta 6 trailer breakdown",
+        "localpeer p2p architecture",
+    ] {
+        assert!(
+            !is_prohibited_class1a_search_query(clean),
+            "must NEVER false-positive on normal query `{clean}`"
+        );
+    }
+
+    // 4. Statutory hotlines include Australia eSafety, ACCCE, NCMEC, and IWF.
+    let hotlines = official_illegal_content_hotlines();
+    assert!(hotlines.iter().any(|h| h.url.contains("esafety.gov.au")));
+    assert!(hotlines.iter().any(|h| h.url.contains("accce.gov.au")));
+    assert!(hotlines.iter().any(|h| h.url.contains("cybertip.org")));
+    assert!(hotlines.iter().any(|h| h.url.contains("iwf.org.uk")));
+    assert!(!class1a_deterrence_helplines().is_empty());
 }

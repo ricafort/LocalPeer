@@ -614,6 +614,54 @@ impl NetworkDiscoveryState {
             .get(channel)
             .and_then(|p| p.addr.clone())
     }
+
+    /// Returns the discovery source recorded for `channel` (e.g. `"lan-mdns"`, `"gossip"`, `"dht"`).
+    pub(crate) fn peer_source(&self, channel: &ChannelId) -> Option<String> {
+        self.peers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(channel)
+            .map(|p| p.source.clone())
+    }
+
+    /// Scrub any in-memory remote creation manifests or live stream segment announcements
+    /// referencing a refused `BlobHash` so purged content disappears from feeds immediately.
+    pub(crate) fn purge_creations_referencing_blob(&self, blob: &BlobHash) -> usize {
+        let mut removed = 0usize;
+        {
+            let mut guard = self
+                .remote_creations
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = guard.len();
+            guard.retain(|_, env| {
+                let m = &env.payload;
+                let matches = m.thumbnail_blob.as_ref() == Some(blob)
+                    || m.renditions.iter().any(|r| &r.blob == blob)
+                    || m.captions.iter().any(|c| &c.vtt_blob == blob);
+                !matches
+            });
+            removed += before.saturating_sub(guard.len());
+        }
+        {
+            let mut guard = self
+                .live_segment_seeders
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(blob);
+        }
+        {
+            let mut guard = self
+                .live_streams
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            for stream in guard.values_mut() {
+                stream.segments.retain(|_, seg_blob| seg_blob != blob);
+            }
+            guard.retain(|_, stream| !stream.segments.is_empty());
+        }
+        removed
+    }
 }
 
 fn unix_now() -> u64 {

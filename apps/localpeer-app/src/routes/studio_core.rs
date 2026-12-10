@@ -770,9 +770,16 @@ pub(crate) async fn api_upload_caption(
     save_bounded_upload(&state, &q.filename, "vtt", MAX_CAPTION_BYTES, body).await
 }
 
+#[derive(Deserialize, Default)]
+pub(crate) struct ThumbnailQuery {
+    #[serde(default)]
+    pub(crate) confirm: bool,
+}
+
 pub(crate) async fn api_thumbnail(
     State(state): State<Arc<UiState>>,
     Path((creator_hex, blob_hex)): Path<(String, String)>,
+    Query(q): Query<ThumbnailQuery>,
 ) -> impl IntoResponse {
     let Ok(creator) = ChannelId::from_hex(&creator_hex) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -781,10 +788,35 @@ pub(crate) async fn api_thumbnail(
         return StatusCode::BAD_REQUEST.into_response();
     };
 
+    let self_ch = state.daemon.node().channel_id();
+    let is_self = creator == self_ch;
+    let is_sub = state
+        .daemon
+        .node()
+        .store()
+        .is_subscribed_sync(&creator)
+        .unwrap_or(false);
+    let has_verified_dom = state.verified_domains.read().await.contains_key(&creator);
+    let is_lan_or_boot = matches!(
+        state.daemon.node().peer_discovery_source(&creator).as_deref(),
+        Some("lan-mdns" | "bootstrap")
+    );
+    let is_trusted = is_self || is_sub || has_verified_dom || is_lan_or_boot;
+
+    // `VULN-1` Zero-Solicitation Thumbnail Gate: never download or cache 0-trust stranger
+    // thumbnails unless the viewer explicitly clicked to preview (`?confirm=1`).
+    if !is_trusted && !q.confirm {
+        return (
+            StatusCode::FORBIDDEN,
+            "unverified 0-trust remote thumbnail requires explicit user click (?confirm=1)",
+        )
+            .into_response();
+    }
+
     match state
         .daemon
         .node()
-        .read_blob_bytes(creator, blob, MAX_IMAGE_BYTES)
+        .read_blob_bytes_ephemeral(creator, blob, MAX_IMAGE_BYTES, is_self || is_sub)
         .await
     {
         Ok(bytes) => {
@@ -795,6 +827,11 @@ pub(crate) async fn api_thumbnail(
             } else {
                 "image/jpeg"
             };
+            let cache_header = if is_self || is_sub {
+                "public, max-age=86400"
+            } else {
+                "private, no-store"
+            };
             let mut resp = Response::new(Body::from(bytes));
             resp.headers_mut().insert(
                 header::CONTENT_TYPE,
@@ -802,7 +839,7 @@ pub(crate) async fn api_thumbnail(
             );
             resp.headers_mut().insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=86400"),
+                HeaderValue::from_static(cache_header),
             );
             resp
         }
@@ -820,11 +857,18 @@ pub(crate) async fn api_caption_vtt(
     let Ok(blob) = BlobHash::from_hex(&blob_hex) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    let pin_permanently = creator == state.daemon.node().channel_id()
+        || state
+            .daemon
+            .node()
+            .store()
+            .is_subscribed_sync(&creator)
+            .unwrap_or(false);
 
     match state
         .daemon
         .node()
-        .read_blob_bytes(creator, blob, MAX_CAPTION_BYTES)
+        .read_blob_bytes_ephemeral(creator, blob, MAX_CAPTION_BYTES, pin_permanently)
         .await
     {
         Ok(bytes) => {
@@ -851,6 +895,8 @@ pub(crate) struct DiscoverQuery {
     pub(crate) kind: String,
     #[serde(default)]
     pub(crate) internet: bool,
+    #[serde(default)]
+    pub(crate) include_unverified: Option<bool>,
 }
 
 pub(crate) async fn api_discover(
@@ -864,6 +910,39 @@ pub(crate) async fn api_discover(
         ""
     } else {
         query.q.trim()
+    };
+
+    // Class 1A prohibited CSAM search-query deterrence (`VULN-8`, Australian BOSE Class 1A standard):
+    // block explicit prohibited queries client-side BEFORE querying Tantivy or the public DHT, and
+    // return confidential prevention/reporting signposts (*Stop It Now!* & *eSafety*).
+    if !q_trimmed.is_empty() && localpeer_proto::is_prohibited_class1a_search_query(q_trimmed) {
+        return Json(serde_json::json!({
+            "items": [],
+            "peers": [],
+            "online_peer_count": 0,
+            "class1a_search_blocked": true,
+            "class1a_warning": "Search blocked: LocalPeer prohibits Child Sexual Exploitation and Abuse Material (Class 1A). Seeking, viewing, or distributing CSAM is a serious criminal offense worldwide.",
+            "helplines": localpeer_proto::class1a_deterrence_helplines(),
+            "family_mode_enabled": safety_policy.family_mode_enabled,
+            "family_hide_comments": safety_policy.family_hide_comments,
+            "family_disable_global_search": safety_policy.family_disable_global_search,
+            "safe_mode_default": safety_policy.safe_mode_default,
+            "wot_ranking_enabled": safety_policy.wot_ranking_enabled,
+            "discover_trusted_only": true,
+            "quarantined_unverified_count": 0,
+        }));
+    }
+
+    let include_unverified = query
+        .include_unverified
+        .unwrap_or(!safety_policy.discover_trusted_only_default);
+    let explicit_ch_lookup = if !family_blocks_search
+        && q_trimmed.len() == 64
+        && q_trimmed.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        ChannelId::from_hex(q_trimmed).ok()
+    } else {
+        None
     };
     let topic_trimmed = query.topic.trim().trim_start_matches('#').to_ascii_lowercase();
     let topic_opt = if !topic_trimmed.is_empty() && topic_trimmed != "all" {
@@ -918,7 +997,9 @@ pub(crate) async fn api_discover(
     // Use cryptographically verified `@domain` proofs cached in `state.verified_domains`
     // so unverified vanity claims can never spoof a Web-of-Trust boost.
     let verified_domains = state.verified_domains.read().await.clone();
+    let (_direct_subs_wot, two_hop_wot) = state.daemon.node().wot_follow_graph().await;
 
+    let mut quarantined_unverified_count = 0usize;
     let mut all_items: Vec<CreationDto> = Vec::new();
     for mut item in collect_all_known_creations(&state).await.into_values() {
         let Ok(creator_ch) = ChannelId::from_hex(&item.creator) else {
@@ -929,13 +1010,19 @@ pub(crate) async fn api_discover(
             .provenance_phash
             .as_deref()
             .and_then(|h| localpeer_proto::PerceptualHash::from_hex(h).ok());
+        let frame_phashes_parsed: Vec<localpeer_proto::PerceptualHash> = item
+            .frame_phashes
+            .iter()
+            .filter_map(|h| localpeer_proto::PerceptualHash::from_hex(h).ok())
+            .collect();
         let is_self = item.creator == self_hex;
         let is_subscribed = subs.contains(&creator_ch);
 
-        let eval = safety_policy.evaluate_creation(
+        let eval = safety_policy.evaluate_creation_with_frames(
             &creator_ch,
             blob_opt.as_ref(),
             phash_opt.as_ref(),
+            &frame_phashes_parsed,
             &item.tags,
             is_subscribed,
             is_self,
@@ -943,6 +1030,22 @@ pub(crate) async fn api_discover(
         if !eval.allowed {
             continue;
         }
+        let peer_src = state.daemon.node().peer_discovery_source(&creator_ch);
+        let is_trusted = is_self
+            || is_subscribed
+            || verified_domains.contains_key(&creator_ch)
+            || two_hop_wot.contains_key(&creator_ch)
+            || matches!(peer_src.as_deref(), Some("lan-mdns" | "bootstrap"));
+        item.is_trusted_channel = is_trusted;
+
+        // `VULN-6` 0-trust burner key quarantine: hide unsolicited anonymous global-gossip/DHT
+        // broadcasts from default Discover unless the user opts into `include_unverified` or
+        // explicitly pasted that creator's 64-hex `ChannelId`.
+        if !is_trusted && !include_unverified && explicit_ch_lookup != Some(creator_ch) {
+            quarantined_unverified_count += 1;
+            continue;
+        }
+
         item.safety_blurred = eval.blurred;
         item.safety_labels = eval.labels;
         item.safety_reasons = eval.reasons;
@@ -1024,11 +1127,14 @@ pub(crate) async fn api_discover(
         "items": results,
         "peers": peers,
         "online_peer_count": online_peer_count,
+        "class1a_search_blocked": false,
         "family_mode_enabled": safety_policy.family_mode_enabled,
         "family_hide_comments": safety_policy.family_hide_comments,
         "family_disable_global_search": safety_policy.family_disable_global_search,
         "safe_mode_default": safety_policy.safe_mode_default,
         "wot_ranking_enabled": safety_policy.wot_ranking_enabled,
+        "discover_trusted_only": !include_unverified,
+        "quarantined_unverified_count": quarantined_unverified_count,
     }))
 }
 
@@ -1125,6 +1231,18 @@ pub(crate) async fn api_resolve_watch(
         },
         None => None,
     };
+    let safety_policy = state.daemon.node().load_safety_policy();
+    if safety_policy.is_blob_refused(&blob)
+        || creator_parsed
+            .as_ref()
+            .is_some_and(|ch| safety_policy.is_channel_refused(ch))
+    {
+        return (
+            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+            "watch target is blocked by your local safety refusal policy",
+        )
+            .into_response();
+    }
 
     let mut known = collect_all_known_creations(&state).await;
     if let Some(found) = known.values().find(|dto| {
@@ -1188,6 +1306,7 @@ pub(crate) async fn api_resolve_watch(
             member_tier_key_id: None,
             has_member_access: true,
             provenance_phash: None,
+            frame_phashes: Vec::new(),
             provenance_status: "original".to_string(),
             provenance_original_creator: None,
             provenance_original_slug: None,
@@ -1195,6 +1314,7 @@ pub(crate) async fn api_resolve_watch(
             safety_blurred: false,
             safety_labels: Vec::new(),
             safety_reasons: Vec::new(),
+            is_trusted_channel: false,
             wot_score: 0,
         };
         return (StatusCode::OK, Json(synthetic)).into_response();
@@ -1428,6 +1548,14 @@ pub(crate) async fn api_watch(
     let Ok(blob) = BlobHash::from_hex(body.blob.trim()) else {
         return (StatusCode::BAD_REQUEST, "invalid blob hex").into_response();
     };
+    let safety_policy = state.daemon.node().load_safety_policy();
+    if safety_policy.is_blob_refused(&blob) || safety_policy.is_channel_refused(&creator) {
+        return (
+            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+            "blob is blocked by your local safety refusal policy",
+        )
+            .into_response();
+    }
 
     // Look up known metadata (byte length & member tier lock) if caller omitted either field.
     let mut total_size = body.byte_len;
@@ -1650,6 +1778,43 @@ pub(crate) async fn api_publish(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
+    // Compute 16-byte provenance `pHash` AND multi-frame decoded 128-bit visual `dHash`es
+    // (`VULN-2`, up to 8 sampled timeline frames) BEFORE importing into `iroh-blobs` or signing
+    // `CreationManifest` so refused/spliced files are rejected before touching the vault.
+    let computed_phash = DefaultPerceptualHasher
+        .compute_phash(&effective_media_path)
+        .await
+        .ok();
+    let visual_frame_phashes = if matches!(media_kind, MediaKind::Video | MediaKind::ShortClip) {
+        FfmpegMediaPipeline::default()
+            .compute_visual_frame_phashes(&effective_media_path, 8, body.duration_ms)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let pre_publish_safety = state.daemon.node().load_safety_policy();
+    if pre_publish_safety.is_any_phash_refused(computed_phash.as_ref(), &visual_frame_phashes) {
+        cleanup_staged_upload(&state, &orig_media_path).await;
+        if let Some(ref opt) = opt_temp {
+            cleanup_staged_upload(&state, opt).await;
+        }
+        if let Some(ref extra_720p) = extra_720p_temp {
+            cleanup_staged_upload(&state, extra_720p).await;
+        }
+        if let Some(ref tp) = thumb_buf {
+            cleanup_staged_upload(&state, tp).await;
+        }
+        if let Some(ref vp) = vtt_buf {
+            cleanup_staged_upload(&state, vp).await;
+        }
+        return (
+            StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+            "publish blocked: media frames match a refused perceptual hash in your local safety policy",
+        )
+            .into_response();
+    }
+
     let res = if let Some(tier_id) = member_tier {
         state
             .daemon
@@ -1686,12 +1851,6 @@ pub(crate) async fn api_publish(
             .await
     };
 
-    // Compute 16-byte perceptual fingerprint (`pHash`) BEFORE staging cleanup so every published
-    // creation carries signed first-seen anti-freebooter provenance.
-    let computed_phash = DefaultPerceptualHasher
-        .compute_phash(&effective_media_path)
-        .await
-        .ok();
     let remix_refs: Vec<CreationRef> = body
         .remixed_from
         .into_iter()
@@ -1734,13 +1893,26 @@ pub(crate) async fn api_publish(
 
     match res {
         Ok(mut env) => {
-            if (computed_phash.is_some() || !remix_refs.is_empty())
+            if (computed_phash.is_some() || !visual_frame_phashes.is_empty())
+                && let Ok(updated) = state
+                    .daemon
+                    .node()
+                    .set_creation_visual_phashes(
+                        &env.payload.slug,
+                        computed_phash,
+                        visual_frame_phashes,
+                    )
+                    .await
+            {
+                env = updated;
+            }
+            if !remix_refs.is_empty()
                 && let Ok(updated) = state
                     .daemon
                     .node()
                     .set_creation_provenance_and_remixes(
                         &env.payload.slug,
-                        computed_phash,
+                        None,
                         remix_refs,
                     )
                     .await

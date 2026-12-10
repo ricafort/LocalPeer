@@ -104,7 +104,36 @@ impl LocalPeerNode {
         blob: BlobHash,
         max_bytes: usize,
     ) -> Result<Vec<u8>, NodeError> {
+        let policy = self.load_safety_policy();
+        if policy.is_blob_refused(&blob) || policy.is_channel_refused(&creator) {
+            return Err(NodeError::Storage(format!(
+                "live segment {} is blocked by your local safety refusal policy",
+                blob.to_hex()
+            )));
+        }
+
+        let local_ch = self.identity.channel_id();
+        let is_subscribed = self.store.is_subscribed_sync(&creator).unwrap_or(false);
+        let is_unsolicited_global_stranger = creator != local_ch
+            && !is_subscribed
+            && matches!(
+                self.discovery.peer_source(&creator).as_deref(),
+                Some("gossip" | "dht")
+            );
+        // `VULN-6` (*Christchurch Call* live amplification gate):
+        // - Never pin `live-mesh-*` segments for unsolicited 0-trust global gossip/DHT strangers.
+        // - Never broadcast `LiveSegmentSeeder` onto global public gossip unless watching our own
+        //   stream or an explicitly subscribed creator.
+        let allow_local_mesh_cache = !is_unsolicited_global_stranger;
+        let allow_public_gossip_reseed = creator == local_ch || is_subscribed;
+
         let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let _temp_tag = self
+            .blobs
+            .tags()
+            .temp_tag(HashAndFormat::raw(iroh_hash))
+            .await
+            .ok();
         let already_have = self
             .blobs
             .blobs()
@@ -164,31 +193,33 @@ impl LocalPeerNode {
                 }));
             }
 
-            // Pin briefly in FsStore so sibling viewers can immediately pull this verified segment,
-            // evicting the oldest `live-mesh-*` tags past 64 segments so disk stays bounded.
-            const MAX_LIVE_MESH_TAGS: usize = 64;
-            let tag_name = format!("live-mesh-{}", blob.to_hex());
-            let _ = self
-                .blobs
-                .tags()
-                .set(tag_name.clone(), HashAndFormat::raw(iroh_hash))
-                .await;
-            let stale_tag = {
-                let mut ring = self
-                    .live_mesh_tags
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if !ring.iter().any(|t| t == &tag_name) {
-                    ring.push_back(tag_name);
+            if allow_local_mesh_cache {
+                // Pin briefly in FsStore so sibling viewers can immediately pull this verified segment,
+                // evicting the oldest `live-mesh-*` tags past 64 segments so disk stays bounded.
+                const MAX_LIVE_MESH_TAGS: usize = 64;
+                let tag_name = format!("live-mesh-{}", blob.to_hex());
+                let _ = self
+                    .blobs
+                    .tags()
+                    .set(tag_name.clone(), HashAndFormat::raw(iroh_hash))
+                    .await;
+                let stale_tag = {
+                    let mut ring = self
+                        .live_mesh_tags
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if !ring.iter().any(|t| t == &tag_name) {
+                        ring.push_back(tag_name);
+                    }
+                    if ring.len() > MAX_LIVE_MESH_TAGS {
+                        ring.pop_front()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(old_tag) = stale_tag {
+                    let _ = self.blobs.tags().delete(old_tag).await;
                 }
-                if ring.len() > MAX_LIVE_MESH_TAGS {
-                    ring.pop_front()
-                } else {
-                    None
-                }
-            };
-            if let Some(old_tag) = stale_tag {
-                let _ = self.blobs.tags().delete(old_tag).await;
             }
         }
 
@@ -212,16 +243,21 @@ impl LocalPeerNode {
             )));
         }
 
-        // Record & advertise ourselves as a live re-seeder for downstream sibling viewers.
-        let local_ch = self.identity.channel_id();
-        self.discovery.record_live_segment_seeder(
-            creator,
-            stream_slug,
-            blob,
-            local_ch,
-            Some(self.endpoint_addr()),
-        );
-        if !stream_slug.is_empty() && self.discovery.is_public_broadcast_enabled() {
+        // Record local peer-tree state for non-stranger streams, and ONLY advertise on global
+        // public gossip when subscribed or broadcasting our own stream.
+        if allow_local_mesh_cache {
+            self.discovery.record_live_segment_seeder(
+                creator,
+                stream_slug,
+                blob,
+                local_ch,
+                Some(self.endpoint_addr()),
+            );
+        }
+        if allow_public_gossip_reseed
+            && !stream_slug.is_empty()
+            && self.discovery.is_public_broadcast_enabled()
+        {
             let _ = self
                 .gossip_broadcast_message(&DiscoveryGossipMessage::LiveSegmentSeeder {
                     creator,
@@ -397,6 +433,7 @@ impl LocalPeerNode {
             tags,
             license: LicenseKind::AllRightsReserved,
             provenance_phash: None,
+            frame_phashes: vec![],
             remixed_from: vec![],
             member_tier_key_id: None,
             youtube_mirror_video_id: None,

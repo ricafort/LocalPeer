@@ -427,3 +427,219 @@ async fn w1_p0_2_relay_only_disables_raw_udp_dht_directory() {
     );
     node.shutdown().await.expect("shutdown relay_only node");
 }
+
+#[tokio::test]
+async fn zero_server_illegal_content_hardening_badbits_multiframe_phash_ephemeral_thumb_and_disk_purge() {
+    use localpeer_proto::{
+        MediaKind, PerceptualHash, SafetyLabelEntry, SafetyLabelKind, SafetyLabelTarget,
+        opaque_deny_hash_blob,
+    };
+
+    let dir_a = TempDir::new().expect("dir_a");
+    let dir_b = TempDir::new().expect("dir_b");
+    let id_a = SigningIdentity::from_seed([0x71; 32]);
+    let id_b = SigningIdentity::from_seed([0x72; 32]);
+    let steward = SigningIdentity::from_seed([0x73; 32]);
+
+    let node_a = LocalPeerNode::start(id_a.clone(), offline_config(&dir_a))
+        .await
+        .expect("start node_a");
+    let node_b = LocalPeerNode::start(id_b.clone(), offline_config(&dir_b))
+        .await
+        .expect("start node_b");
+
+    // 1. Multi-frame visual pHash refusal (`VULN-2`): catches "5s clean GTA 6 intro prepended
+    //    before prohibited frame" AND catches re-encoded frames within Hamming distance <= 14!
+    let clean_intro_frame = PerceptualHash::from_bytes([0xAA; 16]);
+    let prohibited_frame = PerceptualHash::from_bytes([0x0F; 16]);
+    // Flip 6 bits across `prohibited_frame` to simulate an AV1/H.264 re-encode (Hamming = 6 <= 14).
+    let mut reencoded_bytes = [0x0Fu8; 16];
+    reencoded_bytes[0] ^= 0b0000_0111; // 3 bits
+    reencoded_bytes[5] ^= 0b0000_0111; // 3 bits
+    let reencoded_frame = PerceptualHash::from_bytes(reencoded_bytes);
+    assert_eq!(prohibited_frame.hamming_distance(&reencoded_frame), 6);
+
+    let mut policy = LocalSafetyPolicy::default();
+    policy.refused_phashes.push(prohibited_frame.to_hex());
+    let eval_spliced = policy.evaluate_creation_with_frames(
+        &id_a.channel_id(),
+        None,
+        Some(&clean_intro_frame), // frame 0 ("GTA 6 intro") is clean!
+        &[clean_intro_frame, reencoded_frame], // frame 2 matches refused pHash within Hamming <= 14!
+        &[],
+        true, // even if subscribed, local RefusedContent MUST win!
+        false,
+    );
+    assert!(!eval_spliced.allowed);
+    assert!(eval_spliced.refused);
+
+    // 2. Publish two files on `node_a`: a thumbnail and a video file.
+    let thumb_path = dir_a.path().join("preview.jpg");
+    let video_path = dir_a.path().join("clip.mp4");
+    std::fs::write(&thumb_path, b"\xFF\xD8\xFF\xE0ephemeral-unsubscribed-thumb-bytes").unwrap();
+    std::fs::write(&video_path, b"0000ftypisom-test-video-payload-to-purge-from-disk").unwrap();
+    let published = node_a
+        .publish_media_with_thumbnail(
+            &video_path,
+            Some(&thumb_path),
+            "Test Clip".to_string(),
+            "Desc".to_string(),
+            MediaKind::Video,
+            Some("test-clip".to_string()),
+            vec![],
+            Some(4_000),
+        )
+        .await
+        .expect("publish on node_a");
+    let video_blob = published.payload.renditions[0].blob;
+    let thumb_blob = published.payload.thumbnail_blob.expect("thumb blob");
+
+    // Connect `node_b` -> `node_a` over loopback QUIC (100% offline).
+    let addr_a_str = serde_json::to_string(&node_a.endpoint_addr()).unwrap();
+    node_b
+        .connect_and_discover_peer(&addr_a_str)
+        .await
+        .expect("discover node_a");
+
+    // 3. Ephemeral thumbnail read (`pin_permanently = false`) on `node_b` MUST NOT create an
+    //    `autopin-<hash>` tag and MUST be garbage-collected by `FsStore`'s 2s GC sweep (`VULN-1`).
+    let fetched_thumb = node_b
+        .read_blob_bytes_ephemeral(id_a.channel_id(), thumb_blob, 1024 * 1024, false)
+        .await
+        .expect("read ephemeral thumbnail");
+    assert!(fetched_thumb.starts_with(b"\xFF\xD8\xFF"));
+    let autopin_thumb_tag = format!("autopin-{}", thumb_blob.to_hex());
+    assert!(
+        node_b
+            .blobs()
+            .tags()
+            .get(&autopin_thumb_tag)
+            .await
+            .expect("query tag")
+            .is_none(),
+        "unsubscribed ephemeral thumbnail read MUST NEVER set an autopin-* tag"
+    );
+
+    // 4. Download & pin `video_blob` onto `node_b`, verify it exists on disk and serves HTTP 200 on
+    //    `node_b`'s loopback gateway, then refuse via BadBits `OpaqueBlob` + call `purge_refused_blob`!
+    let _ = node_b
+        .ensure_blob_available(id_a.channel_id(), video_blob)
+        .await
+        .expect("fetch video_blob to node_b");
+    let iroh_video_hash = iroh_blobs::Hash::from_bytes(*video_blob.as_bytes());
+    assert!(
+        node_b.blobs().blobs().has(iroh_video_hash).await.unwrap(),
+        "video_blob should initially be cached in node_b FsStore"
+    );
+
+    let http = reqwest::Client::new();
+    let gw_url = node_b.http_blob_url(&video_blob);
+    let ok_resp = http.get(&gw_url).send().await.expect("gateway before refuse");
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+
+    // Import an Ed25519-signed BadBits `OpaqueBlob` SafetyLabelList onto `node_b` (`VULN-4`).
+    let opaque_pack = SignedEnvelope::sign(
+        &steward,
+        1_770_000_000,
+        SafetyLabelList {
+            list_name: "Opaque BadBits Feed".to_string(),
+            description: "Zero cleartext hashes".to_string(),
+            entries: vec![SafetyLabelEntry {
+                target: SafetyLabelTarget::OpaqueBlob(opaque_deny_hash_blob(&video_blob)),
+                kind: SafetyLabelKind::RefusedContent,
+                reason: "Prohibited hash".to_string(),
+            }],
+            seq: 1,
+        },
+    )
+    .expect("sign opaque pack");
+    let mut policy_b = node_b.load_safety_policy();
+    policy_b
+        .import_signed_labeler(opaque_pack)
+        .expect("import opaque labeler");
+    node_b
+        .save_safety_policy(&policy_b)
+        .expect("save policy_b");
+    assert!(
+        node_b.is_blob_locally_refused(&video_blob),
+        "OpaqueBlob BadBits entry must refuse matching raw BlobHash"
+    );
+
+    // Loopback HTTP 206 gateway MUST immediately return 451 Unavailable For Legal Reasons!
+    let blocked_resp = http.get(&gw_url).send().await.expect("gateway after refuse");
+    assert_eq!(
+        blocked_resp.status(),
+        reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+    );
+    assert_eq!(
+        blocked_resp
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Physical disk purge (`VULN-5`): `purge_refused_blob` deletes all tags, scrubs discovery/SQLite,
+    // and awaits `FsStore` GC until `blobs.has(iroh_video_hash)` is `false`!
+    let (purged_from_disk, _) = node_b
+        .purge_refused_blob(video_blob)
+        .await
+        .expect("purge_refused_blob");
+    assert!(
+        purged_from_disk,
+        "purge_refused_blob must confirm FsStore physically erased the refused blob"
+    );
+    assert!(
+        !node_b.blobs().blobs().has(iroh_video_hash).await.unwrap(),
+        "FsStore must hold zero complete bytes for video_blob after purge_refused_blob"
+    );
+    assert!(
+        node_b
+            .ensure_blob_available(id_a.channel_id(), video_blob)
+            .await
+            .is_err(),
+        "ensure_blob_available must refuse re-downloading a refused blob"
+    );
+    assert!(
+        node_b
+            .read_blob_bytes(id_a.channel_id(), video_blob, 1024 * 1024)
+            .await
+            .is_err(),
+        "read_blob_bytes must refuse a refused blob"
+    );
+    assert!(
+        node_b
+            .fetch_live_segment_mesh(id_a.channel_id(), "live-test", 1, video_blob, 1024 * 1024)
+            .await
+            .is_err(),
+        "fetch_live_segment_mesh must refuse a refused blob"
+    );
+
+    // 5. Inbound QUIC `BlobsProtocol` (`RequestMode::InterceptLog`) guard: if `node_a` refuses
+    //    `video_blob` (even before GC runs), a remote peer trying to fetch `video_blob` from `node_a`
+    //    over raw `iroh-blobs` QUIC MUST be rejected with `AbortReason::Permission`!
+    let mut policy_a = node_a.load_safety_policy();
+    policy_a.refused_blobs.push(video_blob.to_hex());
+    node_a.save_safety_policy(&policy_a).unwrap();
+
+    let dir_c = TempDir::new().expect("dir_c");
+    let id_c = SigningIdentity::from_seed([0x74; 32]);
+    let node_c = LocalPeerNode::start(id_c, offline_config(&dir_c))
+        .await
+        .expect("start node_c");
+    node_c
+        .connect_and_discover_peer(&addr_a_str)
+        .await
+        .expect("node_c discover node_a");
+    assert!(
+        node_c
+            .ensure_blob_available(id_a.channel_id(), video_blob)
+            .await
+            .is_err(),
+        "node_a's QUIC BlobsProtocol interceptor MUST reject inbound peer GetRequests for a refused blob"
+    );
+
+    node_c.shutdown().await.expect("shutdown node_c");
+    node_b.shutdown().await.expect("shutdown node_b");
+    node_a.shutdown().await.expect("shutdown node_a");
+}

@@ -184,3 +184,44 @@ async fn streaming_perceptual_hash_matches_in_memory_hash_on_large_file() {
         "streaming compute_phash on >1 MiB file must match hash_bytes bit-for-bit"
     );
 }
+
+#[test]
+fn visual_2d_dhash_is_resilient_to_reencode_noise_and_distinguishes_scenes() {
+    use localpeer_media::visual_dhash_from_gray_9x9;
+
+    // Scene A: diagonal luminance gradient across a 9x9 grayscale frame.
+    let mut scene_a = [0u8; 81];
+    for r in 0..9usize {
+        for c in 0..9usize {
+            scene_a[r * 9 + c] = ((r * 14 + c * 14) as u8).saturating_add(20);
+        }
+    }
+    let hash_a = visual_dhash_from_gray_9x9(&scene_a);
+
+    // Simulate H.264 -> AV1 re-encode brightness offset + minor quantization jitter (+/- 2 levels).
+    let mut reencoded_a = [0u8; 81];
+    for (idx, &px) in scene_a.iter().enumerate() {
+        let jitter: i16 = if idx % 3 == 0 { 2 } else if idx % 5 == 0 { -2 } else { 0 };
+        reencoded_a[idx] = (i16::from(px) + 18 + jitter).clamp(0, 255) as u8;
+    }
+    let hash_reencoded = visual_dhash_from_gray_9x9(&reencoded_a);
+    assert!(
+        hash_a.hamming_distance(&hash_reencoded) <= 4,
+        "2D visual dHash must stay within tight Hamming tolerance across brightness/codec noise (got {})",
+        hash_a.hamming_distance(&hash_reencoded)
+    );
+
+    // Scene B: opposite checkerboard / inverted gradient -> large Hamming distance.
+    let mut scene_b = [0u8; 81];
+    for r in 0..9usize {
+        for c in 0..9usize {
+            scene_b[r * 9 + c] = if (r + c) % 2 == 0 { 240 } else { 15 };
+        }
+    }
+    let hash_b = visual_dhash_from_gray_9x9(&scene_b);
+    assert!(
+        hash_a.hamming_distance(&hash_b) >= 40,
+        "unrelated visual scenes must have large Hamming distance (got {})",
+        hash_a.hamming_distance(&hash_b)
+    );
+}

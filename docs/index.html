@@ -3,10 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <!-- Privacy & Defense-in-Depth: never leak page origin via Referer to external mirrors,
-       and strictly lock script/media/connect origins via CSP. -->
+  <!-- Privacy, Legal Isolation & Defense-in-Depth (`VULN-3`):
+       Never leak page origin via Referer, and strictly forbid embedding arbitrary third-party
+       external `https:` media or images inside this static GitHub Pages launcher domain.
+       Only local loopback (`http://127.0.0.1:*`) may stream inline. -->
   <meta name="referrer" content="no-referrer" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' https: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';" />
   <title>LocalPeer — Insure Your Channel Before an AI Bot Wipes It Out</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='1' stop-color='%2310b981'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='%230f0f12' stroke='url(%23g)' stroke-width='2'/%3E%3Cpolygon points='13,9 24,16 13,23' fill='url(%23g)'/%3E%3Ccircle cx='9' cy='10' r='2.2' fill='%2322d3ee'/%3E%3Ccircle cx='9' cy='22' r='2.2' fill='%2310b981'/%3E%3C/svg%3E" />
   <meta name="description" content="100% open-source, zero-server peer-to-peer creator media app, local-GPU Studio, Live Streaming control room, and 24/7 home seedbox built in Rust on iroh 1.5." />
@@ -512,7 +514,7 @@
 
     <footer>
       <span>Privacy guarantee: <code>#watch/...</code> fragments remain 100% local in your browser and are never transmitted to GitHub Pages.</span>
-      <span><a href="https://github.com/ricafort/LocalPeer/blob/main/VISION_AND_PRD.md">Vision &amp; PRD</a> · <a href="https://github.com/ricafort/LocalPeer/blob/main/LICENSE-MIT">MIT</a> / <a href="https://github.com/ricafort/LocalPeer/blob/main/LICENSE-APACHE">Apache-2.0</a></span>
+      <span><a href="https://github.com/ricafort/LocalPeer/blob/main/docs/LEGAL_COMPLIANCE_AND_SAFETY.md">Legal &amp; Safety</a> · <a href="https://github.com/ricafort/LocalPeer/blob/main/VISION_AND_PRD.md">Vision &amp; PRD</a> · <a href="https://github.com/ricafort/LocalPeer/blob/main/LICENSE-MIT">MIT</a> / <a href="https://github.com/ricafort/LocalPeer/blob/main/LICENSE-APACHE">Apache-2.0</a></span>
     </footer>
   </div>
 
@@ -526,24 +528,30 @@
       badge.textContent = av1Supported ? "AV1 Hardware/MSE Ready" : "H.264 Fallback Ready";
       if (av1Supported) badge.classList.add("ok");
 
-      // Strictly validate optional `?m=` passive mirror base URL via `new URL(...)`.
-      // Why not `.startsWith("http://127.0.0.1:")`: userinfo URLs like `http://127.0.0.1:@evil.com`
-      // bypass naive prefix checks. Reject credentials, queries, and fragments unconditionally.
-      function validateMirrorBaseUrl(raw) {
+      // Strictly validate optional `?m=` mirror URL (`VULN-3` static launcher domain isolation):
+      // NEVER auto-embed arbitrary third-party `https://` `<video>` streams inside this static
+      // GitHub Pages launcher (prevents bad actors from framing unverified third-party files on
+      // the project's domain). Inline `<video>` is restricted strictly to `http://127.0.0.1:<port>`
+      // (the viewer's own local BLAKE3-verifying LocalPeer gateway). External `https://` creator
+      // mirrors are surfaced only as an explicit external link leaving this site.
+      function parseMirrorInfo(raw) {
         const trimmed = (raw || "").trim().replace(/\/+$/, "");
-        if (!trimmed) return "";
+        if (!trimmed) return null;
         let parsed;
         try {
           parsed = new URL(trimmed);
         } catch {
-          return "";
+          return null;
         }
-        if (parsed.username || parsed.password || parsed.search || parsed.hash) return "";
-        const isHttps = parsed.protocol === "https:";
-        const isLoopbackHttp =
-          parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port !== "";
-        if (!isHttps && !isLoopbackHttp) return "";
-        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
+        const cleanBase = `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+        if (parsed.protocol === "http:" && parsed.hostname === "127.0.0.1" && parsed.port !== "") {
+          return { kind: "loopback", baseUrl: cleanBase, host: parsed.host };
+        }
+        if (parsed.protocol === "https:" && parsed.hostname) {
+          return { kind: "external_https", baseUrl: cleanBase, host: parsed.host };
+        }
+        return null;
       }
 
       // Monotonic counter cancels stale loopback probes if the user navigates between #watch links.
@@ -606,13 +614,31 @@
         statusEl.classList.remove("ready");
         statusEl.textContent = "Checking for LocalPeer running on this device...";
 
-        // Instant zero-install browser/iPhone playback when the creator includes a verified passive
-        // HTTPS R2 / Blossom mirror (`?m=https://...`) in the private browser fragment.
-        const safeMirror = validateMirrorBaseUrl(fragParams.get("m") || "");
-        if (safeMirror && wrap && player && note) {
-          player.src = `${safeMirror}/${blobHex}`;
+        // Domain-isolated playback (`VULN-3`): only stream inline `<video>` from local loopback
+        // `127.0.0.1` (BLAKE3-verified by the user's own LocalPeer node). Never embed arbitrary
+        // third-party `https://` media inside this static launcher page.
+        const mirrorInfo = parseMirrorInfo(fragParams.get("m") || "");
+        if (mirrorInfo && mirrorInfo.kind === "loopback" && wrap && player && note) {
+          player.src = `${mirrorInfo.baseUrl}/${blobHex}`;
           wrap.style.display = "block";
-          note.textContent = `Instant web playback via creator's mirror (${safeMirror}) — click Play to stream, or open in LocalPeer below for P2P co-seeding, subscriptions & 0%-cut tipping.`;
+          note.textContent = `Streaming from your local BLAKE3-verified LocalPeer gateway (${mirrorInfo.host}).`;
+        } else if (mirrorInfo && mirrorInfo.kind === "external_https" && note && wrap && player) {
+          wrap.style.display = "block";
+          player.style.display = "none";
+          note.textContent = "";
+          const prefix = document.createTextNode(
+            `External creator-hosted mirror declared on ${mirrorInfo.host}. For safety and BLAKE3 verification, open in LocalPeer below or `
+          );
+          const extLink = document.createElement("a");
+          extLink.href = `${mirrorInfo.baseUrl}/${blobHex}`;
+          extLink.target = "_blank";
+          extLink.rel = "noopener noreferrer";
+          extLink.style.color = "var(--cyan)";
+          extLink.textContent = `leave this site to open ${mirrorInfo.host} directly ↗`;
+          note.appendChild(prefix);
+          note.appendChild(extLink);
+        } else if (player) {
+          player.style.display = "block";
         }
 
         copyBtn.onclick = () => {
