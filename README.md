@@ -6,7 +6,7 @@
 
 Creators run LocalPeer **alongside YouTube, Twitch, PeerTube/Mastodon, Bluesky, Nostr, Patreon, and Gumroad today** as their **sovereign media vault, pre-YouTube Creator Studio, and free Universal Creator Insurance**: publish unlimited 4K VODs (no Twitch 100-hour purge or expiration), OBS live streams, Markdown devlogs, signed asset drops, and 0%-cut encrypted memberships directly from your own hardware—with zero central platform servers, zero server landlords, zero cloud hosting bills, and zero automated AI account bans.
 
-> **Documentation:** [Ultimate User Manual (`docs/USER_MANUAL.md`)](./docs/USER_MANUAL.md) · [Channel Security & Domain Verification](./docs/CHANNEL_SECURITY_GUIDE.md) · [24/7 Hardware & Seedbox Guide](./docs/HARDWARE_GUIDE.md) · [FAQ (`docs/FAQ.md`)](./docs/FAQ.md) · [Protocol Spec (`SPEC.md`)](./SPEC.md)
+> **Documentation:** [Ultimate User Manual (`docs/USER_MANUAL.md`)](./docs/USER_MANUAL.md) · [Safety & Family Guide (`docs/SAFETY_GUIDE.md`)](./docs/SAFETY_GUIDE.md) · [Legal Compliance & Illegal Content Prevention (`docs/LEGAL_COMPLIANCE_AND_SAFETY.md`)](./docs/LEGAL_COMPLIANCE_AND_SAFETY.md) · [Channel Security & Domain Verification](./docs/CHANNEL_SECURITY_GUIDE.md) · [24/7 Hardware & Seedbox Guide](./docs/HARDWARE_GUIDE.md) · [FAQ (`docs/FAQ.md`)](./docs/FAQ.md) · [Protocol Spec (`SPEC.md`)](./SPEC.md)
 
 ---
 
@@ -29,7 +29,7 @@ LocalPeer is **not** asking creators to abandon their existing audiences or pick
 ### What LocalPeer Aims to Achieve for Everyone
 - **For Creators & Sponsors (YouTube, Twitch, Indie & Research):** Permanent Ed25519 channel ownership (`LP1-...`), zero-cost 4K local-GPU publishing, **0%-cut monetization from Video #1 & Subscriber #1** (unlimited sponsors, `XChaCha20` supporter passes, verified SuperChats), **Honest 3-Tier View Analytics** (Direct P2P Streams + Outbound GB Seeded, Unlinkable 30s Swarm View Receipts, and Web Portal Plays — with zero tracking cookies and fraud-proof UTM/promo attribution), and 24/7 availability via fan co-seeding, home seedboxes, or your own free-tier Cloudflare R2 bucket.
 - **For Fediverse, Bluesky & Nostr Communities:** Keep your favorite text town squares while plugging in a **zero-ops, zero-landlord 4K P2P video engine** backed by `iroh 1.5` QUIC swarming and 100% on-device AI (Whisper `.vtt` captions, local `tantivy` transcript search, Web-of-Trust Curated Links & Offline Knowledge Packs, and 9 MCP tools).
-- **For Viewers & Families:** Zero-login instant playback, optional **Privacy Mode (`--relay-only`)** to hide your home IP, unlinkable view privacy + **Watch Privately** opt-out, 1-click **Help Co-Seed Channel** support, **Family PIN Mode** + opt-in Safety Labelers, installable **Mobile PWA** watch portals, and zero surveillance.
+- **For Viewers & Families:** Zero-login instant playback, optional **Privacy Mode (`--relay-only`)** to hide your home IP, unlinkable view privacy + **Watch Privately** opt-out, 1-click **Help Co-Seed Channel** support, **Trusted Only ✓** default Discover + **0-Trust Click-to-Preview Thumbnails**, **Family PIN Mode**, **BadBits opaque refusal lists** + **1-Click Block, Physical Disk Purge & Authority Report**, installable **Mobile PWA** watch portals, and zero surveillance.
 - **For Studios, Teams & Universities:** Permissive dual license (`MIT OR Apache-2.0`), LAN-speed gigabit co-seeding for internal training vaults, verified `@company.com` badges, and zero cloud AI data leaks.
 
 ---

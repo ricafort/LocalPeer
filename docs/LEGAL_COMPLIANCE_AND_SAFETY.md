@@ -53,4 +53,15 @@ Even without a central ban server, LocalPeer combines **7 client-side and protoc
      - **United Kingdom:** [Internet Watch Foundation (IWF)](https://www.iwf.org.uk/)
      - **International:** [INHOPE Hotlines](https://www.inhope.org/)
 
-For the engineering roadmap and protocol schema specification, see [`artifacts/legal_compliance_and_safety_plan.md`](../artifacts/legal_compliance_and_safety_plan.md) and [`SPEC.md`](../SPEC.md).
+---
+
+## 4. How & When to Use These Features Today (`v0.7.2+`)
+
+| User Role | What to Use | Where / Command |
+| :--- | :--- | :--- |
+| **Everyday Viewer** | Keep **`Trusted Only ✓`** enabled in Discover; only click **Preview Thumbnail** on unverified strangers you intentionally inspect. | **Discover** header pill (ON by default) |
+| **Parents & Shared Devices** | Lock viewing to allowlisted channels, hide comments & external links, and disable search with **Family / Kids PIN Mode**. | **Studio → 6. Customization → Zero-Server Safety Suite** |
+| **Reporting Illegal Content** | Click **`Report Illegal`** to refuse, physically purge disk (`<= 2s`), optionally sign a BadBits opaque WoT warning, and copy a **metadata-only** receipt for eSafety / ACCCE / NCMEC / IWF / INHOPE. | **Watch Page → `Report Illegal`** · CLI: `localpeerd safety block-and-report` · MCP: `localpeer_safety_block_and_report` |
+| **Community Safety Stewards** | Publish double-hashed **BadBits opaque** refusal feeds that never expose raw illegal hashes on the wire. | CLI: `localpeerd safety sign-label-list --opaque ...` |
+
+For step-by-step screenshots, checklists, and family tips, see [`docs/USER_MANUAL.md` §12](./USER_MANUAL.md#12-trust-safety-anti-scam--protecting-your-family-friends--colleagues) and [`docs/SAFETY_GUIDE.md`](./SAFETY_GUIDE.md). For the engineering roadmap and protocol schema specification, see [`artifacts/legal_compliance_and_safety_plan.md`](../artifacts/legal_compliance_and_safety_plan.md) and [`SPEC.md`](../SPEC.md).

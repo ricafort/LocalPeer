@@ -1331,8 +1331,16 @@
             <span class="pill" id="safety-mode-pill">Safe Mode: On</span>
           </div>
           <p class="muted" style="margin-top:4px">
-            100% client-side protection with zero central bans. Direct subscriptions always bypass heuristic blurs; refused BLAKE3 hashes are blocked from playback and auto-pin co-seeding strictly on your device.
+            100% client-side protection with zero central bans. Direct subscriptions always bypass heuristic blurs; refused BLAKE3 hashes are blocked from playback, QUIC serving, HTTP <code>451</code>, and auto-pin co-seeding—and physically purged from disk within 2 seconds.
           </p>
+          <div style="margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);font-size:12.5px;line-height:1.5">
+            <strong>Quick Guide — When to Use Each Control:</strong>
+            <ul style="margin:6px 0 0 18px;padding:0">
+              <li><strong>Everyday browsing:</strong> Keep <strong>Trusted Only ✓</strong> on in Discover (unverified strangers' thumbnails never auto-download until clicked).</li>
+              <li><strong>Shared / Kids PC:</strong> Enable <strong>Family / Kids PIN Mode</strong> below to allowlist specific channels and lock out global search, comments, and external links.</li>
+              <li><strong>Illegal content (CSAM / extreme violence):</strong> Click <strong>Report Illegal</strong> on the Watch Page to refuse, physically wipe disk, optionally sign a BadBits opaque WoT warning, and copy a metadata-only receipt for eSafety / ACCCE / NCMEC / IWF / INHOPE.</li>
+            </ul>
+          </div>
           <div class="row" style="margin-top:10px;gap:12px;flex-wrap:wrap;align-items:center">
             <label class="pill" style="cursor:pointer">
               <input type="checkbox" id="safety-safe-mode" checked style="width:auto" />

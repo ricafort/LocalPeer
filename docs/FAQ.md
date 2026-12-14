@@ -127,7 +127,19 @@ Paste `localpeer:@yourhandle#tag` in your YouTube/Twitch/X bio **before** any ba
 
 ## 5. Trust, Safety, Anti-Scam & Stopping Bad Actors
 
-> See our full **[Viewer, Creator & Family Safety Guide](./SAFETY_GUIDE.md)** for practical checklists!
+> See our full **[Viewer, Creator & Family Safety Guide](./SAFETY_GUIDE.md)**, **[Legal Compliance & Illegal Content Prevention Guide](./LEGAL_COMPLIANCE_AND_SAFETY.md)**, and **[User Manual §12](./USER_MANUAL.md#12-trust-safety-anti-scam--protecting-your-family-friends--colleagues)** for step-by-step instructions!
+
+### Q: If I don't play a video in Search or Discover, could a copy of it still end up on my hard drive?
+**No!** LocalPeer protects your disk in three layers (`v0.7.2+`):
+1. **You NEVER co-seed unsubscribed channels:** Auto-Pinning ONLY caches channels you explicitly subscribed to.
+2. **Default `Trusted Only ✓` Discovery & 0-Trust Thumbnail Gate:** Unverified anonymous burner keys are quarantined out of default Discover, and even if you switch to **All Public (Unverified)**, remote thumbnails from 0-trust channels are **never auto-downloaded** until you explicitly click **Preview Thumbnail** (and even then, they are fetched ephemerally via a temporary `TempTag` with `Cache-Control: private, no-store` — never permanently pinned).
+3. **Automatic Physical Disk Purge:** If a hash is refused locally or via a subscribed BadBits opaque refusal feed, LocalPeer physically erases any cached bytes from `FsStore`, SQLite, and `tantivy` within 2 seconds and blocks inbound QUIC (`AbortReason::Permission`) and HTTP (`451 Unavailable For Legal Reasons`).
+
+### Q: How do I report illegal content safely without keeping a copy on my device?
+Click **`Report Illegal`** on the Watch Page (or run `localpeerd safety block-and-report` on a seedbox):
+1. LocalPeer immediately refuses the video's `BLAKE3` hash, multi-frame visual `dHash` (up to 8 timeline frames, defeating spliced-intro evasion), and `ChannelId` locally and **physically wipes** any cached bytes from your disk.
+2. It generates a **metadata-only** `ZeroCustodyEvidenceReceipt` (`ChannelId`, `BlobHash`, `pHash`, timestamp — **zero media bytes ever sent to developers**) with direct links to **Australia eSafety**, **AFP ACCCE**, **US NCMEC CyberTipline**, **UK IWF**, and **INHOPE**.
+3. You can also optionally export an IPFS `BadBits`-style **double-hashed opaque** warning list (`--opaque`) for trusted followers without ever exposing raw illegal hashes on the wire.
 
 ### Q: Can LocalPeer stop bad people, scammers, groomers, terrorists, or porn without a central ban button?
 Just like a web browser, BitTorrent, OBS Studio, or Email, no zero-server open-source app can delete software off someone else's personal computer — **and yet LocalPeer uses 6 strong defenses to deter bad actors and protect everyday viewers & families:**
@@ -136,7 +148,7 @@ Just like a web browser, BitTorrent, OBS Studio, or Email, no zero-server open-s
 3. **Zero Free Algorithmic Reach ("Empty Room" Deterrent):** Anonymous burner accounts do not get pushed into innocent people's home feeds.
 4. **3-Layer Anti-Impersonation & Anti-Scam Shield (Already Built):** Cryptographic `@handle#TAG`, free **`✓ Verified @domain`**, **`⚠ Unverified Lookalike`** warnings, first-seen **`pHash`** rip detection, and **BLAKE3 Micro-PoW** to stop comment scam bots.
 5. **Safe Auto-Pinning (You Never Accidentally Host Bad Files):** Your computer ONLY co-seeds channels you explicitly subscribed to — never random strangers. Plus, direct P2P QUIC is **not** Tor anonymity against law enforcement.
-6. **On-Device Advisory AI + Creator Moderation + Zero-Server Safety Suite (Live in `v0.5.2+`):** Built-in local Advisory Spam/NSFW Shield, cryptographic **`✓ Channel Owner`** comment badges, 1-click creator comment hiding (`HideCommentList`), salted-BLAKE3 PIN-protected **Family/Kids Mode**, and **Opt-In Composable Safety Labelers** (NSFW Safe Mode blur default, scam lists, and client-side BLAKE3/`pHash` refusal lists that block playback and auto-pin co-seeding).
+6. **On-Device Advisory AI + Creator Moderation + Zero-Server Safety Suite (`v0.7.2+`):** Built-in local Advisory Spam/NSFW Shield, cryptographic **`✓ Channel Owner`** comment badges, 1-click creator comment hiding (`HideCommentList`), salted-BLAKE3 PIN-protected **Family/Kids Mode**, **Trusted Only ✓** default Discover + 0-trust click-to-preview thumbnails, **BadBits double-hashed (`--opaque`)** illegal-content refusal feeds, **multi-frame visual `dHash`** splice-evasion detection, **Class 1A CSAM search deterrence & helplines**, and **1-Click Block, Purge Disk & Authority Report**.
 
 ### Q: Can users upload copyrighted movies, TV shows, or commercial music? Is LocalPeer liable if someone does?
 **No — users may NOT legally upload pirated movies, TV shows, sports streams, or copyrighted music they don't have rights to, and LocalPeer is NOT liable for third-party misuse:**

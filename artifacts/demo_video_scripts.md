@@ -115,3 +115,31 @@
 | **0:30–1:10** | Open **Studio → 6. Customization → Network Scale**; highlight **Relay Mode (Custom Self-Hosted `iroh-relay`)**, **Passive Blossom/R2 Mirrors**, and **Join `#topic` Shard**. | *"Need to handle viral spikes or strict corporate firewalls? First, fans who subscribe automatically co-seed chunks using our multi-peer Bao swarming—keeping videos playable even if the creator goes offline. Second, you can paste a passive Cloudflare R2 or Blossom HTTP mirror URL—every viewer still verifies every byte with BLAKE3."* |
 | **1:10–1:40** | Show `deploy/iroh-relay/docker-compose.yml` briefly. | *"Third, communities and companies can deploy their own stateless TLS `iroh-relay` in one Docker command and point LocalPeer straight to it—never depending on public relays."* |
 | **1:40–2:00** | Return to **Home** showing `@localpeerdemos` and the `ricafort.github.io/LocalPeer` URL. | *"Everything is dual-licensed MIT and Apache-2.0. Download the latest release at `github.com/ricafort/LocalPeer`, subscribe to `@localpeerdemos`, and take back ownership of your videos!"* |
+
+---
+
+## Episode 9 — Staying Safe on LocalPeer: Spotting Scammers, Family & Workplace Guide
+- **Target Length:** ~2m 35s | **Tags:** `localpeer, safety, family, anti-scam, privacy, tutorial`
+- **Rendered File:** `E:\LocalPeerDemos\rendered_episodes\ep09_safety_and_family_guide.mp4`
+- **Topics Covered:** Built-in safety shields & Recovery Key rule, spotting scammers/impersonators in 3 seconds (`@handle#TAG`, `✓ Verified @domain`, Lookalike & `pHash` alerts), protecting children & teens from groomers (zero unsolicited DMs, zero profiling), protecting older loved ones, friends & colleagues, copyright responsibility, and emergency resources.
+
+---
+
+## Episode 10 — Legal Compliance & 7-Layer Illegal Content Prevention (AU/US/UK/EU)
+- **Target Length:** ~2m 20s | **Tags:** `localpeer, compliance, safety, architecture, legal`
+- **Rendered File:** `E:\LocalPeerDemos\rendered_episodes\ep10_legal_compliance_and_safety.mp4`
+- **Topics Covered:** Neutral open-source tool posture (`MIT OR Apache-2.0`, zero central servers, 0% cut, 100% on-device AI), multi-jurisdiction legal alignment (Australia eSafety/Class 1A/Digital Duty of Care Act 2026, US `18 U.S.C. § 2258A` & DMCA, UK Online Safety Act 2023, EU DSA & TCO), 8-platform safety benchmark, and LocalPeer's 7 defense layers.
+
+---
+
+## Episode 11 — How & When to Use Safety Shields, Trusted Discovery & 1-Click Reporting (`v0.7.2`)
+- **Target Length:** ~2 minutes | **Tags:** `localpeer, tutorial, safety, reporting, family, privacy`
+- **Rendered File:** `E:\LocalPeerDemos\rendered_episodes\ep11_how_to_use_safety_and_reporting.mp4`
+
+| Time | On-Screen Action | Spoken Audio Narration |
+| :--- | :--- | :--- |
+| **0:00–0:20** | Show **Discover** header with the green **`Trusted Only ✓`** pill enabled by default. | *"LocalPeer protects your device out of the box with zero central servers. Here is a quick two-minute guide on how and when to use every safety control shipped in version zero-point-seven-two."* |
+| **0:20–0:45** | Toggle **`Trusted Only ✓`** → **`All Public (Unverified)`** and point to a **0-Trust Click-to-Preview** thumbnail placeholder. | *"First: Trusted Discovery. By default, Discover shows only your own videos, subscriptions, verified domain channels, two-hop Web-of-Trust peers, and LAN peers. If you switch to All Public to explore brand-new unverified creators, LocalPeer still never auto-downloads a stranger's thumbnail onto your disk until you explicitly click to preview—and even then, it is fetched ephemerally and never pinned."* |
+| **0:45–1:15** | Show the **Watch Page → `Report Illegal`** button and open the **Block, Purge & Report** modal; highlight the 3-way decision guide (**Mute** vs **Safe Mode Blur** vs **Report Illegal**). | *"Second: knowing which button to click. Use Mute or Safe Mode Blur for annoying spam or unlabeled adult content. If you ever encounter serious illegal material—like child exploitation or extreme violence—click Report Illegal on the Watch Page. LocalPeer immediately refuses the BLAKE3 hash, multi-frame visual hash, and channel ID, physically wipes any cached bytes from your disk within two seconds, and creates a metadata-only forensic receipt—never sending media bytes to developers—with direct links to eSafety, ACCCE, NCMEC, IWF, and INHOPE."* |
+| **1:15–1:40** | Show **Studio → 6. Customization → Zero-Server Safety Suite**: **Family / Kids PIN Mode**, **Safe Mode Default**, and **Safety Labelers** (`--opaque` BadBits lists). | *"Third: protecting shared or kids' devices. Open Studio, Customization, Zero-Server Safety Suite to turn on Family PIN Mode—locking the app strictly to parent-allowlisted channels with search, comments, and external links disabled. Community stewards can also sign double-hashed BadBits opaque refusal lists via `localpeerd safety sign-label-list --opaque` so subscribers stay protected without raw illegal hashes ever appearing on the wire."* |
+| **1:40–2:00** | Show summary card pointing to `docs/USER_MANUAL.md` §12, `docs/SAFETY_GUIDE.md`, and `localpeerd safety block-and-report`. | *"Every control works in the desktop app, the headless seedbox CLI, and MCP agent tools. Check the User Manual and Safety Guide in the LocalPeer repo anytime for step-by-step checklists."* |

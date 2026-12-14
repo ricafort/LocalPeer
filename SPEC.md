@@ -155,6 +155,9 @@ pub struct CreationManifest {
     pub tags: Vec<String>,
     pub license: LicenseKind,
     pub provenance_phash: Option<PerceptualHash>,
+    /// Multi-frame 128-bit 2D visual `dHash` digests across up to 8 sampled video frames (`v0.7.2+`).
+    /// Omitted from canonical CBOR when empty so earlier `v0.7.1` envelopes remain wire-compatible.
+    pub frame_phashes: Vec<PerceptualHash>,
     pub remixed_from: Vec<CreationRef>, // Renders "Built with @Creator" attribution card
     pub member_tier_key_id: Option<String>, // If Some, renditions are XChaCha20-Poly1305 encrypted
 }
@@ -206,6 +209,19 @@ pub struct AdvisoryLabel {
     pub target_hash: BlobHash,
     pub label: String,               // e.g. "spam-link", "nsfw", "ai-slop"
     pub confidence_bps: u16,         // 0..=10000
+}
+
+/// Composable opt-in safety list target (`localpeer/v1/safety_label_list`).
+/// `Opaque*` variants implement IPFS `BadBits`-style double-hashing
+/// (`BLAKE3("localpeer:badbits:<kind>:v1:" || raw_bytes)`) so illegal-content refusal lists
+/// never expose raw illegal `BlobHash`, `ChannelId`, or `PerceptualHash` values on the wire.
+pub enum SafetyLabelTarget {
+    Blob(BlobHash),
+    Channel(ChannelId),
+    PerceptualHash(PerceptualHash),
+    OpaqueBlob(BlobHash),
+    OpaqueChannel(BlobHash),
+    OpaquePerceptualHash(BlobHash),
 }
 
 /// Privacy-preserving, unlinkable swarm playback receipt (`v0.6.1`, domain `"localpeer/v1/view_receipt"`).
@@ -391,7 +407,9 @@ Every core operation works headlessly before GUI integration:
 - `localpeerd subscribe <channel-id-or-handle> [--auto-pin]` — Subscribe and co-seed a channel.
 - `localpeerd comment <channel>/<slug> --body <md>` — Compute micro-PoW if needed, sign, and broadcast `CommentEntry`.
 - `localpeerd sponsor set --target all --clip <file> --cta-title <t> --cta-url <u> --expires <ts>` — Sign and broadcast a hot-swappable `SponsorSlotManifest`.
-- `localpeerd mcp` — Expose read/publish/analytics/moderation tools over Model Context Protocol (`stdio`) for coding and creator agents.
+- `localpeerd safety block-and-report [--blob <hash>] [--channel <id>] [--reason <r>] [--emit-opaque-list]` — Locally refuse, physically purge `FsStore` / SQLite / `tantivy`, optionally emit a BadBits opaque `SafetyLabelList`, and output a metadata-only `ZeroCustodyEvidenceReceipt` with statutory authority links (`eSafety`, `ACCCE`, `NCMEC`, `IWF`, `INHOPE`).
+- `localpeerd safety sign-label-list ... [--opaque]` — Sign an opt-in `SafetyLabelList` (with `--opaque` double-hashing targets for safe BadBits distribution).
+- `localpeerd mcp` — Expose read/publish/analytics/moderation/safety tools (including `localpeer_safety_block_and_report`) over Model Context Protocol (`stdio`) for coding and creator agents.
 
 ---
 

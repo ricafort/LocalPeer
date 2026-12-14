@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.5.0+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+> **Version:** `v0.7.2+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
@@ -42,6 +42,8 @@
 | **Ep 7** | 100% Offline AI Studio — Whisper Captions, Transcript Search & 9 MCP Tools | 45s | [Watch Ep 7 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/b43bda4c929d8a08e70cd11a9380709db8bad8ef642de8e24fa742db32565203) |
 | **Ep 8** | 24/7 Seedboxes & Scale — Mac Mini / Mini PC / Umbrel / Custom `iroh-relay` | 57s | [Watch Ep 8 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/0cbbd3fb2d4b50169c83cada4e576bb9ae748584da501d5187b47cf0a406b30b) |
 | **Ep 9** | Staying Safe on LocalPeer — Scammers, Family, Workplace, Copyright & Legal Guide | 2m 35s | [Watch Ep 9 in LocalPeer](https://ricafort.github.io/LocalPeer/#watch/d7d9f918c53603d278bf0582d5fa3281eace1e8dad467ccd963d6905b6ad428a/416e20b612968816f0b83e98979d05423a063f677b18bfc41356d15687a6b406) |
+| **Ep 10** | Legal Compliance & 7-Layer Illegal Content Prevention (AU/US/UK/EU Architecture) | 2m 20s | Included in `@localpeerdemos` (`ep10_legal_compliance_and_safety.mp4`) · [Read Guide](./LEGAL_COMPLIANCE_AND_SAFETY.md) |
+| **Ep 11** | **How & When to Use Safety Shields, Trusted Discovery & 1-Click Reporting (`v0.7.2`)** | 3m 13s | Included in `@localpeerdemos` (`ep11_how_to_use_safety_and_reporting.mp4`) · [Jump to Step-by-Step Guide](#12-trust-safety-anti-scam--protecting-your-family-friends--colleagues) |
 
 ---
 
@@ -281,15 +283,41 @@ Because LocalPeer has **zero central video servers**, at least **one** copy of y
 
 ## 12. Trust, Safety, Anti-Scam & Protecting Your Family, Friends & Colleagues
 
-> For complete checklists and emergency reporting links, read the dedicated **[Viewer, Creator & Family Safety Guide](./SAFETY_GUIDE.md)** and **[Frequently Asked Questions (Q&A)](./FAQ.md)**.
+> **Dedicated Guides:** [Viewer, Creator & Family Safety Guide](./SAFETY_GUIDE.md) · [Legal Compliance & Illegal Content Prevention](./LEGAL_COMPLIANCE_AND_SAFETY.md) · [FAQ](./FAQ.md#5-trust-safety-anti-scam--stopping-bad-actors)
 
-Because LocalPeer is **100% zero-server open-source software** with no central ban button, safety is enforced through **architecture, cryptography, and viewer-controlled shields**:
+Because LocalPeer is **100% zero-server open-source software** with no central ban server, safety is enforced through **on-device shields, cryptography, and 1-click viewer controls** you own completely.
 
-- **Zero Unsolicited Private DMs & Zero User Profiling (Stops Groomers):** LocalPeer has no global stranger DM inbox and collects zero ages, locations, or friend lists on any server — preventing predators from browsing minors or isolating kids in private messages.
-- **3-Layer Anti-Scam & Anti-Impersonation Shield (Already Built):** Always verify **`@handle#TAG`** and the green **`✓ Verified @domain`** badge before tipping or clicking offers; heed **`⚠ Unverified Lookalike`** and **`⚠ Earlier Original Detected (pHash)`** warnings; BLAKE3 Micro-PoW blocks comment scam bots.
-- **Safe Auto-Pinning:** Your computer **never** co-seeds random strangers — only channels you explicitly Subscribe to (manageable or clearable in 1 click inside **Storage Vault Manager**).
-- **Protecting Children, Older Loved Ones, Friends & Colleagues:** Teach kids the *"never move off-platform to Discord/WhatsApp/Telegram"* rule, help older relatives recognize AI deepfake/gift-card/crypto scams, share private family memories via encrypted `XChaCha20` passes (`LP_PASS1`), and verify **`✓ Verified @company.com`** before downloading workplace Asset Drops.
-- **Coming in `v0.5.0`:** PIN-protected **Family / Kids Mode** (allowlist-only viewing, zero search/comments/external links), **Opt-In Composable Safety Labelers** (NSFW Safe Mode default, scam lists, and client-side illegal hash refusal lists), and unmistakable **`✓ Channel Owner`** comment badges.
+### Quick Decision Guide: How & When to Use Each Safety Control (`v0.7.2+`)
+
+| Situation | Which Feature to Use | Where to Find It | What Happens Immediately |
+| :--- | :--- | :--- | :--- |
+| **Everyday browsing (default)** | **Trusted Only ✓** + **0-Trust Click-to-Preview** | Top of **Discover** (`Trusted Only ✓` pill, ON by default) | Shows only your own videos, subscriptions, **`✓ Verified @domain`** channels, 2-hop Web-of-Trust peers, and LAN peers. Unverified strangers' thumbnails **never** auto-download onto your disk until you explicitly click to preview. |
+| **Exploring brand-new unverified creators** | Toggle **All Public (Unverified)** | Click `Trusted Only ✓` pill in **Discover** | Temporarily includes unverified global-gossip/DHT channels while keeping 0-trust thumbnails gated behind click-to-preview and keeping live-mesh auto-reseeding blocked for strangers. |
+| **Annoying spam, clickbait, or unlabeled adult content** | **Mute Channel** or **Safe Mode Blur** | **Watch Page** / **Studio → 6. Customization → Zero-Server Safety Suite** | Hides the channel locally on your device or blurs unlabeled NSFW/scam content from unknown channels (never affects channels you explicitly subscribed to). |
+| **Serious illegal content (CSAM, extreme violence, terrorism)** | **1-Click "Block, Purge & Report"** | **Watch Page → `Report Illegal`** button (or `localpeerd safety block-and-report` CLI / MCP) | **1)** Permanently refuses the `BLAKE3` hash, multi-frame visual `dHash`, and `ChannelId` locally (blocking QUIC, HTTP `451`, and Auto-Pin).<br>**2)** Physically wipes cached bytes from `FsStore`, SQLite, and `tantivy` within `<= 2s`.<br>**3)** Optionally signs a **BadBits double-hashed (`--opaque`)** Web-of-Trust warning.<br>**4)** Generates a **metadata-only** forensic receipt (**zero media bytes sent to developers**) with 1-click links to **Australia eSafety**, **AFP ACCCE**, **US NCMEC**, **UK IWF**, and **INHOPE**. |
+| **Shared living-room PC or kids' device** | **Family / Kids PIN Mode** | **Studio → 6. Customization → Zero-Server Safety Suite** | Locks Discover & Watch strictly to your parent-allowlisted `ChannelId`s, hides comments & external links, and disables global search behind a salted 65,536-round `BLAKE3` PIN. |
+| **Community steward sharing an illegal-content blocklist** | **BadBits Opaque Refusal List (`--opaque`)** | CLI: `localpeerd safety sign-label-list --opaque ...` | Double-hashes every refused `BlobHash`, `ChannelId`, and visual `dHash` (`BLAKE3("localpeer:badbits:*:v1:" || raw)`) so subscribers block illegal media without the list ever exposing raw illegal hashes. |
+
+### Step-by-Step: Using the 1-Click "Block, Purge & Report Illegal Content" Flow
+1. **In the Desktop App:** On any video's Watch Page, click **`Report Illegal`**, choose a category (e.g., `CSAM / Child Exploitation`, `Violent Extremism / Terrorism`, `Non-Consensual / Illegal`), optionally check **Generate Signed Opaque BadBits Refusal List**, and click **Block, Physically Purge Disk & Generate Receipt**.
+2. **Copy the Metadata-Only Receipt:** Click **Copy Metadata Receipt (JSON)** — it contains only the cryptographic `ChannelId`, `BlobHash`, visual `dHash`, and timestamp (**never** video frames or media files).
+3. **Submit to Statutory Authorities:** Click the direct link for your region (**eSafety Commissioner**, **AFP ACCCE**, **NCMEC CyberTipline**, **UK IWF**, or **INHOPE**).
+4. **Headless Seedbox / CLI / AI Agent Equivalent:**
+   ```bash
+   # Refuse, physically purge disk, and print metadata-only authority receipt + BadBits opaque list
+   localpeerd --vault ./seedbox safety block-and-report \
+     --blob <64_HEX_BLOB_HASH> \
+     --channel <64_HEX_CHANNEL_ID> \
+     --reason "Suspected illegal content" \
+     --emit-opaque-list
+   ```
+   *(AI/automation agents connected via MCP can invoke `localpeer_safety_block_and_report` with the same parameters.)*
+
+### Always-On Background Protections (Zero Setup Needed)
+- **Zero Unsolicited Private DMs & Zero User Profiling:** No global stranger inbox and zero age/location/friend graphs stored on any server.
+- **3-Layer Anti-Impersonation & Multi-Frame Visual `dHash`:** Cryptographic `@handle#TAG`, free **`✓ Verified @domain`**, **`⚠ Unverified Lookalike`** banners, and 128-bit 2D multi-frame visual `dHash` matching (catching re-encodes and spliced-intro evasion across up to 8 frames).
+- **Safe Auto-Pinning & *Christchurch Call* Live-Mesh Gate:** Your PC **never** auto-pins random strangers' VODs or live-stream segments—only channels you explicitly subscribed to.
+- **Class 1A Search Deterrence:** Searching for explicit CSAM terms is blocked locally on-device with immediate helpline & reporting signposts (*Stop It Now!* and *eSafety*).
 
 ---
 
