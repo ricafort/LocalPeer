@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.7.2+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+> **Version:** `v0.7.3+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
@@ -109,7 +109,10 @@ Because LocalPeer has **zero central servers**, nobody can ban your account—an
 - Use the top-bar theme switcher to pick **Obsidian Cinema** *(default dark)*, **Midnight Slate**, or **Daylight Light**.
 - Toggle the left sidebar (`☰`) between **Home**, **Shorts**, **Posts**, **Asset Drops**, **Subscriptions**, **History**, **Watch Later**, **Liked Videos**, and **Playlists**.
 
-### Finding Creators & Videos (Zero Central Search Server)
+### Finding Creators & Videos (Zero Central Search Server · Million-Peer Ready)
+- **Calm, Non-Jumping Home Feed (`v0.7.3+`):** Unlike noisy P2P dashboards, your Home video grid **never** auto-refreshes or flickers while you browse. When new P2P videos arrive in the background, LocalPeer shows a calm **`N new videos discovered — ↻ Show New Videos`** banner pill at the top (plus a manual **`↻ Refresh`** button in the toolbar).
+- **Paginated Feed & Creator Diversity:** Home loads **24 videos per page** with a **Load More Videos** button and automatic creator-diversity interleaving so one bulk-imported channel never buries your other subscriptions.
+- **Scoped Channel Strip (No Raw Peer Dump):** The Homepage strip shows only your **Followed, `✓ Verified @domain`, 2-Hop Web-of-Trust, and LAN** channels (up to 12). Raw swarm peers live neatly inside the collapsed **Swarm Network Peers** drawer at the bottom of Discover.
 - **Top Search Bar:** Search by title, spoken transcript word (`tantivy`), `@handle`, `#topic`, or paste a 64-character `ChannelId` / Peer Ticket JSON.
 - **Discovery Layers:** LocalPeer discovers peers simultaneously via **LAN mDNS**, **sharded `#topic` `iroh-gossip` rooms**, and **rotating 7-day BEP-44 BitTorrent Mainline DHT slots**.
 - **Importing Existing Subscriptions (100% Offline):** Go to **Subscriptions** and import:
@@ -293,6 +296,7 @@ Because LocalPeer is **100% zero-server open-source software** with no central b
 | :--- | :--- | :--- | :--- |
 | **Everyday browsing (default)** | **Trusted Only ✓** + **0-Trust Click-to-Preview** | Top of **Discover** (`Trusted Only ✓` pill, ON by default) | Shows only your own videos, subscriptions, **`✓ Verified @domain`** channels, 2-hop Web-of-Trust peers, and LAN peers. Unverified strangers' thumbnails **never** auto-download onto your disk until you explicitly click to preview. |
 | **Exploring brand-new unverified creators** | Toggle **All Public (Unverified)** | Click `Trusted Only ✓` pill in **Discover** | Temporarily includes unverified global-gossip/DHT channels while keeping 0-trust thumbnails gated behind click-to-preview and keeping live-mesh auto-reseeding blocked for strangers. |
+| **Misleading title / fake cover (e.g. adult video titled `"gts6"`)** | **On-Device Visual Frame Guard (`v0.7.3+`)** | Automatic on **Watch Page** (Safe Mode ON, unsubscribed channels) + **Studio Publish** + `localpeerd safety scan-visual` | Inspects `64×64` decoded keyframes 100% locally on your device. If explicit frames appear after a clean intro on an unsubscribed channel, LocalPeer **auto-pauses & blurs** playback behind **Reveal & Continue** / **Block, Purge & Report**. Direct subscriptions are **never** interrupted. |
 | **Annoying spam, clickbait, or unlabeled adult content** | **Mute Channel** or **Safe Mode Blur** | **Watch Page** / **Studio → 6. Customization → Zero-Server Safety Suite** | Hides the channel locally on your device or blurs unlabeled NSFW/scam content from unknown channels (never affects channels you explicitly subscribed to). |
 | **Serious illegal content (CSAM, extreme violence, terrorism)** | **1-Click "Block, Purge & Report"** | **Watch Page → `Report Illegal`** button (or `localpeerd safety block-and-report` CLI / MCP) | **1)** Permanently refuses the `BLAKE3` hash, multi-frame visual `dHash`, and `ChannelId` locally (blocking QUIC, HTTP `451`, and Auto-Pin).<br>**2)** Physically wipes cached bytes from `FsStore`, SQLite, and `tantivy` within `<= 2s`.<br>**3)** Optionally signs a **BadBits double-hashed (`--opaque`)** Web-of-Trust warning.<br>**4)** Generates a **metadata-only** forensic receipt (**zero media bytes sent to developers**) with 1-click links to **Australia eSafety**, **AFP ACCCE**, **US NCMEC**, **UK IWF**, and **INHOPE**. |
 | **Shared living-room PC or kids' device** | **Family / Kids PIN Mode** | **Studio → 6. Customization → Zero-Server Safety Suite** | Locks Discover & Watch strictly to your parent-allowlisted `ChannelId`s, hides comments & external links, and disables global search behind a salted 65,536-round `BLAKE3` PIN. |

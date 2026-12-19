@@ -619,6 +619,107 @@ pub(crate) async fn api_block_and_report_illegal(
     .into_response()
 }
 
+#[derive(Deserialize)]
+pub(crate) struct ScanVisualFrameReq {
+    pub(crate) blob_hash: String,
+    #[serde(default)]
+    pub(crate) creator_id: Option<String>,
+    /// Hex-encoded `64×64` `RGBA` (`32,768` hex chars) or `RGB24` (`24,576` hex chars) frame sample
+    /// captured locally from the loopback Watch player for unverified channels (`VULN-7`).
+    pub(crate) frame_hex: String,
+}
+
+/// On-device playback visual frame guard (`VULN-7`, catches `"gts6"` bait-and-switch explicit
+/// frames hidden behind a clean title or fake cover on unverified / unsubscribed channels).
+///
+/// Non-ban & zero-telemetry invariants:
+/// - Runs 100% on `127.0.0.1` in `< 0.5 ms` with zero outbound network calls.
+/// - Direct subscriptions and own videos ALWAYS return `should_pause_and_blur: false`.
+/// - Never deletes or refuses legal content — only caches an advisory `"visual-nsfw"` blur in
+///   the viewer's local `safety_policy.json` when Safe Mode is enabled.
+pub(crate) async fn api_scan_visual_frame(
+    State(state): State<Arc<UiState>>,
+    Json(req): Json<ScanVisualFrameReq>,
+) -> impl IntoResponse {
+    let Ok(bh) = BlobHash::from_hex(req.blob_hash.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid 64-hex blob_hash").into_response();
+    };
+    let clean_hex = req.frame_hex.trim();
+    let expected_rgb_hex = localpeer_ai::RGB64_FRAME_BYTES * 2;
+    let expected_rgba_hex = localpeer_ai::RGBA64_FRAME_BYTES * 2;
+    if clean_hex.len() != expected_rgb_hex && clean_hex.len() != expected_rgba_hex {
+        return (
+            StatusCode::BAD_REQUEST,
+            "frame_hex must be 64x64 RGB24 (24576 hex chars) or RGBA (32768 hex chars)",
+        )
+            .into_response();
+    }
+    let Some(raw_bytes) = decode_hex_exact(clean_hex) else {
+        return (StatusCode::BAD_REQUEST, "invalid hex in frame_hex").into_response();
+    };
+    let rgb_frame = if raw_bytes.len() == localpeer_ai::RGBA64_FRAME_BYTES {
+        match localpeer_ai::rgba64_to_rgb64(&raw_bytes) {
+            Ok(f) => f,
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        }
+    } else {
+        let mut f = [0u8; localpeer_ai::RGB64_FRAME_BYTES];
+        f.copy_from_slice(&raw_bytes);
+        f
+    };
+
+    let self_ch = state.daemon.node().channel_id();
+    let parsed_creator = req
+        .creator_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| ChannelId::from_hex(s).ok());
+    let is_self = parsed_creator == Some(self_ch);
+    let is_subscribed = if let Some(ch) = parsed_creator {
+        state
+            .daemon
+            .node()
+            .store()
+            .list_subscriptions()
+            .await
+            .unwrap_or_default()
+            .contains(&ch)
+    } else {
+        false
+    };
+    let bypass_blur = is_self || is_subscribed;
+
+    let (report, _) = localpeer_ai::scan_rgb64_frames(bh, &[rgb_frame]);
+    let mut policy = state.daemon.node().load_safety_policy();
+    if report.flagged && !bypass_blur && policy.mark_blob_visual_nsfw(&bh) {
+        let _ = state.daemon.node().save_safety_policy(&policy);
+    }
+
+    Json(serde_json::json!({
+        "ok": true,
+        "flagged": report.flagged,
+        "max_confidence_bps": report.max_confidence_bps,
+        "should_pause_and_blur": report.flagged && !bypass_blur && policy.safe_mode_default,
+        "bypassed_for_subscription": bypass_blur,
+        "label": if report.flagged { Some(localpeer_ai::VISUAL_NSFW_LABEL) } else { None },
+    }))
+    .into_response()
+}
+
+fn decode_hex_exact(hex_str: &str) -> Option<Vec<u8>> {
+    if !hex_str.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex_str.len() / 2);
+    for pair in hex_str.as_bytes().as_chunks::<2>().0 {
+        let hi = (pair[0] as char).to_digit(16)? as u8;
+        let lo = (pair[1] as char).to_digit(16)? as u8;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
 // === v0.5.2 Zero-Server Encrypted Multi-Device Sync HTTP APIs ===
 
 #[derive(Deserialize)]

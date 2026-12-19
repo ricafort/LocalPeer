@@ -16,9 +16,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod knowledge_pack;
+pub mod visual_nsfw;
 pub use knowledge_pack::{
     CuratedLinkHit, KnowledgeDoc, KnowledgePackHit, MountedKnowledgePack,
     build_knowledge_pack_from_path, build_knowledge_pack_zip, search_curated_links_wot,
+};
+pub use visual_nsfw::{
+    LocalVisionScannerStatus, RGB64_DIM, RGB64_FRAME_BYTES, RGB64_PIXELS, RGBA64_FRAME_BYTES,
+    VISUAL_NSFW_LABEL, VISUAL_NSFW_MULTI_FRAME_THRESHOLD_BPS,
+    VISUAL_NSFW_SINGLE_FRAME_THRESHOLD_BPS, VisualNsfwScanReport, probe_local_vision_scanner,
+    rgba64_to_rgb64, scan_media_file_visual_nsfw, scan_rgb64_frames,
 };
 
 use localpeer_proto::{AdvisoryLabel, BlobHash, ChannelId, ChapterSegment, CreationManifest};
@@ -472,7 +479,7 @@ impl AdvisoryLabeler for HeuristicAdvisoryLabeler {
     }
 }
 
-// TODO(M4+): Add optional on-device ONNX Runtime sub-4B advisory labeler weights loader.
+// Optional local ONNX / vision CLI upgrade implemented in `visual_nsfw.rs` (`VULN-7`).
 
 /// Extracts clean spoken text from a WebVTT (`.vtt`) file (stripping `WEBVTT` headers and
 /// timestamp arrows) so `TantivySearchIndex` indexes spoken dialogue cleanly for local search.

@@ -339,6 +339,16 @@
                 <a id="bundle-download-btn" class="btn" href="#" download>Download Verified File</a>
               </div>
             </div>
+            <div id="visual-nsfw-watch-shield" class="card" style="display:none;margin-bottom:10px;border-color:rgba(245,158,11,0.6);background:rgba(245,158,11,0.09)">
+              <strong style="color:#fbbf24;font-size:14.5px">⚠ Local Visual Guard: Possible Unlabeled Adult / NSFW Frames Detected</strong>
+              <p class="muted" style="margin:6px 0 10px;font-size:13px">
+                On-device 64×64 frame inspection detected possible unlabeled explicit imagery behind this title on an unsubscribed channel (100% local — zero bytes left your device). Playback was paused automatically.
+              </p>
+              <div class="row" style="margin-top:0;gap:8px;flex-wrap:wrap">
+                <button class="btn sm" id="btn-reveal-visual-nsfw" type="button">Reveal &amp; Continue Watching</button>
+                <button class="btn secondary sm" id="btn-report-visual-nsfw" type="button" style="border-color:rgba(244,63,94,0.55);color:#fb7185">Block, Purge &amp; Report Illegal</button>
+              </div>
+            </div>
             <video id="player" class="cc-sm" controls playsinline crossorigin="anonymous"></video>
             <div class="player-controls-bar" id="player-controls-bar">
               <div class="muted" id="player-status">Hotkeys: J (-10s) · K/Space · L (+10s) · C (CC) · T (Theater) · M · F</div>

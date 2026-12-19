@@ -390,6 +390,17 @@ enum SafetyCommand {
         #[arg(long, default_value = "Suspected illegal content blocked and purged locally")]
         reason: String,
     },
+    /// Run the 100% offline multi-frame visual NSFW / bait-and-switch scanner (`VULN-7`) on a local file.
+    ScanVisual {
+        /// Path to local video or image file to inspect offline.
+        file: PathBuf,
+        /// Optional known media duration in milliseconds (improves 8-frame timeline spacing).
+        #[arg(long)]
+        duration_ms: Option<u64>,
+        /// Maximum timeline keyframes to sample (`1..=8`).
+        #[arg(long, default_value_t = 8)]
+        max_frames: usize,
+    },
     /// Sign a composable Ed25519 `SafetyLabelList` JSON pack using this node's identity.
     SignLabelList {
         /// Human-readable pack name (e.g. `"Community Safe Pack"`).
@@ -1067,6 +1078,31 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     policy.save_to_dir(&cli.vault)?;
                     println!("Refused BLAKE3 blob {hex} locally (blocked from playback & co-seeding).");
+                }
+                SafetyCommand::ScanVisual {
+                    file,
+                    duration_ms,
+                    max_frames,
+                } => {
+                    let dummy_hash = localpeer_proto::BlobHash::of_bytes(
+                        file.to_string_lossy().as_bytes(),
+                    );
+                    let (report, labels) = localpeer_ai::scan_media_file_visual_nsfw(
+                        dummy_hash,
+                        &file,
+                        duration_ms,
+                        max_frames,
+                    )
+                    .await?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "file": file.to_string_lossy(),
+                            "report": report,
+                            "advisory_labels": labels,
+                            "recommended_tag": if report.flagged { Some("#nsfw") } else { None },
+                        }))?
+                    );
                 }
                 SafetyCommand::BlockAndReport {
                     blob_hash,

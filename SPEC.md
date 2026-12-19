@@ -408,8 +408,9 @@ Every core operation works headlessly before GUI integration:
 - `localpeerd comment <channel>/<slug> --body <md>` — Compute micro-PoW if needed, sign, and broadcast `CommentEntry`.
 - `localpeerd sponsor set --target all --clip <file> --cta-title <t> --cta-url <u> --expires <ts>` — Sign and broadcast a hot-swappable `SponsorSlotManifest`.
 - `localpeerd safety block-and-report [--blob <hash>] [--channel <id>] [--reason <r>] [--emit-opaque-list]` — Locally refuse, physically purge `FsStore` / SQLite / `tantivy`, optionally emit a BadBits opaque `SafetyLabelList`, and output a metadata-only `ZeroCustodyEvidenceReceipt` with statutory authority links (`eSafety`, `ACCCE`, `NCMEC`, `IWF`, `INHOPE`).
+- `localpeerd safety scan-visual <file> [--duration-ms <ms>] [--max-frames 8]` — Run the 100% offline multi-frame `64×64` visual NSFW / bait-and-switch classifier (`VULN-7`) on a local media file with zero cloud calls.
 - `localpeerd safety sign-label-list ... [--opaque]` — Sign an opt-in `SafetyLabelList` (with `--opaque` double-hashing targets for safe BadBits distribution).
-- `localpeerd mcp` — Expose read/publish/analytics/moderation/safety tools (including `localpeer_safety_block_and_report`) over Model Context Protocol (`stdio`) for coding and creator agents.
+- `localpeerd mcp` — Expose read/publish/analytics/moderation/safety tools (including `localpeer_safety_block_and_report` and `localpeer_safety_scan_visual`) over Model Context Protocol (`stdio`) for coding and creator agents.
 
 ---
 

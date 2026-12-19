@@ -88,6 +88,11 @@ pub struct LocalSafetyPolicy {
     /// Viewer's local perceptual hash refusal list (`hex PerceptualHash`es).
     #[serde(default)]
     pub refused_phashes: Vec<String>,
+    /// Local advisory cache of `64-hex BlobHash`es flagged by the 100% on-device visual NSFW
+    /// frame guard (`VULN-7`, e.g. catching `"gts6"` bait-and-switch explicit frames). Never
+    /// deletes or refuses files and NEVER affects direct subscriptions or own uploads.
+    #[serde(default)]
+    pub visual_nsfw_blobs: Vec<String>,
     /// Opt-in, Ed25519-verified community `SafetyLabelList` envelopes trusted by this viewer.
     #[serde(default)]
     pub subscribed_labelers: Vec<SignedEnvelope<SafetyLabelList>>,
@@ -114,6 +119,7 @@ impl Default for LocalSafetyPolicy {
             refused_blobs: Vec::new(),
             refused_opaque_blobs: Vec::new(),
             refused_phashes: Vec::new(),
+            visual_nsfw_blobs: Vec::new(),
             subscribed_labelers: Vec::new(),
         }
     }
@@ -510,6 +516,21 @@ impl LocalSafetyPolicy {
             }
         }
 
+        if let Some(pb) = primary_blob {
+            let pb_hex = pb.to_hex();
+            if self
+                .visual_nsfw_blobs
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(&pb_hex))
+            {
+                push_unique(&mut labels, "visual-nsfw");
+                push_unique(
+                    &mut reasons,
+                    "On-device visual frame guard detected possible unlabeled explicit content",
+                );
+            }
+        }
+
         let opaque_creator = opaque_deny_hash_channel(creator);
         let opaque_blob = primary_blob.map(opaque_deny_hash_blob);
 
@@ -555,6 +576,24 @@ impl LocalSafetyPolicy {
             labels,
             reasons,
         }
+    }
+
+    /// Record a `BlobHash` in the local advisory `"visual-nsfw"` cache (`VULN-7`), bounded to
+    /// 4,096 entries so `safety_policy.json` remains compact. Returns `true` if newly added.
+    pub fn mark_blob_visual_nsfw(&mut self, blob: &BlobHash) -> bool {
+        let hex = blob.to_hex();
+        if self
+            .visual_nsfw_blobs
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&hex))
+        {
+            return false;
+        }
+        if self.visual_nsfw_blobs.len() >= 4_096 {
+            self.visual_nsfw_blobs.remove(0);
+        }
+        self.visual_nsfw_blobs.push(hex);
+        true
     }
 }
 

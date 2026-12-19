@@ -61,6 +61,6 @@ flowchart TD
 - [x] **8-Frame Decoded Visual `dHash` (`crates/localpeer-media`):**
   - Sample up to 8 evenly spaced decoded grayscale frames (`9×9` 2D horizontal + vertical gradient `128-bit` `dHash`) across video duration via FFmpeg pipe (`CreationManifest.frame_phashes`) so re-encodes, resolution changes, and `"5 seconds of clean gameplay prepended"` splice attacks still match refused perceptual hashes within Hamming distance `<= 14`.
 
-### Phase 3 — Local On-Device Visual NSFW/Graphic Frame Guardrail (`v0.8.0`)
-- [ ] **100% On-Device `Apache-2.0` Vision Classifier (`crates/localpeer-ai`):**
-  - Run lightweight offline inference (`Marqo/nsfw-image-detection-384` INT8 ONNX via pure-Rust `tract-onnx`, `MIT OR Apache-2.0`, zero cloud calls) on thumbnails and sampled first keyframes from unsubscribed/unverified channels—catching `"gts6"` bait-and-switch explicit uploads with an automatic local blur warning while leaving direct subscriptions untouched.
+### Phase 3 — Local On-Device Visual NSFW/Graphic Frame Guardrail (`v0.7.3` — Implemented)
+- [x] **100% On-Device Multi-Frame Visual NSFW Classifier (`crates/localpeer-ai`):**
+  - Built-in pure-Rust `64×64` multi-frame spatial skin-cluster & 3D shading classifier (`visual_nsfw.rs`, zero cloud calls, zero C++ bloat, plus optional `LOCALPEER_NSFW_VISION_BIN` / `<data_dir>/models/*.onnx` local vision runner) wired across Studio pre-publish `#nsfw` auto-tagging, Watch player `<canvas>` playback guard (`POST /api/safety/scan-visual-frame`, catching `"gts6"` bait-and-switch explicit frames behind clean intros on unsubscribed channels while always bypassing direct subscriptions), `localpeerd safety scan-visual`, and MCP `localpeer_safety_scan_visual`.

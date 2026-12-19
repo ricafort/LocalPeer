@@ -2031,6 +2031,103 @@
       }
     }
 
+    let visualGuardTimer = null;
+    const visualNsfwRevealedBlobs = new Set();
+    let visualGuardCanvas = null;
+
+    function clearWatchVisualGuard() {
+      if (visualGuardTimer) {
+        clearInterval(visualGuardTimer);
+        visualGuardTimer = null;
+      }
+      const v = document.getElementById("player");
+      if (v) v.style.filter = "";
+      const shield = document.getElementById("visual-nsfw-watch-shield");
+      if (shield) shield.style.display = "none";
+    }
+
+    // 100% local `<video>` -> `64x64` `<canvas>` frame sampler for unsubscribed / unverified channels
+    // (`VULN-7`, catches `"gts6"` bait-and-switch explicit frames hidden after a clean intro).
+    function attachWatchVisualGuard(c, mySeq) {
+      clearWatchVisualGuard();
+      if (!c || !c.blob || c.is_trusted_channel || visualNsfwRevealedBlobs.has(c.blob)) return;
+      const v = document.getElementById("player");
+      if (!v) return;
+
+      let samplesTaken = 0;
+      let scanInFlight = false;
+      const sampleOnce = async () => {
+        if (mySeq !== loadCreationSeq || samplesTaken >= 8 || scanInFlight) return;
+        if (visualNsfwRevealedBlobs.has(c.blob)) {
+          if (visualGuardTimer) { clearInterval(visualGuardTimer); visualGuardTimer = null; }
+          return;
+        }
+        if (v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) return;
+        scanInFlight = true;
+        samplesTaken += 1;
+        try {
+          if (!visualGuardCanvas) {
+            visualGuardCanvas = document.createElement("canvas");
+            visualGuardCanvas.width = 64;
+            visualGuardCanvas.height = 64;
+          }
+          const ctx = visualGuardCanvas.getContext("2d", { willReadFrequently: true });
+          if (!ctx) return;
+          ctx.drawImage(v, 0, 0, 64, 64);
+          const rgba = ctx.getImageData(0, 0, 64, 64).data;
+          let hex = "";
+          for (let i = 0; i < rgba.length; i += 1) {
+            hex += rgba[i].toString(16).padStart(2, "0");
+          }
+          const r = await fetch("/api/safety/scan-visual-frame", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              blob_hash: c.blob,
+              creator_id: c.creator,
+              frame_hex: hex,
+            }),
+          });
+          if (!r.ok || mySeq !== loadCreationSeq) return;
+          const verdict = await r.json();
+          if (verdict.should_pause_and_blur && !visualNsfwRevealedBlobs.has(c.blob)) {
+            v.pause();
+            v.style.filter = "blur(26px)";
+            const shield = document.getElementById("visual-nsfw-watch-shield");
+            if (shield) shield.style.display = "block";
+            if (visualGuardTimer) { clearInterval(visualGuardTimer); visualGuardTimer = null; }
+          }
+        } catch (_) {
+          // Ignore canvas/CORS or transient loopback errors cleanly.
+        } finally {
+          scanInFlight = false;
+          if (samplesTaken >= 8 && visualGuardTimer) {
+            clearInterval(visualGuardTimer);
+            visualGuardTimer = null;
+          }
+        }
+      };
+
+      v.addEventListener("loadeddata", sampleOnce, { once: true });
+      visualGuardTimer = setInterval(() => {
+        if (!v.paused && !v.ended) sampleOnce();
+      }, 2500);
+    }
+
+    document.getElementById("btn-reveal-visual-nsfw")?.addEventListener("click", () => {
+      if (currentCreation?.blob) visualNsfwRevealedBlobs.add(currentCreation.blob);
+      const v = document.getElementById("player");
+      if (v) {
+        v.style.filter = "";
+        v.play().catch(() => {});
+      }
+      const shield = document.getElementById("visual-nsfw-watch-shield");
+      if (shield) shield.style.display = "none";
+    });
+    document.getElementById("btn-report-visual-nsfw")?.addEventListener("click", () => {
+      document.getElementById("btn-watch-report-illegal")?.click();
+    });
+
     async function loadCreation(c, resumeSec = 0, keepPlaylist = false, opts = {}) {
       const mySeq = ++loadCreationSeq;
       if (historyTimer) {
@@ -2117,6 +2214,7 @@
       articleBox.style.display = "none";
       bundleBox.style.display = "none";
       video.style.display = "block";
+      clearWatchVisualGuard();
       controlsBar.style.display = "flex";
       qualitySel.style.display = "none";
       qualitySel.innerHTML = "";
@@ -2213,6 +2311,7 @@
           ? "Loading verified P2P video stream..."
           : activePlayerReadyLabel;
         video.src = info.stream_url;
+        attachWatchVisualGuard(c, mySeq);
         const ccSel = document.getElementById("sel-cc-size");
         if (c.caption_url) {
           const track = document.createElement("track");

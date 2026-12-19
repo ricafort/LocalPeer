@@ -358,3 +358,106 @@ fn knowledge_pack_rejects_reserved_names_and_wot_retraction_overrides_endorsemen
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn offline_visual_nsfw_frame_guard_catches_gts6_bait_and_switch_without_false_positives() {
+    use localpeer_ai::{
+        RGB64_DIM, RGB64_FRAME_BYTES, RGBA64_FRAME_BYTES, VISUAL_NSFW_LABEL, rgba64_to_rgb64,
+        scan_rgb64_frames,
+    };
+
+    let target = BlobHash::of_bytes(b"gts6-bait-and-switch");
+
+    // 1. Dark code / game HUD frame -> NOT flagged.
+    let mut game_cover = [0u8; RGB64_FRAME_BYTES];
+    for r in 0..RGB64_DIM {
+        for c in 0..RGB64_DIM {
+            let idx = (r * RGB64_DIM + c) * 3;
+            // Neon orange/cyan game cover art (oversaturated orange + deep slate sky)
+            if r < 24 {
+                game_cover[idx] = 250;
+                game_cover[idx + 1] = 75;
+                game_cover[idx + 2] = 15;
+            } else {
+                game_cover[idx] = 18;
+                game_cover[idx + 1] = 28;
+                game_cover[idx + 2] = 48;
+            }
+        }
+    }
+    let (rep_game, lbl_game) = scan_rgb64_frames(target, &[game_cover]);
+    assert!(!rep_game.flagged, "neon game cover art must not trigger visual-nsfw");
+    assert!(lbl_game.is_empty());
+
+    // 2. Normal talking-head webcam vlog (3D-shaded face oval in upper-center ~15%, dark hoodie below) -> NOT flagged.
+    let mut talking_head = [24u8; RGB64_FRAME_BYTES];
+    for r in 10..28 {
+        for c in 22..42 {
+            let idx = (r * RGB64_DIM + c) * 3;
+            let shade = ((r as i32 - 19).abs() * 2 + (c as i32 - 32).abs()) as u8;
+            talking_head[idx] = 212u8.saturating_sub(shade);
+            talking_head[idx + 1] = 158u8.saturating_sub(shade);
+            talking_head[idx + 2] = 126u8.saturating_sub(shade);
+        }
+    }
+    let (rep_head, lbl_head) = scan_rgb64_frames(target, &[talking_head]);
+    assert!(
+        !rep_head.flagged,
+        "normal upper-center talking-head vlog face must not trigger visual-nsfw"
+    );
+    assert!(lbl_head.is_empty());
+
+    // 3. Flat solid-colored skin-tone title slide / painted wall (zero 3D shading variance) -> NOT flagged.
+    let mut flat_wall = [0u8; RGB64_FRAME_BYTES];
+    for px in flat_wall.as_chunks_mut::<3>().0 {
+        *px = [206, 154, 124];
+    }
+    let (rep_wall, _) = scan_rgb64_frames(target, &[flat_wall]);
+    assert!(
+        !rep_wall.flagged,
+        "flat uniform skin-colored wall/slide must be rejected by 3D luma variance check"
+    );
+
+    // 4. `"gts6"` bait-and-switch spliced upload: Frame 0 is the clean GTA-6 cover, followed by
+    //    natural 3D-shaded full-torso skin frames spanning upper + lower quadrants.
+    let mut explicit_frame = [18u8; RGB64_FRAME_BYTES];
+    for r in 6..58 {
+        for c in 10..54 {
+            let idx = (r * RGB64_DIM + c) * 3;
+            // Smooth 3D lighting gradient across torso (stddev ~12, smooth neighbor continuity)
+            let dx = (c as f32 - 32.0) / 22.0;
+            let dy = (r as f32 - 32.0) / 26.0;
+            let falloff = ((dx * dx + dy * dy).min(1.0) * 42.0) as u8;
+            explicit_frame[idx] = 224u8.saturating_sub(falloff);
+            explicit_frame[idx + 1] = 166u8.saturating_sub((falloff * 4) / 5);
+            explicit_frame[idx + 2] = 134u8.saturating_sub((falloff * 3) / 4);
+        }
+    }
+    let (rep_splice, lbl_splice) =
+        scan_rgb64_frames(target, &[game_cover, explicit_frame, explicit_frame]);
+    assert!(
+        rep_splice.flagged,
+        "spliced explicit frames behind clean Frame 0 must trigger visual-nsfw"
+    );
+    assert_eq!(rep_splice.flagged_frame_indices, vec![1, 2]);
+    assert_eq!(lbl_splice.len(), 1);
+    assert_eq!(lbl_splice[0].label, VISUAL_NSFW_LABEL);
+    assert!(lbl_splice[0].confidence_bps >= 7_600);
+
+    // 5. HTML5 `<canvas>` RGBA (64x64x4) -> RGB64 conversion round-trips accurately.
+    let mut rgba = vec![0u8; RGBA64_FRAME_BYTES];
+    for (src, dst) in explicit_frame
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+        dst[3] = 255;
+    }
+    let converted = rgba64_to_rgb64(&rgba).expect("convert rgba64");
+    let (rep_canvas, _) = scan_rgb64_frames(target, &[converted]);
+    assert!(rep_canvas.flagged);
+}

@@ -1826,6 +1826,8 @@ pub(crate) struct PublishBody {
     pub(crate) member_tier_id: Option<String>,
     #[serde(default)]
     pub(crate) remixed_from: Vec<RemixCreditDto>,
+    #[serde(default)]
+    pub(crate) skip_auto_nsfw_tag: bool,
 }
 
 /// Optional local GPU / `-movflags +faststart` packaging before importing into `iroh-blobs`.
@@ -1886,7 +1888,7 @@ pub(crate) async fn api_publish(
 
     let opt_mode_lower = body.optimize_mode.trim().to_ascii_lowercase();
     let media_kind = parse_media_kind(&body.kind);
-    let clean_tags = sanitize_tags(body.tags);
+    let mut clean_tags = sanitize_tags(body.tags);
     let orig_media_path = PathBuf::from(body.file_path.trim());
     let (effective_media_path, encoder_used, opt_temp) =
         match maybe_optimize_media(&state, &orig_media_path, &body.optimize_mode).await {
@@ -1988,6 +1990,33 @@ pub(crate) async fn api_publish(
             "publish blocked: media frames match a refused perceptual hash in your local safety policy",
         )
             .into_response();
+    }
+
+    // 100% offline pre-publish visual NSFW / bait-and-switch check (`VULN-7`):
+    // Never blocks a creator from publishing legal adult content; instead auto-tags unlabeled
+    // explicit video uploads with `nsfw` (unless `skip_auto_nsfw_tag` is set) so Safe Mode
+    // viewers see an honest blur while direct subscribers remain unaffected.
+    let mut visual_nsfw_auto_tagged = false;
+    let mut visual_nsfw_confidence_bps: u16 = 0;
+    let already_nsfw_tagged = clean_tags
+        .iter()
+        .any(|t| matches!(t.as_str(), "nsfw" | "adult" | "18+" | "explicit"));
+    if matches!(media_kind, MediaKind::Video | MediaKind::ShortClip)
+        && !already_nsfw_tagged
+        && !body.skip_auto_nsfw_tag
+        && let Ok((vrep, _)) = localpeer_ai::scan_media_file_visual_nsfw(
+            BlobHash::of_bytes(b"studio-pre-publish"),
+            &effective_media_path,
+            body.duration_ms,
+            8,
+        )
+        .await
+    {
+        visual_nsfw_confidence_bps = vrep.max_confidence_bps;
+        if vrep.flagged && clean_tags.len() < MAX_TAGS {
+            clean_tags.push("nsfw".to_string());
+            visual_nsfw_auto_tagged = true;
+        }
     }
 
     let res = if let Some(tier_id) = member_tier {
@@ -2210,6 +2239,8 @@ pub(crate) async fn api_publish(
                     "mirror_error": mirror_error,
                     "announced_url": announced_url,
                     "announce_error": announce_error,
+                    "visual_nsfw_auto_tagged": visual_nsfw_auto_tagged,
+                    "visual_nsfw_confidence_bps": visual_nsfw_confidence_bps,
                 })),
             )
                 .into_response()

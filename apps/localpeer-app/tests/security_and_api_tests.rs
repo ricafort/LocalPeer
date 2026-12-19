@@ -2036,6 +2036,99 @@ async fn calm_homepage_pagination_scoped_peers_and_no_auto_refresh_flicker() {
     }
     assert_eq!(seen_slugs.len(), 5);
 
+    // 3. Visual NSFW bait-and-switch playback guard (`VULN-7`):
+    //    - Verify UI wires `#visual-nsfw-watch-shield` and `/api/safety/scan-visual-frame`.
+    //    - Clean 64x64 game cover frame -> `flagged: false`, `should_pause_and_blur: false`.
+    //    - Spliced explicit 64x64 frame from an unsubscribed remote stranger -> `flagged: true`,
+    //      `should_pause_and_blur: true`, and persists `"visual-nsfw"` in `safety_policy.json`.
+    //    - Same explicit frame from the viewer's own channel -> `bypassed_for_subscription: true`,
+    //      `should_pause_and_blur: false` (Non-Ban / Direct-Subscription Bypass invariant).
+    assert!(index_html.contains("id=\"visual-nsfw-watch-shield\""));
+    assert!(app_js.contains("/api/safety/scan-visual-frame"));
+
+    let stranger_creator = "88".repeat(32);
+    let bait_blob = "77".repeat(32);
+
+    let mut clean_rgb = vec![18u8; localpeer_ai::RGB64_FRAME_BYTES];
+    for i in (0..clean_rgb.len()).step_by(3) {
+        clean_rgb[i] = 20;
+        clean_rgb[i + 1] = 32;
+        clean_rgb[i + 2] = 54;
+    }
+    let clean_hex: String = clean_rgb.iter().map(|b| format!("{b:02x}")).collect();
+    let clean_scan: serde_json::Value = client
+        .post(format!("{base}/api/safety/scan-visual-frame"))
+        .json(&serde_json::json!({
+            "blob_hash": bait_blob,
+            "creator_id": stranger_creator,
+            "frame_hex": clean_hex,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(clean_scan["flagged"], false);
+    assert_eq!(clean_scan["should_pause_and_blur"], false);
+
+    let mut explicit_rgb = vec![18u8; localpeer_ai::RGB64_FRAME_BYTES];
+    for r in 6..58usize {
+        for c in 10..54usize {
+            let idx = (r * localpeer_ai::RGB64_DIM + c) * 3;
+            let dx = (c as f32 - 32.0) / 22.0;
+            let dy = (r as f32 - 32.0) / 26.0;
+            let falloff = ((dx * dx + dy * dy).min(1.0) * 42.0) as u8;
+            explicit_rgb[idx] = 224u8.saturating_sub(falloff);
+            explicit_rgb[idx + 1] = 166u8.saturating_sub((falloff * 4) / 5);
+            explicit_rgb[idx + 2] = 134u8.saturating_sub((falloff * 3) / 4);
+        }
+    }
+    let explicit_hex: String = explicit_rgb.iter().map(|b| format!("{b:02x}")).collect();
+    let stranger_scan: serde_json::Value = client
+        .post(format!("{base}/api/safety/scan-visual-frame"))
+        .json(&serde_json::json!({
+            "blob_hash": bait_blob,
+            "creator_id": stranger_creator,
+            "frame_hex": explicit_hex,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stranger_scan["flagged"], true);
+    assert_eq!(stranger_scan["should_pause_and_blur"], true);
+    assert_eq!(stranger_scan["label"], "visual-nsfw");
+
+    // Verify own channel bypasses advisory blur even on explicit frames (`AGENTS.md` §1.2).
+    let status_json: serde_json::Value = client
+        .get(format!("{base}/api/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let self_creator = status_json["channel_id"].as_str().unwrap();
+    let self_scan: serde_json::Value = client
+        .post(format!("{base}/api/safety/scan-visual-frame"))
+        .json(&serde_json::json!({
+            "blob_hash": "66".repeat(32),
+            "creator_id": self_creator,
+            "frame_hex": explicit_hex,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(self_scan["flagged"], true);
+    assert_eq!(self_scan["bypassed_for_subscription"], true);
+    assert_eq!(self_scan["should_pause_and_blur"], false);
+
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
 }

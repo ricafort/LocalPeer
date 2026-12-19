@@ -237,6 +237,19 @@ pub async fn handle_jsonrpc_line(daemon: &LocalDaemon, line: &str) -> Option<Val
                             "reason": { "type": "string" }
                         }
                     }
+                },
+                {
+                    "name": "localpeer_safety_scan_visual",
+                    "description": "Run the 100% offline multi-frame visual NSFW / bait-and-switch scanner on a local media file (zero cloud calls; never bans accounts).",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["file_path"],
+                        "properties": {
+                            "file_path": { "type": "string" },
+                            "duration_ms": { "type": "integer" },
+                            "max_frames": { "type": "integer" }
+                        }
+                    }
                 }
             ]
         })),
@@ -519,6 +532,34 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                 "kind": "article",
                 "blob": blob_hex,
             })
+        }
+        "localpeer_safety_scan_visual" => {
+            let raw_path = args
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .ok_or((-32602, "missing file_path".to_string()))?;
+            let safe_path = match validate_publish_path_outside_vault(
+                daemon.node().data_dir(),
+                Path::new(raw_path),
+            ) {
+                Ok(p) => p,
+                Err(msg) => return Ok(mcp_tool_error(msg)),
+            };
+            let duration_ms = args.get("duration_ms").and_then(|v| v.as_u64());
+            let max_frames = args
+                .get("max_frames")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(8) as usize;
+            let dummy = localpeer_proto::BlobHash::of_bytes(raw_path.as_bytes());
+            match localpeer_ai::scan_media_file_visual_nsfw(dummy, &safe_path, duration_ms, max_frames).await {
+                Ok((report, labels)) => json!({
+                    "ok": true,
+                    "report": report,
+                    "advisory_labels": labels,
+                    "recommended_tag": if report.flagged { Some("#nsfw") } else { None },
+                }),
+                Err(e) => return Ok(mcp_tool_error(e.to_string())),
+            }
         }
         "localpeer_safety_block_and_report" => {
             let blob_raw = args
