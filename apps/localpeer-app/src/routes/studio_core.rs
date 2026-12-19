@@ -883,6 +883,12 @@ pub(crate) async fn api_caption_vtt(
     }
 }
 
+pub(crate) const DEFAULT_DISCOVER_PAGE_LIMIT: usize = 24;
+pub(crate) const MAX_DISCOVER_PAGE_LIMIT: usize = 200;
+pub(crate) const DEFAULT_FEATURED_PEER_LIMIT: usize = 12;
+pub(crate) const DEFAULT_SWARM_PEER_LIMIT: usize = 48;
+pub(crate) const MAX_PER_CREATOR_PER_HOME_PASS: usize = 2;
+
 #[derive(Deserialize)]
 pub(crate) struct DiscoverQuery {
     #[serde(default)]
@@ -897,6 +903,70 @@ pub(crate) struct DiscoverQuery {
     pub(crate) internet: bool,
     #[serde(default)]
     pub(crate) include_unverified: Option<bool>,
+    #[serde(default)]
+    pub(crate) limit: Option<usize>,
+    #[serde(default)]
+    pub(crate) offset: usize,
+    #[serde(default)]
+    pub(crate) diversify: Option<bool>,
+    #[serde(default)]
+    pub(crate) peer_limit: Option<usize>,
+}
+
+/// Deterministic, lossless round-robin creator interleaving (`v0.7.3` million-peer feed scaling).
+///
+/// Why: Without creator diversity, a single channel bulk-importing 200 videos monopolizes Page 1
+/// (`0..24`) and buries every other subscribed creator. Grouping in order of each creator's highest-
+/// ranked video and emitting up to `max_per_pass` (`2`) videos per creator per pass keeps Page 1
+/// balanced like YouTube while preserving 100% of items deterministically across `offset` pages.
+pub(crate) fn diversify_home_feed(
+    sorted_items: Vec<CreationDto>,
+    max_per_pass: usize,
+) -> Vec<CreationDto> {
+    if sorted_items.len() <= max_per_pass || max_per_pass == 0 {
+        return sorted_items;
+    }
+    let total = sorted_items.len();
+    let mut creator_order: Vec<String> = Vec::new();
+    let mut buckets: std::collections::HashMap<String, std::collections::VecDeque<CreationDto>> =
+        std::collections::HashMap::new();
+    for item in sorted_items {
+        if !buckets.contains_key(&item.creator) {
+            creator_order.push(item.creator.clone());
+        }
+        buckets
+            .entry(item.creator.clone())
+            .or_default()
+            .push_back(item);
+    }
+    if creator_order.len() <= 1 {
+        return buckets
+            .into_values()
+            .next()
+            .map(Into::into)
+            .unwrap_or_default();
+    }
+
+    let mut out = Vec::with_capacity(total);
+    while out.len() < total {
+        let mut progressed = false;
+        for creator in &creator_order {
+            if let Some(q) = buckets.get_mut(creator) {
+                for _ in 0..max_per_pass {
+                    if let Some(item) = q.pop_front() {
+                        out.push(item);
+                        progressed = true;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
 }
 
 pub(crate) async fn api_discover(
@@ -918,7 +988,15 @@ pub(crate) async fn api_discover(
     if !q_trimmed.is_empty() && localpeer_proto::is_prohibited_class1a_search_query(q_trimmed) {
         return Json(serde_json::json!({
             "items": [],
+            "total_items": 0,
+            "offset": 0,
+            "limit": DEFAULT_DISCOVER_PAGE_LIMIT,
+            "has_more": false,
+            "next_offset": 0,
+            "top_item_keys": [],
+            "featured_peers": [],
             "peers": [],
+            "total_peer_count": 0,
             "online_peer_count": 0,
             "class1a_search_blocked": true,
             "class1a_warning": "Search blocked: LocalPeer prohibits Child Sexual Exploitation and Abuse Material (Class 1A). Seeking, viewing, or distributing CSAM is a serious criminal offense worldwide.",
@@ -1035,7 +1113,10 @@ pub(crate) async fn api_discover(
             || is_subscribed
             || verified_domains.contains_key(&creator_ch)
             || two_hop_wot.contains_key(&creator_ch)
-            || matches!(peer_src.as_deref(), Some("lan-mdns" | "bootstrap"));
+            || matches!(
+                peer_src.as_deref(),
+                Some("lan-mdns" | "bootstrap" | "subscribe" | "subscription" | "direct")
+            );
         item.is_trusted_channel = is_trusted;
 
         // `VULN-6` 0-trust burner key quarantine: hide unsolicited anonymous global-gossip/DHT
@@ -1077,6 +1158,26 @@ pub(crate) async fn api_discover(
         all_items.retain(|item| item.kind == kind_filter);
     }
 
+    // Pre-sort deterministically with `(creator, slug)` tie-breakers so `HashMap::into_values()`
+    // randomization never shuffles batch-imported items sharing the same `published_at` second
+    // across refreshes or paginated `offset` requests.
+    if safety_policy.wot_ranking_enabled {
+        all_items.sort_by(|a, b| {
+            b.wot_score
+                .cmp(&a.wot_score)
+                .then_with(|| b.published_at.cmp(&a.published_at))
+                .then_with(|| a.creator.cmp(&b.creator))
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
+    } else {
+        all_items.sort_by(|a, b| {
+            b.published_at
+                .cmp(&a.published_at)
+                .then_with(|| a.creator.cmp(&b.creator))
+                .then_with(|| a.slug.cmp(&b.slug))
+        });
+    }
+
     let mut results: Vec<CreationDto> = if !q_trimmed.is_empty() {
         let q_lower = q_trimmed.to_ascii_lowercase();
         let q_no_at = q_lower.trim_start_matches('@');
@@ -1105,11 +1206,7 @@ pub(crate) async fn api_discover(
             }
         }
         matched
-    } else if safety_policy.wot_ranking_enabled {
-        all_items.sort_by_key(|a| std::cmp::Reverse(a.wot_score));
-        all_items
     } else {
-        all_items.sort_by_key(|a| std::cmp::Reverse(a.published_at));
         all_items
     };
 
@@ -1121,11 +1218,89 @@ pub(crate) async fn api_discover(
         });
     }
 
-    let peers: Vec<PeerDto> = raw_peers.iter().map(peer_to_dto).collect();
+    let should_diversify = query.diversify.unwrap_or(
+        q_trimmed.is_empty() && explicit_ch_lookup.is_none() && scope != "local",
+    );
+    if should_diversify {
+        results = diversify_home_feed(results, MAX_PER_CREATOR_PER_HOME_PASS);
+    }
+
+    let total_items = results.len();
+    let effective_limit = query
+        .limit
+        .unwrap_or(DEFAULT_DISCOVER_PAGE_LIMIT)
+        .clamp(1, MAX_DISCOVER_PAGE_LIMIT);
+    let effective_offset = query.offset.min(total_items);
+    let page_end = effective_offset.saturating_add(effective_limit).min(total_items);
+    let has_more = page_end < total_items;
+
+    let top_item_keys: Vec<String> = results
+        .iter()
+        .take(DEFAULT_DISCOVER_PAGE_LIMIT)
+        .map(|i| format!("{}/{}", i.creator, i.slug))
+        .collect();
+    let paged_items: Vec<CreationDto> = results
+        .into_iter()
+        .skip(effective_offset)
+        .take(effective_limit)
+        .collect();
+
+    // Rank peers by trust + online status so million-peer gossip chatter never floods the Homepage:
+    // - `featured_peers`: strictly Subscribed / Verified `@domain` / 2-Hop WoT / LAN channels (max 12),
+    //   preventing random unsubscribed internet peers from ever dumping onto the Home strip.
+    // - `peers`: bounded to `peer_limit` (default 48) for the optional collapsible Swarm Peers drawer.
+    let mut ranked_raw_peers = raw_peers;
+    ranked_raw_peers.sort_by(|a, b| {
+        let a_sub = subs.contains(&a.channel_id);
+        let b_sub = subs.contains(&b.channel_id);
+        let a_ver = verified_domains.contains_key(&a.channel_id);
+        let b_ver = verified_domains.contains_key(&b.channel_id);
+        let a_tier = localpeer_node::discovery_source_tier(&a.source);
+        let b_tier = localpeer_node::discovery_source_tier(&b.source);
+        b.online
+            .cmp(&a.online)
+            .then_with(|| b_sub.cmp(&a_sub))
+            .then_with(|| b_ver.cmp(&a_ver))
+            .then_with(|| b_tier.cmp(&a_tier))
+            .then_with(|| b.last_seen_unix.cmp(&a.last_seen_unix))
+    });
+    let total_peer_count = ranked_raw_peers.len();
+    let featured_peers: Vec<PeerDto> = ranked_raw_peers
+        .iter()
+        .filter(|p| {
+            subs.contains(&p.channel_id)
+                || verified_domains.contains_key(&p.channel_id)
+                || two_hop_wot.contains_key(&p.channel_id)
+                || matches!(
+                    p.source.as_str(),
+                    "lan-mdns" | "bootstrap" | "subscribe" | "subscription" | "direct"
+                )
+        })
+        .take(DEFAULT_FEATURED_PEER_LIMIT)
+        .map(peer_to_dto)
+        .collect();
+
+    let effective_peer_limit = query
+        .peer_limit
+        .unwrap_or(DEFAULT_SWARM_PEER_LIMIT)
+        .min(MAX_DISCOVER_PAGE_LIMIT);
+    let peers: Vec<PeerDto> = ranked_raw_peers
+        .iter()
+        .take(effective_peer_limit)
+        .map(peer_to_dto)
+        .collect();
 
     Json(serde_json::json!({
-        "items": results,
+        "items": paged_items,
+        "total_items": total_items,
+        "offset": effective_offset,
+        "limit": effective_limit,
+        "has_more": has_more,
+        "next_offset": page_end,
+        "top_item_keys": top_item_keys,
+        "featured_peers": featured_peers,
         "peers": peers,
+        "total_peer_count": total_peer_count,
         "online_peer_count": online_peer_count,
         "class1a_search_blocked": false,
         "family_mode_enabled": safety_policy.family_mode_enabled,
@@ -2416,4 +2591,84 @@ pub(crate) struct SubscribeBody {
     /// When `true`, subscribes locally only without emitting a public `SubscribeEntry` receipt.
     #[serde(default)]
     pub(crate) private_only: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_dto(creator: &str, slug: &str, wot_score: i64) -> CreationDto {
+        CreationDto {
+            creator: creator.to_string(),
+            creator_handle: format!("@{creator}#aaaa"),
+            creator_avatar_url: None,
+            origin: "network".to_string(),
+            kind: "video".to_string(),
+            slug: slug.to_string(),
+            title: slug.to_string(),
+            description_md: String::new(),
+            tags: vec![],
+            blob: "00".repeat(32),
+            byte_len: 1024,
+            duration_ms: Some(1_000),
+            thumbnail_url: None,
+            caption_url: None,
+            chapters: vec![],
+            stream_url: String::new(),
+            renditions: vec![],
+            share_url: String::new(),
+            published_at: 1_000,
+            in_watch_later: false,
+            youtube_mirror_video_id: None,
+            member_tier_key_id: None,
+            has_member_access: true,
+            provenance_phash: None,
+            frame_phashes: vec![],
+            provenance_status: "original".to_string(),
+            provenance_original_creator: None,
+            provenance_original_slug: None,
+            remixed_from: vec![],
+            safety_blurred: false,
+            safety_labels: vec![],
+            safety_reasons: vec![],
+            is_trusted_channel: true,
+            wot_score,
+        }
+    }
+
+    #[test]
+    fn diversify_home_feed_interleaves_bulk_uploader_without_dropping_any_video() {
+        let mut sorted = Vec::new();
+        // Creator A bulk-imports 20 videos with high scores; Creators B and C have 3 videos each.
+        for i in 0..20 {
+            sorted.push(sample_dto("creator_a", &format!("a-{i}"), 1_000 - i));
+        }
+        for i in 0..3 {
+            sorted.push(sample_dto("creator_b", &format!("b-{i}"), 800 - i));
+        }
+        for i in 0..3 {
+            sorted.push(sample_dto("creator_c", &format!("c-{i}"), 700 - i));
+        }
+
+        let diversified = diversify_home_feed(sorted, 2);
+        assert_eq!(diversified.len(), 26, "must preserve 100% of items");
+
+        // First 6 slots on Page 1 must give 2 slots each to creator_a, creator_b, and creator_c!
+        let first_six_creators: Vec<&str> = diversified
+            .iter()
+            .take(6)
+            .map(|d| d.creator.as_str())
+            .collect();
+        assert_eq!(
+            first_six_creators,
+            vec![
+                "creator_a",
+                "creator_a",
+                "creator_b",
+                "creator_b",
+                "creator_c",
+                "creator_c"
+            ]
+        );
+    }
 }

@@ -189,15 +189,37 @@
           <button class="scope-pill" data-scope="subscription">Subscribed</button>
           <button class="scope-pill" data-scope="local">My Videos</button>
           <button class="btn secondary sm" id="btn-toggle-unverified" type="button" title="By default, unsolicited 0-trust anonymous internet broadcasts are quarantined out of Discover">Trusted Only ✓</button>
+          <button class="btn secondary sm" id="btn-refresh-discover" type="button" title="Manually refresh the video feed (feed never auto-jumps while you browse)">↻ Refresh</button>
         </div>
 
         <div id="class1a-deterrence-banner" class="card" style="display:none;margin-bottom:14px;border-color:rgba(251,113,133,0.6);background:rgba(251,113,133,0.08)"></div>
+        <div id="new-videos-banner" class="card" style="display:none;margin-bottom:14px;padding:10px 14px;border-color:rgba(16,185,129,0.55);background:rgba(16,185,129,0.09)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <span id="new-videos-banner-text" style="font-size:13.5px;font-weight:600;color:#34d399">New videos available</span>
+            <div class="row" style="margin-top:0;gap:8px">
+              <button class="btn sm" id="btn-apply-new-videos" type="button">↻ Show New Videos</button>
+              <button class="btn secondary sm" id="btn-dismiss-new-videos" type="button">Dismiss</button>
+            </div>
+          </div>
+        </div>
         <div id="search-banner" class="muted" style="margin-bottom:12px;display:none"></div>
         <div id="live-now-strip" class="live-strip"></div>
         <div id="online-peers-strip" class="peer-strip"></div>
         <!-- v0.6.0 Web-of-Trust Curated Links & Offline tantivy Knowledge Pack Hits -->
         <div id="wot-knowledge-results" class="card" style="display:none;margin-bottom:14px;border-color:rgba(34,211,238,0.35)"></div>
         <div id="discover-grid" class="video-grid"></div>
+        <div id="discover-pagination-bar" style="display:none;margin:18px 0 8px;text-align:center">
+          <div class="muted" id="discover-pagination-summary" style="font-size:12.5px;margin-bottom:8px"></div>
+          <button class="btn secondary" id="btn-discover-load-more" type="button">Load More Videos</button>
+        </div>
+
+        <details class="advanced" id="swarm-peers-details">
+          <summary id="swarm-peers-summary">Swarm Network Peers (0 online · 0 discovered)</summary>
+          <p class="muted" style="margin:6px 0 10px;font-size:12.5px">
+            Your Home feed above only shows channels you follow, verified domains, and LAN teammates so millions of global peers never clutter your screen. Expand here anytime to inspect active swarm peers.
+          </p>
+          <div id="swarm-peers-drawer-list" class="peer-strip"></div>
+        </details>
 
         <details class="advanced">
           <summary>Advanced: Connect directly by 64-char ChannelId or Peer Ticket</summary>

@@ -670,6 +670,7 @@ impl LocalPeerNode {
         auto_pin: bool,
     ) -> Result<SubscribeSyncSummary, NodeError> {
         self.store.subscribe(channel, auto_pin).await?;
+        self.discovery.set_channel_protected(channel, true);
 
         // Strip direct IP addresses in Privacy Mode (`relay_only`) and cache the peer's address
         // in both `memory_lookup` and `discovery` so immediately following subscription receipts,
@@ -1237,11 +1238,18 @@ impl LocalPeerNode {
         send_receipt: bool,
     ) -> Result<bool, NodeError> {
         self.store.unsubscribe_local(&channel)?;
+        self.discovery.set_channel_protected(channel, false);
         if send_receipt && channel != self.identity.channel_id() {
             let (_, synced) = self.publish_subscription_receipt(channel, false).await?;
             return Ok(synced);
         }
         Ok(false)
+    }
+
+    /// Mark or unmark `channel` as protected against public gossip/DHT LRU eviction in discovery
+    /// (used when UI routes add/remove local subscriptions directly in `ReplicaStore`).
+    pub fn set_channel_discovery_protected(&self, channel: ChannelId, protected: bool) {
+        self.discovery.set_channel_protected(channel, protected);
     }
 
     /// Pull latest verified social records (comments, likes/dislikes, thread moderation, sponsors,

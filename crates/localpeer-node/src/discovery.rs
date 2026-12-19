@@ -167,6 +167,8 @@ struct TrackedLiveStream {
 pub(crate) struct NetworkDiscoveryState {
     local_channel: ChannelId,
     public_broadcast: AtomicBool,
+    /// Explicitly subscribed or pinned channels protected from public gossip/DHT LRU eviction.
+    protected_channels: RwLock<HashSet<ChannelId>>,
     peers: RwLock<HashMap<ChannelId, DiscoveredPeer>>,
     remote_creations: RwLock<HashMap<(ChannelId, String), SignedEnvelope<CreationManifest>>>,
     live_streams: RwLock<HashMap<(ChannelId, String), TrackedLiveStream>>,
@@ -188,6 +190,7 @@ impl NetworkDiscoveryState {
         Arc::new(Self {
             local_channel,
             public_broadcast: AtomicBool::new(public_discovery),
+            protected_channels: RwLock::new(HashSet::new()),
             peers: RwLock::new(HashMap::new()),
             remote_creations: RwLock::new(HashMap::new()),
             live_streams: RwLock::new(HashMap::new()),
@@ -233,7 +236,49 @@ impl NetworkDiscoveryState {
         self.events_tx.subscribe()
     }
 
+    /// Seed the full set of subscribed/protected channels so million-peer gossip floods cannot evict them.
+    pub(crate) fn set_protected_channels(&self, channels: impl IntoIterator<Item = ChannelId>) {
+        let mut guard = self
+            .protected_channels
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+        for ch in channels {
+            if ch != self.local_channel {
+                guard.insert(ch);
+            }
+        }
+    }
+
+    /// Add or remove a single channel from eviction protection (called on subscribe / unsubscribe).
+    pub(crate) fn set_channel_protected(&self, channel: ChannelId, protected: bool) {
+        if channel == self.local_channel {
+            return;
+        }
+        let mut guard = self
+            .protected_channels
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if protected {
+            guard.insert(channel);
+        } else {
+            guard.remove(&channel);
+        }
+    }
+
+    fn is_protected(&self, channel: &ChannelId) -> bool {
+        self.protected_channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(channel)
+    }
+
     /// Record or update a discovered peer (ignores self).
+    ///
+    /// Why trust-weighted eviction (`v0.7.3` million-peer scaling):
+    /// In an open P2P network with millions of peers, unsolicited `"gossip"` and `"dht"` chatter
+    /// must never evict subscribed creators, LAN (`"lan-mdns"`) teammates, or joined `#topic` peers,
+    /// nor downgrade a peer's recorded discovery `source` to a lower-trust tier.
     pub(crate) fn upsert_peer(
         &self,
         channel_id: ChannelId,
@@ -245,16 +290,43 @@ impl NetworkDiscoveryState {
             return;
         }
         let now = unix_now();
-        let updated = {
+        let incoming_protected = self.is_protected(&channel_id);
+        let incoming_tier = discovery_source_tier(source);
+        let protected_snapshot = self
+            .protected_channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        let maybe_updated = {
             let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
             if !guard.contains_key(&channel_id) && guard.len() >= MAX_DISCOVERED_PEERS {
-                // Evict the oldest offline peer first, falling back to oldest `last_seen_unix`.
-                if let Some(evict_id) = guard
+                // Evict lowest trust tier & offline/stalest peer first; drop incoming peer if
+                // the table is already saturated purely by strictly higher-trust peers.
+                let victim = guard
                     .iter()
-                    .min_by_key(|(_, p)| (p.online, p.last_seen_unix))
-                    .map(|(k, _)| *k)
-                {
-                    guard.remove(&evict_id);
+                    .min_by_key(|(id, p)| {
+                        (
+                            protected_snapshot.contains(id),
+                            discovery_source_tier(&p.source),
+                            p.online,
+                            p.last_seen_unix,
+                        )
+                    })
+                    .map(|(k, p)| {
+                        (
+                            *k,
+                            protected_snapshot.contains(k),
+                            discovery_source_tier(&p.source),
+                        )
+                    });
+                match victim {
+                    Some((evict_id, vic_prot, vic_tier))
+                        if (incoming_protected, incoming_tier) >= (vic_prot, vic_tier) =>
+                    {
+                        guard.remove(&evict_id);
+                    }
+                    _ => return,
                 }
             }
             let entry = guard.entry(channel_id).or_insert_with(|| DiscoveredPeer {
@@ -270,17 +342,19 @@ impl NetworkDiscoveryState {
             });
             entry.online = online;
             entry.last_seen_unix = now;
-            if entry.source != "lan-mdns" || source == "lan-mdns" {
+            if incoming_tier >= discovery_source_tier(&entry.source) {
                 entry.source = source.to_string();
             }
             if addr.is_some() {
                 entry.addr = addr;
             }
-            entry.clone()
+            Some(entry.clone())
         };
-        let _ = self
-            .events_tx
-            .send(DiscoveryNotification::PeerUpdated(Box::new(updated)));
+        if let Some(updated) = maybe_updated {
+            let _ = self
+                .events_tx
+                .send(DiscoveryNotification::PeerUpdated(Box::new(updated)));
+        }
     }
 
     /// Mark a previously seen peer offline (e.g., on `NeighborDown` or mDNS expiry).
@@ -314,6 +388,13 @@ impl NetworkDiscoveryState {
         let avatar_blob = env.payload.avatar_blob;
         let incoming_seq = env.payload.seq;
         let now = unix_now();
+        let incoming_protected = self.is_protected(&env.author);
+        let incoming_tier = discovery_source_tier(source);
+        let protected_snapshot = self
+            .protected_channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let maybe_updated = {
             let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = guard.get(&env.author)
@@ -322,14 +403,32 @@ impl NetworkDiscoveryState {
             {
                 return false;
             }
-            if !guard.contains_key(&env.author)
-                && guard.len() >= MAX_DISCOVERED_PEERS
-                && let Some(evict_id) = guard
+            if !guard.contains_key(&env.author) && guard.len() >= MAX_DISCOVERED_PEERS {
+                let victim = guard
                     .iter()
-                    .min_by_key(|(_, p)| (p.online, p.last_seen_unix))
-                    .map(|(k, _)| *k)
-            {
-                guard.remove(&evict_id);
+                    .min_by_key(|(id, p)| {
+                        (
+                            protected_snapshot.contains(id),
+                            discovery_source_tier(&p.source),
+                            p.online,
+                            p.last_seen_unix,
+                        )
+                    })
+                    .map(|(k, p)| {
+                        (
+                            *k,
+                            protected_snapshot.contains(k),
+                            discovery_source_tier(&p.source),
+                        )
+                    });
+                match victim {
+                    Some((evict_id, vic_prot, vic_tier))
+                        if (incoming_protected, incoming_tier) >= (vic_prot, vic_tier) =>
+                    {
+                        guard.remove(&evict_id);
+                    }
+                    _ => return false,
+                }
             }
             let entry = guard.entry(env.author).or_insert_with(|| DiscoveredPeer {
                 channel_id: env.author,
@@ -346,6 +445,9 @@ impl NetworkDiscoveryState {
             entry.display_name = display_name;
             if avatar_blob.is_some() {
                 entry.avatar_blob = avatar_blob;
+            }
+            if incoming_tier >= discovery_source_tier(&entry.source) {
+                entry.source = source.to_string();
             }
             entry.profile_seq = incoming_seq;
             entry.online = true;
@@ -373,6 +475,24 @@ impl NetworkDiscoveryState {
         }
         self.upsert_peer(env.author, source, true, None);
         let key = (env.author, env.payload.slug.clone());
+        let incoming_protected = self.is_protected(&env.author);
+        let incoming_tier = self
+            .peer_source(&env.author)
+            .map(|s| discovery_source_tier(&s))
+            .unwrap_or_else(|| discovery_source_tier(source));
+        let protected_snapshot = self
+            .protected_channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let peer_tiers: HashMap<ChannelId, u8> = self
+            .peers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, p)| (*id, discovery_source_tier(&p.source)))
+            .collect();
+
         let changed = {
             let mut guard = self
                 .remote_creations
@@ -381,14 +501,29 @@ impl NetworkDiscoveryState {
             match guard.get(&key) {
                 Some(existing) if existing.payload.updated_at >= env.payload.updated_at => false,
                 _ => {
-                    if !guard.contains_key(&key)
-                        && guard.len() >= MAX_REMOTE_CREATIONS
-                        && let Some(oldest_key) = guard
+                    if !guard.contains_key(&key) && guard.len() >= MAX_REMOTE_CREATIONS {
+                        let victim = guard
                             .iter()
-                            .min_by_key(|(_, c)| c.payload.published_at)
-                            .map(|(k, _)| k.clone())
-                    {
-                        guard.remove(&oldest_key);
+                            .min_by_key(|((ch, _), c)| {
+                                (
+                                    protected_snapshot.contains(ch),
+                                    peer_tiers.get(ch).copied().unwrap_or(1),
+                                    c.payload.published_at,
+                                )
+                            })
+                            .map(|(k, _)| {
+                                let prot = protected_snapshot.contains(&k.0);
+                                let tier = peer_tiers.get(&k.0).copied().unwrap_or(1);
+                                (k.clone(), prot, tier)
+                            });
+                        match victim {
+                            Some((evict_key, vic_prot, vic_tier))
+                                if (incoming_protected, incoming_tier) >= (vic_prot, vic_tier) =>
+                            {
+                                guard.remove(&evict_key);
+                            }
+                            _ => return false,
+                        }
                     }
                     guard.insert(key, env.clone());
                     true
@@ -404,6 +539,11 @@ impl NetworkDiscoveryState {
     }
 
     pub(crate) fn list_peers(&self) -> Vec<DiscoveredPeer> {
+        let protected_snapshot = self
+            .protected_channels
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let mut list: Vec<DiscoveredPeer> = self
             .peers
             .read()
@@ -414,6 +554,14 @@ impl NetworkDiscoveryState {
         list.sort_by(|a, b| {
             b.online
                 .cmp(&a.online)
+                .then_with(|| {
+                    protected_snapshot
+                        .contains(&b.channel_id)
+                        .cmp(&protected_snapshot.contains(&a.channel_id))
+                })
+                .then_with(|| {
+                    discovery_source_tier(&b.source).cmp(&discovery_source_tier(&a.source))
+                })
                 .then_with(|| b.last_seen_unix.cmp(&a.last_seen_unix))
         });
         list
@@ -669,4 +817,130 @@ fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Monotonic trust/locality tier for peer discovery mechanisms (`v0.7.3` million-peer scaling).
+///
+/// Higher tiers (`4` = subscribed / bootstrap / direct; `3` = LAN mDNS; `2` = joined `#topic` shard)
+/// are protected from being overwritten or evicted by Tier `1` unsolicited global `"gossip"`/`"dht"` floods.
+pub fn discovery_source_tier(source: &str) -> u8 {
+    match source {
+        "subscribe" | "subscription" | "bootstrap" | "direct" => 4,
+        "lan-mdns" => 3,
+        s if s == "topic" || s.starts_with("topic:") => 2,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use localpeer_proto::{LicenseKind, MediaKind, SigningIdentity};
+
+    fn dummy_manifest(slug: &str, published_at: u64) -> CreationManifest {
+        CreationManifest {
+            slug: slug.to_string(),
+            kind: MediaKind::Video,
+            title: format!("Video {slug}"),
+            description_md: String::new(),
+            published_at,
+            updated_at: published_at,
+            duration_ms: Some(10_000),
+            renditions: vec![],
+            thumbnail_blob: None,
+            captions: vec![],
+            chapters: vec![],
+            tags: vec!["rust".to_string()],
+            license: LicenseKind::AllRightsReserved,
+            provenance_phash: None,
+            frame_phashes: vec![],
+            remixed_from: vec![],
+            member_tier_key_id: None,
+            youtube_mirror_video_id: None,
+        }
+    }
+
+    #[test]
+    fn trust_weighted_eviction_protects_subscribed_lan_and_topic_peers_from_gossip_flood() {
+        let self_id = SigningIdentity::from_seed([1u8; 32]).channel_id();
+        let state = NetworkDiscoveryState::new(self_id, true);
+
+        let sub_peer = SigningIdentity::from_seed([2u8; 32]).channel_id();
+        let lan_peer = SigningIdentity::from_seed([3u8; 32]).channel_id();
+        let topic_peer = SigningIdentity::from_seed([4u8; 32]).channel_id();
+
+        state.set_channel_protected(sub_peer, true);
+        state.upsert_peer(sub_peer, "subscribe", false, None);
+        state.upsert_peer(lan_peer, "lan-mdns", false, None);
+        state.upsert_peer(topic_peer, "topic:rust", false, None);
+
+        // Subsequent public gossip/DHT messages must NEVER downgrade a higher-trust discovery source.
+        state.upsert_peer(sub_peer, "gossip", true, None);
+        state.upsert_peer(lan_peer, "dht", true, None);
+        assert_eq!(state.peer_source(&sub_peer).as_deref(), Some("subscribe"));
+        assert_eq!(state.peer_source(&lan_peer).as_deref(), Some("lan-mdns"));
+
+        // Mark trusted peers offline and flood 3,000 online global-gossip strangers (exceeding MAX_DISCOVERED_PEERS = 2,048).
+        state.mark_peer_offline(&sub_peer);
+        state.mark_peer_offline(&lan_peer);
+        state.mark_peer_offline(&topic_peer);
+
+        for i in 0..3_000u32 {
+            let mut seed = [0u8; 32];
+            seed[0..4].copy_from_slice(&(i + 100).to_le_bytes());
+            let stranger = SigningIdentity::from_seed(seed).channel_id();
+            state.upsert_peer(stranger, "gossip", true, None);
+        }
+
+        let peers = state.list_peers();
+        assert_eq!(peers.len(), MAX_DISCOVERED_PEERS);
+        assert!(peers.iter().any(|p| p.channel_id == sub_peer));
+        assert!(peers.iter().any(|p| p.channel_id == lan_peer));
+        assert!(peers.iter().any(|p| p.channel_id == topic_peer));
+    }
+
+    #[test]
+    fn creation_eviction_protects_subscribed_and_lan_catalogs_against_newer_gossip_spam() {
+        let self_id = SigningIdentity::from_seed([9u8; 32]).channel_id();
+        let state = NetworkDiscoveryState::new(self_id, true);
+
+        let sub_author = SigningIdentity::from_seed([10u8; 32]);
+        let lan_author = SigningIdentity::from_seed([11u8; 32]);
+        state.set_channel_protected(sub_author.channel_id(), true);
+        state.upsert_peer(sub_author.channel_id(), "subscribe", true, None);
+        state.upsert_peer(lan_author.channel_id(), "lan-mdns", true, None);
+
+        let old_sub_video =
+            SignedEnvelope::sign(&sub_author, 1_000, dummy_manifest("sub-ep1", 1_000)).unwrap();
+        let old_lan_video =
+            SignedEnvelope::sign(&lan_author, 1_001, dummy_manifest("lan-ep1", 1_001)).unwrap();
+        assert!(state.ingest_creation(old_sub_video, "gossip"));
+        assert!(state.ingest_creation(old_lan_video, "gossip"));
+
+        // Flood MAX_REMOTE_CREATIONS + 400 brand-new creations from an unsubscribed gossip burner key.
+        let spam_author = SigningIdentity::from_seed([99u8; 32]);
+        for i in 0..(MAX_REMOTE_CREATIONS + 400) {
+            let ts = 2_000_000 + i as u64;
+            let env = SignedEnvelope::sign(
+                &spam_author,
+                ts,
+                dummy_manifest(&format!("spam-{i}"), ts),
+            )
+            .unwrap();
+            state.ingest_creation(env, "gossip");
+        }
+
+        let creations = state.list_creations();
+        assert_eq!(creations.len(), MAX_REMOTE_CREATIONS);
+        assert!(
+            creations
+                .iter()
+                .any(|c| c.author == sub_author.channel_id() && c.payload.slug == "sub-ep1")
+        );
+        assert!(
+            creations
+                .iter()
+                .any(|c| c.author == lan_author.channel_id() && c.payload.slug == "lan-ep1")
+        );
+    }
 }

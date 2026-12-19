@@ -1905,3 +1905,137 @@ async fn zero_custody_illegal_content_block_purge_report_class1a_search_and_zero
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
 }
+
+#[tokio::test]
+async fn calm_homepage_pagination_scoped_peers_and_no_auto_refresh_flicker() {
+    // 1. Static UI & CSP regression check:
+    //    - Verify `app.js` no longer runs the old 5-second `refreshDiscover(false)` DOM-wipe timer.
+    //    - Verify quiet background update banner (`checkDiscoverUpdatesQuietly`, `new-videos-banner`),
+    //      manual refresh (`btn-refresh-discover`), pagination (`btn-discover-load-more`), and
+    //      collapsed swarm peers drawer (`swarm-peers-details`) are wired with zero inline `onclick=`.
+    let app_js = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/ui/assets/app.js"
+    ))
+    .expect("read ui/assets/app.js");
+    let index_html = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/ui/index.html"
+    ))
+    .expect("read ui/index.html");
+
+    assert!(
+        !app_js.contains("}, 5000);"),
+        "Homepage must not run a 5-second auto-refresh loop that rebuilds the Discover grid DOM"
+    );
+    assert!(app_js.contains("checkDiscoverUpdatesQuietly"));
+    assert!(app_js.contains("DISCOVER_PAGE_SIZE = 24"));
+    assert!(index_html.contains("id=\"new-videos-banner\""));
+    assert!(index_html.contains("id=\"btn-refresh-discover\""));
+    assert!(index_html.contains("id=\"btn-discover-load-more\""));
+    assert!(index_html.contains("id=\"swarm-peers-details\""));
+    assert!(
+        !index_html.to_ascii_lowercase().contains("onclick="),
+        "ui/index.html must remain 100% free of inline onclick= attributes for strict CSP"
+    );
+
+    // 2. Live `/api/discover` pagination (`limit`, `offset`, `has_more`, `next_offset`, `total_items`)
+    //    and scoped `featured_peers` verification (100% offline):
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        relay: RelaySetting::Disabled,
+        enable_mdns: false,
+        enable_mainline_dht: false,
+        public_discovery: false,
+        unknown_key_pow_bits: 0,
+        ..NodeConfig::default()
+    };
+    let daemon = LocalDaemon::start("paged-studio".to_string(), cfg)
+        .await
+        .expect("start daemon");
+    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+    let (addr, handle) =
+        localpeer_app::serve_local_shell_with_shutdown(daemon, 0, Some(shutdown_tx.clone()))
+            .await
+            .expect("serve shell");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    for idx in 1..=5 {
+        let fpath = dir.path().join(format!("clip_{idx}.mp4"));
+        std::fs::write(&fpath, format!("0000ftypisom-paged-clip-{idx}").as_bytes()).unwrap();
+        let resp = client
+            .post(format!("{base}/api/publish"))
+            .json(&serde_json::json!({
+                "file_path": fpath.to_string_lossy(),
+                "title": format!("Paged Clip {idx}"),
+                "description_md": "Pagination test clip",
+                "tags": ["rust"]
+            }))
+            .send()
+            .await
+            .expect("publish clip");
+        assert!(resp.status().is_success());
+    }
+
+    let p1: serde_json::Value = client
+        .get(format!("{base}/api/discover?limit=2&offset=0"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p1["total_items"], 5);
+    assert_eq!(p1["limit"], 2);
+    assert_eq!(p1["offset"], 0);
+    assert_eq!(p1["has_more"], true);
+    assert_eq!(p1["next_offset"], 2);
+    assert_eq!(p1["items"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(p1["top_item_keys"].as_array().map(|a| a.len()), Some(5));
+    assert_eq!(
+        p1["featured_peers"].as_array().map(|a| a.len()),
+        Some(0),
+        "unsubscribed/unverified peers must never dump onto Homepage featured_peers"
+    );
+
+    let p2: serde_json::Value = client
+        .get(format!("{base}/api/discover?limit=2&offset=2"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p2["has_more"], true);
+    assert_eq!(p2["next_offset"], 4);
+    assert_eq!(p2["items"].as_array().map(|a| a.len()), Some(2));
+
+    let p3: serde_json::Value = client
+        .get(format!("{base}/api/discover?limit=2&offset=4"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(p3["has_more"], false);
+    assert_eq!(p3["next_offset"], 5);
+    assert_eq!(p3["items"].as_array().map(|a| a.len()), Some(1));
+
+    let mut seen_slugs = std::collections::HashSet::new();
+    for page in [&p1, &p2, &p3] {
+        for item in page["items"].as_array().unwrap() {
+            let slug = item["slug"].as_str().unwrap().to_string();
+            assert!(
+                seen_slugs.insert(slug),
+                "paginated slices must be 100% duplicate-free across offsets"
+            );
+        }
+    }
+    assert_eq!(seen_slugs.len(), 5);
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+}

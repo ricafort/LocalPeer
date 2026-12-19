@@ -261,6 +261,9 @@ impl LocalPeerNode {
                 .unwrap_or(config.public_discovery)
         };
         let discovery = NetworkDiscoveryState::new(local_channel, effective_public_discovery);
+        if let Ok(initial_subs) = store.list_subscriptions().await {
+            discovery.set_protected_channels(initial_subs);
+        }
         let bytes_fetched = Arc::new(AtomicU64::new(0));
         let blobs_fetched = Arc::new(AtomicU64::new(0));
 

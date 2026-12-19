@@ -46,7 +46,8 @@ pub use dht_directory::{
 };
 pub use discovery::{
     DiscoveredPeer, DiscoveredPeerSummary, DiscoveryGossipMessage, DiscoveryNotification,
-    LiveStreamSnapshot, global_directory_topic_id, normalize_topic_tag, tag_topic_id,
+    LiveStreamSnapshot, discovery_source_tier, global_directory_topic_id, normalize_topic_tag,
+    tag_topic_id,
 };
 pub use gateway::HttpRangeGateway;
 pub use live::{ChunkedBlobLive, verify_release_artifact};
