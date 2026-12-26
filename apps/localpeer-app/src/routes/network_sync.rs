@@ -778,18 +778,23 @@ pub(crate) async fn api_submit_dispute(
             .into_response();
     }
 
-    match state.daemon.node().submit_dispute_notice(
-        target_creator,
-        target_blob,
-        body.target_slug.trim().to_string(),
-        claimant_name,
-        claimant_contact,
-        claim_summary,
-        evidence_url,
-    ) {
-        Ok((id, _)) => (
+    match state
+        .daemon
+        .node()
+        .submit_dispute_notice(
+            target_creator,
+            target_blob,
+            body.target_slug.trim().to_string(),
+            claimant_name,
+            claimant_contact,
+            claim_summary,
+            evidence_url,
+        )
+        .await
+    {
+        Ok((id, _, delivered)) => (
             StatusCode::OK,
-            Json(serde_json::json!({ "dispute_id": id.to_hex() })),
+            Json(serde_json::json!({ "dispute_id": id.to_hex(), "delivered": delivered })),
         )
             .into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),

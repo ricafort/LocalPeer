@@ -52,9 +52,12 @@ pub use discovery::{
 pub use gateway::HttpRangeGateway;
 pub use live::{ChunkedBlobLive, verify_release_artifact};
 pub use membership::{
-    decrypt_member_blob, encrypt_member_blob, issue_membership_pass, unseal_membership_pass,
+    LPENC1_DEFAULT_CHUNK_SIZE, LPENC1_HEADER_LEN, LPENC1_MAGIC, LPENC1_MAX_CHUNK_SIZE,
+    LPENC1_MIN_CHUNK_SIZE, LPENC1_TAG_LEN, Lpenc1Header, decrypt_lpenc1_chunk,
+    decrypt_lpenc1_slice, decrypt_member_blob, encrypt_file_to_lpenc1, encrypt_lpenc1_chunk,
+    encrypt_member_blob, issue_membership_pass, unseal_membership_pass,
 };
-pub use node::{ActiveLiveSession, LocalPeerNode, SubscribeSyncSummary};
+pub use node::{ActiveLiveSession, LocalPeerNode, MemberStreamInfo, SubscribeSyncSummary};
 pub use pkarr_dht::{
     MAX_PKARR_BEP44_BYTES, PkarrChannelPointer, build_signed_pkarr_packet,
     validate_for_subscriber_republish, verify_and_parse_pkarr_packet,

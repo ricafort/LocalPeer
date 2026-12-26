@@ -52,6 +52,17 @@ use super::{
     parse_peer_target, pull_peer_metadata_into_discovery, run_discovery_gossip_loop, unix_now,
 };
 
+/// Summary returned by `LocalPeerNode::inspect_member_blob` for O(1)-RAM HTTP `206` streaming.
+#[derive(Clone, Debug)]
+pub struct MemberStreamInfo {
+    /// Total decrypted plaintext length in bytes.
+    pub total_len: u64,
+    /// Up to the first 4 KiB of decrypted plaintext (sufficient for MIME sniffing).
+    pub probe_prefix: Vec<u8>,
+    /// `true` when backed by random-access chunked `LPENC1` framing.
+    pub is_chunked: bool,
+}
+
 impl LocalPeerNode {
     /// Encrypt a local media file with the creator's `XChaCha20-Poly1305` `tier_id` key, store
     /// the ciphertext blob in `iroh-blobs`, and publish a members-only `CreationManifest`.
@@ -83,23 +94,57 @@ impl LocalPeerNode {
 
         let abs_media = std::path::absolute(file_path)
             .map_err(|e| NodeError::Storage(format!("resolve member media path: {e}")))?;
-        let plaintext = tokio::fs::read(&abs_media)
-            .await
-            .map_err(|e| NodeError::Storage(format!("read member media file: {e}")))?;
         let rand32 = crate::iroh_secret_key_random();
-        let mut nonce = [0u8; 24];
-        nonce.copy_from_slice(&rand32[..24]);
-        let sealed = crate::encrypt_member_blob(&tier_key, nonce, &plaintext)?;
-        let byte_len = sealed.len() as u64;
+        let mut base_nonce = [0u8; 16];
+        base_nonce.copy_from_slice(&rand32[..16]);
 
-        let tag_info = self
-            .blobs
-            .blobs()
-            .add_slice(&sealed)
-            .with_tag()
+        // Stream-encrypt into a temporary `LPENC1` chunked AEAD container in O(1) RAM so
+        // multi-GB 4K supporter videos never buffer into heap memory during publish or seeking.
+        let uploads_dir = self.config.data_dir.join("uploads");
+        tokio::fs::create_dir_all(&uploads_dir)
             .await
-            .map_err(|e| NodeError::Storage(format!("store encrypted member blob: {e}")))?;
-        let blob_hash = BlobHash::from_bytes(*tag_info.hash.as_bytes());
+            .map_err(|e| NodeError::Storage(format!("create uploads dir: {e}")))?;
+        let tmp_seq = {
+            let mut r = [0u8; 8];
+            r.copy_from_slice(&rand32[16..24]);
+            u64::from_le_bytes(r)
+        };
+        let tmp_sealed = uploads_dir.join(format!(".lpenc1-{}-{tmp_seq:016x}.bin", std::process::id()));
+        let encrypt_res = crate::encrypt_file_to_lpenc1(
+            &abs_media,
+            &tmp_sealed,
+            &tier_key,
+            base_nonce,
+            crate::LPENC1_DEFAULT_CHUNK_SIZE,
+        )
+        .await;
+        if let Err(err) = encrypt_res {
+            let _ = tokio::fs::remove_file(&tmp_sealed).await;
+            return Err(err);
+        }
+
+        let import_res = async {
+            let abs_sealed = std::path::absolute(&tmp_sealed)
+                .map_err(|e| NodeError::Storage(format!("resolve sealed member path: {e}")))?;
+            let meta = tokio::fs::metadata(&abs_sealed)
+                .await
+                .map_err(|e| NodeError::Storage(format!("stat sealed member file: {e}")))?;
+            let tag_info = self
+                .blobs
+                .blobs()
+                .add_path(&abs_sealed)
+                .with_tag()
+                .await
+                .map_err(|e| NodeError::Storage(format!("store encrypted member blob: {e:#}")))?;
+            Ok::<(BlobHash, u64), NodeError>((
+                BlobHash::from_bytes(*tag_info.hash.as_bytes()),
+                meta.len(),
+            ))
+        }
+        .await;
+        // Always delete the temporary encrypted staging file regardless of import outcome.
+        let _ = tokio::fs::remove_file(&tmp_sealed).await;
+        let (blob_hash, byte_len) = import_res?;
 
         let thumbnail_blob = if let Some(tp) = thumbnail_path {
             let abs_tp = std::path::absolute(tp)
@@ -248,6 +293,262 @@ impl LocalPeerNode {
         crate::unseal_membership_pass(&self.identity, &pass, unix_now()).is_ok()
     }
 
+    /// Resolve the 32-byte `XChaCha20-Poly1305` tier key for `(creator, tier_id)` using either
+    /// the creator's own local store or this viewer's verified, unexpired `MembershipPass`.
+    pub fn resolve_member_tier_key(
+        &self,
+        creator: ChannelId,
+        tier_id: &str,
+    ) -> Result<[u8; 32], NodeError> {
+        if creator == self.identity.channel_id() {
+            self.store
+                .get_tier_key(&creator, tier_id)?
+                .ok_or_else(|| NodeError::NotFound(format!("tier key '{tier_id}' not found")))
+        } else {
+            let pass = self
+                .store
+                .get_membership_pass(&creator, tier_id, &self.identity.channel_id())?
+                .ok_or_else(|| {
+                    NodeError::NotFound("membership pass required to unlock this video".to_string())
+                })?;
+            crate::unseal_membership_pass(&self.identity, &pass, unix_now())
+        }
+    }
+
+    /// Inspect an encrypted members-only blob in O(1) RAM (decrypting only chunk 0's first
+    /// 4 KiB for MIME sniffing when encoded as `LPENC1`; falling back cleanly for legacy blobs).
+    pub async fn inspect_member_blob(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        tier_id: &str,
+    ) -> Result<MemberStreamInfo, NodeError> {
+        let tier_key = self.resolve_member_tier_key(creator, tier_id)?;
+        self.ensure_blob_available(creator, blob).await?;
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+
+        let mut reader = self.blobs.blobs().reader(iroh_hash);
+        let mut hdr_buf = [0u8; crate::LPENC1_HEADER_LEN];
+        let is_lpenc1_header = {
+            use tokio::io::AsyncReadExt;
+            match reader.read_exact(&mut hdr_buf).await {
+                Ok(_) if &hdr_buf[0..6] == crate::LPENC1_MAGIC => {
+                    crate::Lpenc1Header::parse(&hdr_buf).ok()
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(header) = is_lpenc1_header {
+            use tokio::io::{AsyncReadExt, AsyncSeekExt};
+            let expected_sealed = header
+                .expected_sealed_len()
+                .ok_or_else(|| NodeError::Storage("LPENC1 sealed length overflow".to_string()))?;
+            let actual_sealed = match self.blobs.blobs().status(iroh_hash).await {
+                Ok(iroh_blobs::api::blobs::BlobStatus::Complete { size }) => size,
+                Ok(_) => {
+                    return Err(NodeError::Storage(
+                        "encrypted member blob is not complete locally".to_string(),
+                    ));
+                }
+                Err(e) => {
+                    return Err(NodeError::Storage(format!(
+                        "stat encrypted member blob: {e}"
+                    )));
+                }
+            };
+            if actual_sealed != expected_sealed {
+                return Err(NodeError::Storage(format!(
+                    "LPENC1 container length mismatch: expected {expected_sealed}, got {actual_sealed}"
+                )));
+            }
+            let chunk0_offset = header
+                .chunk_sealed_offset(0)
+                .ok_or_else(|| NodeError::Storage("LPENC1 missing chunk 0".to_string()))?;
+            let chunk0_pt = header
+                .chunk_plaintext_len(0)
+                .ok_or_else(|| NodeError::Storage("LPENC1 missing chunk 0 length".to_string()))?;
+            let chunk0_ct = chunk0_pt.saturating_add(crate::LPENC1_TAG_LEN);
+            reader
+                .seek(std::io::SeekFrom::Start(chunk0_offset))
+                .await
+                .map_err(|e| NodeError::Storage(format!("seek LPENC1 chunk 0: {e}")))?;
+            let mut sealed_chunk0 = vec![0u8; chunk0_ct];
+            reader
+                .read_exact(&mut sealed_chunk0)
+                .await
+                .map_err(|e| NodeError::Storage(format!("read LPENC1 chunk 0: {e}")))?;
+            let is_final = header.chunk_count() == 1;
+            let dec0 = crate::decrypt_lpenc1_chunk(&tier_key, &header, 0, is_final, &sealed_chunk0)?;
+            let probe_len = dec0.len().min(4096);
+            return Ok(MemberStreamInfo {
+                total_len: header.plaintext_len,
+                probe_prefix: dec0[..probe_len].to_vec(),
+                is_chunked: true,
+            });
+        }
+
+        // Legacy single-shot blob fallback.
+        let sealed = self
+            .blobs
+            .blobs()
+            .get_bytes(iroh_hash)
+            .await
+            .map_err(|e| NodeError::Storage(format!("read encrypted member blob: {e}")))?;
+        let plaintext = crate::decrypt_member_blob(&tier_key, &sealed)?;
+        let probe_len = plaintext.len().min(4096);
+        Ok(MemberStreamInfo {
+            total_len: plaintext.len() as u64,
+            probe_prefix: plaintext[..probe_len].to_vec(),
+            is_chunked: false,
+        })
+    }
+
+    /// Stream decrypted plaintext bytes for inclusive byte range `[start..=end_inclusive]` over
+    /// a bounded `mpsc` channel (capacity 4 -> max ~1 MiB in-flight RAM for `LPENC1` blobs).
+    pub async fn stream_decrypted_member_range(
+        &self,
+        creator: ChannelId,
+        blob: BlobHash,
+        tier_id: &str,
+        start: u64,
+        end_inclusive: u64,
+    ) -> Result<tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>, NodeError> {
+        let tier_key = self.resolve_member_tier_key(creator, tier_id)?;
+        if end_inclusive < start {
+            return Err(NodeError::Storage("invalid decrypted byte range".to_string()));
+        }
+        self.ensure_blob_available(creator, blob).await?;
+        let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
+        let blobs = self.blobs.clone();
+
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncSeekExt};
+            let mut reader = blobs.blobs().reader(iroh_hash);
+            let mut hdr_buf = [0u8; crate::LPENC1_HEADER_LEN];
+            let lpenc1 = match reader.read_exact(&mut hdr_buf).await {
+                Ok(_) if &hdr_buf[0..6] == crate::LPENC1_MAGIC => {
+                    crate::Lpenc1Header::parse(&hdr_buf).ok()
+                }
+                _ => None,
+            };
+
+            if let Some(header) = lpenc1 {
+                if header.plaintext_len == 0 || end_inclusive >= header.plaintext_len {
+                    let _ = tx
+                        .send(Err(NodeError::Storage(
+                            "requested LPENC1 byte range exceeds plaintext length".to_string(),
+                        )))
+                        .await;
+                    return;
+                }
+                let chunk_sz = u64::from(header.chunk_size);
+                let first_chunk = start / chunk_sz;
+                let last_chunk = end_inclusive / chunk_sz;
+                let total_chunks = header.chunk_count();
+                let Some(seek_pos) = header.chunk_sealed_offset(first_chunk) else {
+                    let _ = tx
+                        .send(Err(NodeError::Storage("LPENC1 chunk offset overflow".to_string())))
+                        .await;
+                    return;
+                };
+                if let Err(e) = reader.seek(std::io::SeekFrom::Start(seek_pos)).await {
+                    let _ = tx
+                        .send(Err(NodeError::Storage(format!("seek LPENC1 chunk: {e}"))))
+                        .await;
+                    return;
+                }
+                for chunk_idx in first_chunk..=last_chunk {
+                    let Some(pt_len) = header.chunk_plaintext_len(chunk_idx) else {
+                        let _ = tx
+                            .send(Err(NodeError::Storage("LPENC1 chunk index overflow".to_string())))
+                            .await;
+                        return;
+                    };
+                    let ct_len = pt_len.saturating_add(crate::LPENC1_TAG_LEN);
+                    let mut sealed_chunk = vec![0u8; ct_len];
+                    if let Err(e) = reader.read_exact(&mut sealed_chunk).await {
+                        let _ = tx
+                            .send(Err(NodeError::Storage(format!("read LPENC1 chunk: {e}"))))
+                            .await;
+                        return;
+                    }
+                    let is_final = chunk_idx + 1 == total_chunks;
+                    let dec = match crate::decrypt_lpenc1_chunk(
+                        &tier_key,
+                        &header,
+                        chunk_idx,
+                        is_final,
+                        &sealed_chunk,
+                    ) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            let _ = tx.send(Err(e)).await;
+                            return;
+                        }
+                    };
+                    let chunk_pt_start = chunk_idx * chunk_sz;
+                    let slice_start = if chunk_idx == first_chunk {
+                        (start - chunk_pt_start) as usize
+                    } else {
+                        0
+                    };
+                    let slice_end_excl = if chunk_idx == last_chunk {
+                        ((end_inclusive - chunk_pt_start) + 1) as usize
+                    } else {
+                        dec.len()
+                    };
+                    if tx
+                        .send(Ok(Bytes::copy_from_slice(&dec[slice_start..slice_end_excl])))
+                        .await
+                        .is_err()
+                    {
+                        // HTTP client disconnected mid-stream; stop reading & decrypting immediately.
+                        return;
+                    }
+                }
+                return;
+            }
+
+            // Legacy single-shot blob fallback: stream the requested slice in 256 KiB chunks.
+            let sealed = match blobs.blobs().get_bytes(iroh_hash).await {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = tx
+                        .send(Err(NodeError::Storage(format!(
+                            "read encrypted member blob: {e}"
+                        ))))
+                        .await;
+                    return;
+                }
+            };
+            let plaintext = match crate::decrypt_member_blob(&tier_key, &sealed) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = tx.send(Err(e)).await;
+                    return;
+                }
+            };
+            if end_inclusive as usize >= plaintext.len() {
+                let _ = tx
+                    .send(Err(NodeError::Storage(
+                        "requested legacy member byte range out of bounds".to_string(),
+                    )))
+                    .await;
+                return;
+            }
+            let slice = &plaintext[start as usize..=end_inclusive as usize];
+            for part in slice.chunks(crate::LPENC1_DEFAULT_CHUNK_SIZE as usize) {
+                if tx.send(Ok(Bytes::copy_from_slice(part))).await.is_err() {
+                    return;
+                }
+            }
+        });
+
+        Ok(rx)
+    }
+
     /// Fetch an encrypted member-only blob over P2P (if remote) and decrypt it using either the
     /// creator's own local tier key or this viewer's verified `MembershipPass`.
     pub async fn read_decrypted_member_blob(
@@ -256,19 +557,7 @@ impl LocalPeerNode {
         blob: BlobHash,
         tier_id: &str,
     ) -> Result<Vec<u8>, NodeError> {
-        let tier_key = if creator == self.identity.channel_id() {
-            self.store
-                .get_tier_key(&creator, tier_id)?
-                .ok_or_else(|| NodeError::NotFound(format!("tier key '{tier_id}' not found")))?
-        } else {
-            let pass = self
-                .store
-                .get_membership_pass(&creator, tier_id, &self.identity.channel_id())?
-                .ok_or_else(|| {
-                    NodeError::NotFound("membership pass required to unlock this video".to_string())
-                })?;
-            crate::unseal_membership_pass(&self.identity, &pass, unix_now())?
-        };
+        let tier_key = self.resolve_member_tier_key(creator, tier_id)?;
 
         self.ensure_blob_available(creator, blob).await?;
         let iroh_hash = iroh_blobs::Hash::from_bytes(*blob.as_bytes());
@@ -943,9 +1232,11 @@ impl LocalPeerNode {
         Ok(env)
     }
 
-    /// Sign and store a human-to-human `DisputeNotice` (never triggers automated bans or strikes).
+    /// Sign, mine micro-PoW (for remote creators), store locally, and push a human-to-human
+    /// `DisputeNotice` directly to `target_creator`'s Studio Inbox over `LOCALPEER_SYNC_ALPN`
+    /// (queued in the offline outbox if `target_creator` is currently unreachable).
     #[allow(clippy::too_many_arguments)]
-    pub fn submit_dispute_notice(
+    pub async fn submit_dispute_notice(
         &self,
         target_creator: ChannelId,
         target_blob: BlobHash,
@@ -954,18 +1245,39 @@ impl LocalPeerNode {
         claimant_contact: String,
         claim_summary: String,
         evidence_url: Option<String>,
-    ) -> Result<(BlobHash, SignedEnvelope<DisputeNotice>), NodeError> {
-        let notice = DisputeNotice {
+    ) -> Result<(BlobHash, SignedEnvelope<DisputeNotice>, bool), NodeError> {
+        let is_local = target_creator == self.identity.channel_id();
+        let pow_bits = if is_local {
+            0
+        } else {
+            self.config.unknown_key_pow_bits
+        };
+        let mut notice = DisputeNotice {
             target_blob,
             target_slug,
             claimant_name,
             claimant_contact,
             claim_summary,
             evidence_url,
+            target_creator: Some(target_creator),
+            pow: None,
         };
+        if pow_bits > 0 {
+            let binding = notice.pow_binding_bytes(&self.channel_id())?;
+            let stamp = tokio::task::spawn_blocking(move || compute_pow(&binding, pow_bits))
+                .await
+                .map_err(|e| NodeError::Storage(format!("dispute pow task join: {e}")))??;
+            notice.pow = Some(stamp);
+        }
         let env = SignedEnvelope::sign(&self.identity, unix_now(), notice)?;
         let id = self.store.put_dispute_notice(&target_creator, env.clone())?;
-        Ok((id, env))
+        if is_local {
+            return Ok((id, env, true));
+        }
+        let delivered = self
+            .push_social_record_or_queue(target_creator, SyncRecord::DisputeNotice(env.clone()))
+            .await;
+        Ok((id, env, delivered))
     }
 
     /// List all verified `DisputeNotice` entries addressed to this channel.

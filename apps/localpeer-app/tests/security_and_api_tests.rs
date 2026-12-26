@@ -2276,3 +2276,94 @@ async fn zero_install_public_base_url_upgrades_public_share_urls_and_skips_membe
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
 }
+
+#[tokio::test]
+async fn member_stream_supports_lpenc1_chunk_crossing_http206_and_416() {
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "vipstreamcreator".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+
+    // 600 KiB synthetic MP4 spanning 3 `LPENC1` chunks (256 KiB each).
+    let mut member_bytes = vec![0u8; 600 * 1024];
+    member_bytes[4..8].copy_from_slice(b"ftyp");
+    for (i, b) in member_bytes.iter_mut().enumerate().skip(16) {
+        *b = (i.wrapping_mul(29) % 256) as u8;
+    }
+    let media_path = dir.path().join("vip-seek.mp4");
+    std::fs::write(&media_path, &member_bytes).unwrap();
+
+    let env = daemon
+        .node()
+        .publish_member_only_media(
+            &media_path,
+            None,
+            None,
+            "VIP Seekable 4K Test".to_string(),
+            "Chunked LPENC1 streaming".to_string(),
+            localpeer_proto::MediaKind::Video,
+            vec!["vip".to_string()],
+            None,
+            vec![],
+            "vip".to_string(),
+        )
+        .await
+        .expect("publish LPENC1 member video");
+    let creator_hex = daemon.node().channel_id().to_hex();
+    let blob_hex = env.payload.renditions[0].blob.to_hex();
+
+    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+    let (addr, handle) = serve_local_shell_with_shutdown(daemon, 0, Some(shutdown_tx.clone()))
+        .await
+        .expect("serve local shell");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+    let url = format!("{base}/api/member-stream/{creator_hex}/{blob_hex}/vip");
+
+    // 1. Mid-file Range crossing chunk 0 -> chunk 1 -> chunk 2 returns exact 206 bytes.
+    let start = 256 * 1024 - 19;
+    let end = 512 * 1024 + 55;
+    let r206 = client
+        .get(&url)
+        .header("Range", format!("bytes={start}-{end}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r206.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        r206.headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok()),
+        Some(format!("bytes {start}-{end}/{}", member_bytes.len()).as_str())
+    );
+    assert_eq!(
+        r206.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("video/mp4")
+    );
+    let body = r206.bytes().await.unwrap();
+    assert_eq!(body.as_ref(), &member_bytes[start..=end]);
+
+    // 2. Out-of-bounds Range returns 416 Range Not Satisfiable.
+    let r416 = client
+        .get(&url)
+        .header("Range", format!("bytes={}-", member_bytes.len() + 100))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r416.status(), reqwest::StatusCode::RANGE_NOT_SATISFIABLE);
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+}

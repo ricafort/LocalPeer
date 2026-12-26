@@ -53,6 +53,8 @@ mod live;
 mod publishing;
 mod safety_wot;
 
+pub use publishing::MemberStreamInfo;
+
 /// Active local broadcast session metadata exposed to Studio & OBS RTMP ingest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActiveLiveSession {
@@ -221,9 +223,11 @@ impl LocalPeerNode {
             None
         };
 
+        let local_channel = identity.channel_id();
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let (boost_tx, _) = broadcast::channel::<SignedBoost>(128);
         let sync_handler = LocalPeerSyncHandler::new(
+            local_channel,
             store.clone(),
             config.unknown_key_pow_bits,
             boost_tx.clone(),
@@ -247,7 +251,6 @@ impl LocalPeerNode {
             .accept(LOCALPEER_SYNC_ALPN, sync_handler)
             .spawn();
 
-        let local_channel = identity.channel_id();
         // Restore persisted `public_discovery` preference across restarts (while honoring
         // explicit `--private-channel` CLI override when `config.public_discovery` is false).
         let effective_public_discovery = if !config.public_discovery {

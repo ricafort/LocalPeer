@@ -1319,7 +1319,7 @@ impl LocalPeerNode {
     /// `target` over `LOCALPEER_SYNC_ALPN` using relay-safe peer resolution and generous timeouts
     /// in Privacy Mode (`relay_only`). If `target` is currently unreachable, durably enqueues the
     /// record in SQLite `pending_social_outbox` for automatic background retry.
-    async fn push_social_record_or_queue(&self, target: ChannelId, record: SyncRecord) -> bool {
+    pub(super) async fn push_social_record_or_queue(&self, target: ChannelId, record: SyncRecord) -> bool {
         if self.config.relay_only {
             let _ = tokio::time::timeout(Duration::from_secs(3), self.endpoint.online()).await;
         }

@@ -2208,8 +2208,9 @@ pub(crate) fn sniff_member_media_mime(bytes: &[u8]) -> &'static str {
     "video/mp4"
 }
 
-/// Decrypts an `XChaCha20-Poly1305` members-only blob locally and streams it with HTTP `206`
-/// byte-range support so `<video>` seeks smoothly (0% platform cut, zero cloud DRM servers).
+/// Decrypts an `XChaCha20-Poly1305` members-only blob in O(1) RAM using `LPENC1` chunked
+/// streaming and serves HTTP `206 Partial Content` byte ranges so multi-GB 4K supporter videos
+/// seek smoothly (0% platform cut, zero cloud DRM servers).
 pub(crate) async fn api_member_stream(
     State(state): State<Arc<UiState>>,
     Path((creator_hex, blob_hex, tier_id)): Path<(String, String, String)>,
@@ -2221,61 +2222,109 @@ pub(crate) async fn api_member_stream(
     let Ok(blob) = BlobHash::from_hex(blob_hex.trim()) else {
         return (StatusCode::BAD_REQUEST, "invalid blob hex").into_response();
     };
-    let plaintext = match state
+    let tier = tier_id.trim();
+    let info = match state
         .daemon
         .node()
-        .read_decrypted_member_blob(creator, blob, tier_id.trim())
+        .inspect_member_blob(creator, blob, tier)
         .await
     {
-        Ok(bytes) => bytes,
+        Ok(i) => i,
         Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
     };
 
-    let content_type = sniff_member_media_mime(&plaintext);
-    let total = plaintext.len();
+    let content_type = sniff_member_media_mime(&info.probe_prefix);
+    let total = info.total_len;
     if total == 0 {
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_TYPE, content_type)
             .header(header::CONTENT_LENGTH, "0")
             .body(Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
 
-    // Parse optional `Range: bytes=start-end` header for smooth seeking inside decrypted videos.
+    // Parse optional single `Range: bytes=start-end` header against total decrypted length.
+    let mut is_partial = false;
+    let mut start = 0u64;
+    let mut end = total - 1;
     if let Some(raw_range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok())
         && let Some(spec) = raw_range.trim().strip_prefix("bytes=")
         && let Some((raw_s, raw_e)) = spec.split(',').next().and_then(|f| f.trim().split_once('-'))
-        && let Ok(start) = raw_s.parse::<usize>()
-        && start < total
     {
-        let end = if raw_e.is_empty() {
-            total - 1
-        } else {
-            raw_e.parse::<usize>().unwrap_or(total - 1).min(total - 1)
-        };
-        if end >= start {
-            let slice = plaintext[start..=end].to_vec();
-            return Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CONTENT_TYPE, content_type)
-                .header(header::CONTENT_LENGTH, slice.len().to_string())
-                .header(
-                    header::CONTENT_RANGE,
-                    format!("bytes {start}-{end}/{total}"),
-                )
-                .body(Body::from(slice))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        let parsed_s = raw_s.trim().parse::<u64>();
+        match parsed_s {
+            Ok(s) if s < total => {
+                let e = if raw_e.trim().is_empty() {
+                    total - 1
+                } else {
+                    match raw_e.trim().parse::<u64>() {
+                        Ok(val) => val.min(total - 1),
+                        Err(_) => {
+                            return Response::builder()
+                                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                                .body(Body::empty())
+                                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                        }
+                    }
+                };
+                if e < s {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                        .body(Body::empty())
+                        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+                is_partial = true;
+                start = s;
+                end = e;
+            }
+            _ => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
         }
     }
 
-    Response::builder()
-        .status(StatusCode::OK)
+    let rx = match state
+        .daemon
+        .node()
+        .stream_decrypted_member_range(creator, blob, tier, start, end)
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::FORBIDDEN, e.to_string()).into_response(),
+    };
+
+    let content_len = end - start + 1;
+    let body_stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|item| (item.map_err(|e| std::io::Error::other(e.to_string())), rx))
+    });
+
+    let mut builder = Response::builder()
+        .status(if is_partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, total.to_string())
-        .body(Body::from(plaintext))
+        .header(header::CONTENT_LENGTH, content_len.to_string());
+    if is_partial {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total}"),
+        );
+    }
+    builder
+        .body(Body::from_stream(body_stream))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 

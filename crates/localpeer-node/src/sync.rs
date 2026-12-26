@@ -12,9 +12,9 @@ use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh_gossip::TopicId;
 use localpeer_proto::{
-    ChannelId, ChannelProfile, CommentEntry, CreationManifest, ReactionEntry, ReleaseManifest,
-    SignedBoost, SignedEnvelope, SponsorSlotManifest, SubscribeEntry, ThreadModerationList,
-    ViewReceipt, canonical_cbor_bytes,
+    ChannelId, ChannelProfile, CommentEntry, CreationManifest, DisputeNotice, ReactionEntry,
+    ReleaseManifest, SignedBoost, SignedEnvelope, SponsorSlotManifest, SubscribeEntry,
+    ThreadModerationList, ViewReceipt, canonical_cbor_bytes,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -64,6 +64,8 @@ pub enum SyncRecord {
     ViewReceipt(SignedEnvelope<ViewReceipt>),
     /// Ed25519-signed dual-rail software release manifest (GitHub HTTPS + peer-seeded `iroh-blobs`).
     ReleaseManifest(SignedEnvelope<ReleaseManifest>),
+    /// Signed peer-to-peer copyright/provenance dispute delivered directly to `target_creator`.
+    DisputeNotice(SignedEnvelope<DisputeNotice>),
 }
 
 /// Wire request sent over a bidirectional QUIC stream on `LOCALPEER_SYNC_ALPN`.
@@ -107,6 +109,7 @@ pub fn channel_topic_id(channel: &ChannelId) -> TopicId {
 /// `iroh` `ProtocolHandler` serving `LOCALPEER_SYNC_ALPN` (`b"localpeer/sync/1"`).
 #[derive(Clone)]
 pub struct LocalPeerSyncHandler {
+    local_channel: ChannelId,
     store: SqliteReplicaStore,
     unknown_key_pow_bits: u8,
     boost_tx: broadcast::Sender<SignedBoost>,
@@ -121,13 +124,15 @@ impl std::fmt::Debug for LocalPeerSyncHandler {
 }
 
 impl LocalPeerSyncHandler {
-    /// Create a new sync handler bound to `store` and the OBS alert broadcast sender.
+    /// Create a new sync handler bound to `local_channel`, `store`, and the OBS alert sender.
     pub fn new(
+        local_channel: ChannelId,
         store: SqliteReplicaStore,
         unknown_key_pow_bits: u8,
         boost_tx: broadcast::Sender<SignedBoost>,
     ) -> Self {
         Self {
+            local_channel,
             store,
             unknown_key_pow_bits,
             boost_tx,
@@ -172,6 +177,15 @@ impl LocalPeerSyncHandler {
                                 rejected += 1;
                             }
                         }
+                        continue;
+                    }
+                    // Strictly accept P2P `DisputeNotice` messages addressed to THIS node only so
+                    // unknown peers cannot dump third-party dispute records onto our disk.
+                    if let SyncRecord::DisputeNotice(ref env) = rec
+                        && env.payload.target_creator != Some(self.local_channel)
+                    {
+                        debug!("rejected inbound DisputeNotice targeting a different channel");
+                        rejected += 1;
                         continue;
                     }
                     match self

@@ -761,16 +761,69 @@ impl SqliteReplicaStore {
         Ok(rows > 0)
     }
 
-    /// Verify and store a signed peer-to-peer `DisputeNotice` for `target_creator`.
+    /// Verify and store a signed peer-to-peer `DisputeNotice` for `target_creator` with
+    /// local convenience (`min_pow_bits = 0`).
     pub fn put_dispute_notice(
         &self,
         target_creator: &ChannelId,
         env: SignedEnvelope<DisputeNotice>,
     ) -> Result<BlobHash, NodeError> {
+        self.put_dispute_notice_with_pow(target_creator, env, 0)
+    }
+
+    /// Verify and store a signed peer-to-peer `DisputeNotice` for `target_creator`, enforcing
+    /// field bounds, `target_creator` match, rate limiting, and BLAKE3 micro-PoW for unknown
+    /// remote claimants (never appended to public `sync_log` or gossip).
+    pub fn put_dispute_notice_with_pow(
+        &self,
+        target_creator: &ChannelId,
+        env: SignedEnvelope<DisputeNotice>,
+        min_pow_bits: u8,
+    ) -> Result<BlobHash, NodeError> {
         env.verify()?;
+        if env
+            .payload
+            .target_creator
+            .is_some_and(|tc| tc != *target_creator)
+        {
+            return Err(NodeError::Storage(
+                "dispute target_creator mismatch".to_string(),
+            ));
+        }
+        if env.payload.claimant_name.trim().is_empty()
+            || env.payload.claimant_name.chars().count() > 120
+            || env.payload.claimant_contact.trim().is_empty()
+            || env.payload.claimant_contact.chars().count() > 160
+            || env.payload.claim_summary.trim().is_empty()
+            || env.payload.claim_summary.chars().count() > 2000
+            || env.payload.target_slug.chars().count() > 128
+        {
+            return Err(NodeError::Storage(
+                "dispute notice fields empty or exceed maximum length".to_string(),
+            ));
+        }
+        if let Some(ref url) = env.payload.evidence_url
+            && (url.len() > 512 || !(url.starts_with("https://") || url.starts_with("http://")))
+        {
+            return Err(NodeError::Storage(
+                "dispute evidence_url must be http(s) and <= 512 bytes".to_string(),
+            ));
+        }
         let cbor = canonical_cbor_bytes(&env)?;
         if cbor.len() > MAX_RECORD_PAYLOAD_BYTES {
-            return Err(NodeError::Storage("dispute notice exceeds max payload size".to_string()));
+            return Err(NodeError::Storage(
+                "dispute notice exceeds max payload size".to_string(),
+            ));
+        }
+        if env.author != *target_creator {
+            self.check_rate_limit(&env.author)?;
+            if min_pow_bits > 0 {
+                let stamp = env.payload.pow.as_ref().ok_or(NodeError::InsufficientPow)?;
+                let binding = env.payload.pow_binding_bytes(&env.author)?;
+                if verify_pow(&binding, stamp, min_pow_bits).is_err() {
+                    return Err(NodeError::InsufficientPow);
+                }
+            }
         }
         let dispute_id = BlobHash::of_bytes(&cbor);
         let conn = self.lock_conn()?;
@@ -898,6 +951,18 @@ impl SqliteReplicaStore {
                 self.put_view_receipt(env, req_bits).map(|_| ())
             }
             SyncRecord::ReleaseManifest(env) => self.put_release_manifest(env),
+            SyncRecord::DisputeNotice(env) => {
+                let target = env.payload.target_creator.ok_or_else(|| {
+                    NodeError::Storage("P2P DisputeNotice missing target_creator".to_string())
+                })?;
+                let req_bits = if env.author == target || self.is_subscribed_sync(&env.author)? {
+                    0
+                } else {
+                    unknown_key_pow_bits
+                };
+                self.put_dispute_notice_with_pow(&target, env, req_bits)
+                    .map(|_| ())
+            }
         }
     }
 

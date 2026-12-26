@@ -349,6 +349,8 @@ fn remaining_wire_schemas_sign_and_verify() {
         claimant_contact: "mailto:legal@example.org".to_string(),
         claim_summary: "Unlicensed audio stem at 01:12".to_string(),
         evidence_url: None,
+        target_creator: None,
+        pow: None,
     };
     assert!(SignedEnvelope::sign(&member, 13, dispute).unwrap().verify().is_ok());
 
@@ -850,4 +852,55 @@ fn badbits_opaque_deny_hashes_and_class1a_search_deterrence_are_exact() {
     assert!(hotlines.iter().any(|h| h.url.contains("cybertip.org")));
     assert!(hotlines.iter().any(|h| h.url.contains("iwf.org.uk")));
     assert!(!class1a_deterrence_helplines().is_empty());
+}
+
+#[test]
+fn dispute_notice_pow_binds_author_and_target_creator_and_keeps_legacy_cbor_compat() {
+    let creator = SigningIdentity::from_seed([0x61; 32]);
+    let claimant = SigningIdentity::from_seed([0x62; 32]);
+
+    let mut dispute_pow = DisputeNotice {
+        target_blob: BlobHash::of_bytes(b"disputed-video-blob"),
+        target_slug: "claimed-upload".to_string(),
+        claimant_name: "Rights Holder".to_string(),
+        claimant_contact: "mailto:claims@example.org".to_string(),
+        claim_summary: "Contains original music stem without permission".to_string(),
+        evidence_url: Some("https://example.org/proof".to_string()),
+        target_creator: Some(creator.channel_id()),
+        pow: None,
+    };
+    let binding = dispute_pow.pow_binding_bytes(&claimant.channel_id()).unwrap();
+    let stamp = compute_pow(&binding, 8).unwrap();
+    assert!(verify_pow(&binding, &stamp, 8).is_ok());
+
+    // PoW must bind both signer author and target_creator (replay across keys/targets fails).
+    let wrong_author_binding = dispute_pow.pow_binding_bytes(&creator.channel_id()).unwrap();
+    assert_ne!(binding, wrong_author_binding);
+    let mut swapped_target = dispute_pow.clone();
+    swapped_target.target_creator = Some(claimant.channel_id());
+    let wrong_target_binding = swapped_target
+        .pow_binding_bytes(&claimant.channel_id())
+        .unwrap();
+    assert_ne!(binding, wrong_target_binding);
+
+    dispute_pow.pow = Some(stamp);
+    let signed_dispute = SignedEnvelope::sign(&claimant, 16, dispute_pow).unwrap();
+    assert!(signed_dispute.verify().is_ok());
+
+    // Legacy CBOR wire compatibility: `None` optional fields round-trip cleanly.
+    let legacy_dispute = DisputeNotice {
+        target_blob: BlobHash::of_bytes(b"legacy-blob"),
+        target_slug: "legacy".to_string(),
+        claimant_name: "Legacy".to_string(),
+        claimant_contact: "mailto:legacy@example.org".to_string(),
+        claim_summary: "Legacy notice".to_string(),
+        evidence_url: None,
+        target_creator: None,
+        pow: None,
+    };
+    let legacy_cbor = canonical_cbor_bytes(&legacy_dispute).unwrap();
+    let decoded_legacy: DisputeNotice = ciborium::from_reader(legacy_cbor.as_slice()).unwrap();
+    assert_eq!(decoded_legacy, legacy_dispute);
+    assert_eq!(decoded_legacy.target_creator, None);
+    assert_eq!(decoded_legacy.pow, None);
 }

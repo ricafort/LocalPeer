@@ -810,10 +810,46 @@ pub struct DisputeNotice {
     pub claim_summary: String,
     /// Optional URL or manifest proof supporting first-seen ownership.
     pub evidence_url: Option<String>,
+    /// Target creator `ChannelId` addressed by this notice (`v0.8.0+`, omitted when `None` for wire compat).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_creator: Option<ChannelId>,
+    /// Anti-spam BLAKE3 micro-PoW stamp for unknown remote claimants (`v0.8.0+`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pow: Option<PowStamp>,
 }
 
 impl SignablePayload for DisputeNotice {
     const TYPE_TAG: &'static str = "dispute_notice";
+}
+
+impl DisputeNotice {
+    /// Canonical domain-separated bytes bound by `pow`, committing to `author` and `target_creator`
+    /// so a mined stamp cannot be replayed across different signer keys or target creators.
+    pub fn pow_binding_bytes(&self, author: &ChannelId) -> Result<Vec<u8>, ProtoError> {
+        #[derive(Serialize)]
+        struct DisputePowBinding<'a> {
+            domain: &'static [u8],
+            author: &'a ChannelId,
+            target_creator: Option<&'a ChannelId>,
+            target_blob: &'a BlobHash,
+            target_slug: &'a str,
+            claimant_name: &'a str,
+            claimant_contact: &'a str,
+            claim_summary: &'a str,
+            evidence_url: Option<&'a str>,
+        }
+        canonical_cbor_bytes(&DisputePowBinding {
+            domain: b"localpeer/pow/dispute_notice/v1",
+            author,
+            target_creator: self.target_creator.as_ref(),
+            target_blob: &self.target_blob,
+            target_slug: &self.target_slug,
+            claimant_name: &self.claimant_name,
+            claimant_contact: &self.claimant_contact,
+            claim_summary: &self.claim_summary,
+            evidence_url: self.evidence_url.as_deref(),
+        })
+    }
 }
 
 /// Signed announcement for a rolling 2-second CMAF/fMP4 live stream segment (`ChunkedBlobLive`).
