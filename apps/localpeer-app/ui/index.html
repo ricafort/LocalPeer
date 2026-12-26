@@ -1567,6 +1567,18 @@
             <button class="btn secondary sm" id="btn-clear-cache">Clear Cached Fan Blobs (Keeps Your Uploads)</button>
             <span class="muted" id="vault-action-status"></span>
           </div>
+          <div style="margin-top:12px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+            <strong style="font-size:13.5px">Home-ISP Upload Bandwidth Cap</strong>
+            <p class="muted" style="margin:4px 0 8px">
+              Limit outbound P2P and public-web media upload speed so co-seeding never slows down your home internet. Set <code>0</code> for unlimited.
+            </p>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <input type="number" id="vault-upload-mbps" min="0" max="10000" step="1" value="0" placeholder="0 = Unlimited" style="width:130px" />
+              <span class="muted" style="font-size:13px">Mbps (0 = Unlimited)</span>
+              <button class="btn sm" id="btn-save-bandwidth">Save Upload Cap</button>
+              <span class="muted" id="bandwidth-action-status"></span>
+            </div>
+          </div>
         </div>
 
         <div class="card">
@@ -1587,13 +1599,34 @@
         <div class="card">
           <h3>Pair &amp; Sync to Your 24/7 Headless Seedbox (Mini-PC / VPS)</h3>
           <p class="muted" style="margin-top:4px">
-            Paste your always-on <code>localpeerd</code> seedbox's 64-hex ChannelId or Peer Ticket JSON to push your latest signed catalog directly over <code>iroh 1.5</code>.
+            Paste your always-on <code>localpeerd</code> seedbox's 64-hex ChannelId or Peer Ticket JSON to push your latest signed catalog directly over <code>iroh 1.5</code>, or inspect &amp; manage it remotely over authenticated <code>irpc 1.0</code> (<code>LOCALPEER_RPC_ALPN</code>).
           </p>
-          <div class="row">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
             <input id="seedbox-target-input" class="mono" placeholder="Paste seedbox ChannelId or Peer Ticket JSON" style="flex:1;min-width:240px" />
             <button class="btn sm" id="btn-pair-seedbox">Push Catalog to Seedbox</button>
+            <button class="btn secondary sm" id="btn-seedbox-rpc-status">Inspect Live Status (irpc)</button>
           </div>
           <div class="muted" id="seedbox-pair-status" style="margin-top:8px"></div>
+          <div id="seedbox-rpc-panel" style="margin-top:10px;padding:12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+            <strong style="font-size:13.5px">Live Remote Seedbox Control (<code>irpc 1.0</code>)</strong>
+            <div class="muted mono" id="seedbox-rpc-status-box" style="margin-top:6px;font-size:12px">Click "Inspect Live Status (irpc)" to query an authorized 24/7 seedbox.</div>
+            <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
+              <label style="font-size:12.5px">Budget (GiB): <input type="number" id="seedbox-rpc-budget-gb" min="1" max="500" value="10" style="width:76px;margin-left:4px" /></label>
+              <label class="pill" style="cursor:pointer">
+                <input type="checkbox" id="seedbox-rpc-autopin" checked style="width:auto" />
+                Auto-Pin
+              </label>
+              <label style="font-size:12.5px">Upload Cap (Mbps): <input type="number" id="seedbox-rpc-upload-mbps" min="0" max="10000" value="0" style="width:86px;margin-left:4px" /></label>
+              <button class="btn sm" id="btn-seedbox-rpc-apply">Apply Remote Settings</button>
+            </div>
+            <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
+              <input id="seedbox-rpc-mirror-channel" class="mono" placeholder="Creator ChannelId or Peer Ticket JSON to mirror" style="flex:1;min-width:220px" />
+              <button class="btn secondary sm" id="btn-seedbox-rpc-mirror">Mirror on Seedbox</button>
+              <button class="btn secondary sm" id="btn-seedbox-rpc-disputes">Refresh Remote Disputes</button>
+            </div>
+            <div class="muted" id="seedbox-rpc-action-status" style="margin-top:8px"></div>
+            <div id="seedbox-rpc-disputes-list" class="muted" style="margin-top:6px;font-size:12px"></div>
+          </div>
         </div>
 
         <div class="card">
@@ -2027,6 +2060,6 @@
     </div>
   </div>
 
-  <script src="/assets/app.js" defer></script>
+  <script type="module" src="/assets/app.js"></script>
 </body>
 </html>

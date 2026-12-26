@@ -95,11 +95,12 @@ cargo run -p localpeer-app
 ### Option C — 24/7 Headless Seedbox (Mini-PC / Raspberry Pi / NAS / VPS)
 Keep your channel online 24/7 even while your main workstation is asleep:
 ```bash
-# Docker Compose
-MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> docker compose up -d
+# Docker Compose (optional 15 Mbps home-ISP upload cap)
+MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> MAX_UPLOAD_MBPS=15 docker compose up -d
 
-# Or direct CLI binary
-localpeerd --vault ./seedbox start --pin-budget-gb 50 --mirror <YOUR_64_HEX_CHANNEL_ID>
+# Or direct CLI binary + zero-SSH irpc 1.0 remote control
+localpeerd --vault ./seedbox start --pin-budget-gb 50 --max-upload-mbps 15 --mirror <YOUR_64_HEX_CHANNEL_ID>
+localpeerd remote --peer <SEEDBOX_ID_OR_TICKET> status
 ```
 
 ---
@@ -126,7 +127,7 @@ Because LocalPeer has **zero central servers**, nobody can ban your channel—an
 
 ### Viewer & Discovery (Zero Central Servers)
 - **Global Serverless Discovery:** LAN mDNS + `iroh-gossip` mesh + `BEP-44` BitTorrent Mainline DHT keyword, `@handle`, and `#topic` search.
-- **Instant Progressive 4K Streaming & 1-Click Co-Seeding:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) over pooled QUIC connections with a progress-aware stall watchdog starts playback and seeks mid-file in ~1 second—even across internet relays—with a 1-click **Help Co-Seed Channel** button and optional **Privacy Mode (`--relay-only`)** to hide your home IP.
+- **Instant Progressive 4K Streaming & 1-Click Co-Seeding:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) over pooled QUIC connections with a progress-aware stall watchdog starts playback and seeks mid-file in ~1 second—even across internet relays—with a 1-click **Help Co-Seed Channel** button, configurable **Home-ISP Upload Bandwidth Cap (`Mbps`)**, and optional **Privacy Mode (`--relay-only`)** to hide your home IP.
 - **Zero-Install Browser & Mobile PWA Playback:** Share `#watch/...` links backed by your own free Cloudflare R2/Blossom auto-mirror, run `localpeerd start --public-web 0.0.0.0:8080` (with OpenGraph X/Discord cards, `/rss.xml`, and installable Mobile PWA), or export a \$0/month **Static Channel Website** (`localpeerd export-site` / Studio `.zip`) for GitHub or Cloudflare Pages.
 - **Familiar Clean-Room Watch Experience:** 2-column Watch Page, Up Next + Autoplay, Theater Mode (`T`), Playback Speed, PiP, `J`/`K`/`L` hotkeys, Timeline Chapters, WebVTT Subtitles, Clickable Timestamps, Threaded Replies, Watch History, Watch Later, Liked Videos, and binge-watching **Playlists / Series**.
 - **Day-1 RSS Subscriptions Feed:** Import YouTube `subscriptions.csv`, FreeTube `.db`, NewPipe `.json`, or OPML (100% offline, zero Google login) and poll unauthenticated public Atom feeds—automatically upgrading mirrored videos to a creator's official native P2P mirror.
@@ -138,7 +139,8 @@ Because LocalPeer has **zero central servers**, nobody can ban your channel—an
   - Transparent **OBS Browser Source SuperChat Overlay** (`/obs-overlay`) driven by Ed25519 creator-countersigned `SignedBoost` alerts—immune to spoofing.
   - Automatically concatenates every live stream into a permanent BLAKE3 VOD replay the instant you end.
 - **Earn From Video #1 & Subscriber #1 (Zero 1,000-Sub Gate · 0% Platform Cut):** No YouTube 1,000-subscriber / 4,000-hour minimums or Twitch Affiliate gates. Run **unlimited concurrent sponsors, ad agencies, and affiliate links** targeted to your full catalog, specific `#topics`, or individual videos—plus 1-click beginner examples, Auto-UTM brand attribution (zero viewer spyware), and a 1-click **Local-LLM Sponsor Media Kit** exporter.
-- **0%-Cut Encrypted Members-Only Videos (`XChaCha20-Poly1305`) & Direct Tips:** Publish supporter-only videos encrypted locally and issue X25519-sealed `LP_PASS1` pass tokens directly to fans (zero 12%–30% Patreon/YouTube cut), plus direct Stripe/Ko-fi/PayPal and Bitcoin Lightning `BOLT 12` / Monero links.
+- **0%-Cut Encrypted Members-Only Videos (`LPENC1` Chunked `XChaCha20-Poly1305`) & Direct Tips:** Publish multi-GB 4K supporter-only videos stream-encrypted locally (O(1) RAM HTTP `206` seeking) and issue X25519-sealed `LP_PASS1` pass tokens directly to fans (zero 12%–30% Patreon/YouTube cut), plus direct Stripe/Ko-fi/PayPal and Bitcoin Lightning `BOLT 12` / Monero links.
+- **Authenticated `irpc 1.0` Remote Seedbox Control & Modular ES-Module UI:** Control any 24/7 `localpeerd` seedbox directly from Studio or `localpeerd remote` over `LOCALPEER_RPC_ALPN` using revocable `SeedboxMirror` sub-keys (zero SSH, zero root key copying), inside a zero-bundler native ES-module UI tested by an offline Playwright Chromium E2E suite.
 - **100% On-Device AI (`localpeer-ai`):** Local `tantivy` full-text search (indexing spoken `.vtt` dialogue), local Whisper `.vtt` auto-captions (`<data_dir>/models/ggml-base.en.bin`), 1-click chapter suggestion, and a toggleable client-side Advisory Spam Shield that **never** bans accounts or filters direct subscriptions.
 - **Checksummed `LP1-...` Recovery Key:** Back up or restore your permanent Ed25519 `@handle#tag` across devices cleanly.
 
@@ -179,10 +181,14 @@ extensions/browser-companion  Manifest V3 YouTube Lifeboat Companion extension
 ## Verification Gates
 
 ```bash
+sh scripts/check-version-sync.sh
 cargo check --workspace
 cargo check -p localpeer-proto --target wasm32-unknown-unknown
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+# Optional real-browser offline E2E smoke test (requires Python playwright + Chromium)
+cargo build --bin localpeer-app --bin localpeerd
+python tests/e2e/studio_smoke.py
 ```
 
 ---

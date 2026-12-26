@@ -8,13 +8,13 @@
 
 ## 1. Umbrel App Store PR (`getumbrel/umbrel-apps`)
 
-### Step A — Fetch the exact multi-arch `@sha256:` digest for `v0.7.4`
-Umbrel CI requires every image to be pinned with both version tag AND multi-arch manifest-list digest (`ghcr.io/ricafort/localpeerd:0.7.4@sha256:<digest>`):
+### Step A — Fetch the exact multi-arch `@sha256:` digest for `v0.8.0`
+Umbrel CI requires every image to be pinned with both version tag AND multi-arch manifest-list digest (`ghcr.io/ricafort/localpeerd:0.8.0@sha256:<digest>`):
 
 ```bash
-docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.7.4
+docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.8.0
 ```
-Copy the top-level `Digest: sha256:...` into `localpeer/docker-compose.yml` (`image: ghcr.io/ricafort/localpeerd:0.7.4@sha256:<digest>`).
+Copy the top-level `Digest: sha256:...` into `localpeer/docker-compose.yml` (`image: ghcr.io/ricafort/localpeerd:0.8.0@sha256:<digest>`).
 
 ### Step B — Copy package & run Umbrel's official linter
 ```bash
@@ -27,20 +27,20 @@ npm ci
 npm run lint:apps -- localpeer --check-images
 git diff --check
 git add localpeer
-git commit -m "Add LocalPeer Seedbox (v0.7.4)"
+git commit -m "Add LocalPeer Seedbox (v0.8.0)"
 git push -u origin add-localpeer
 ```
 
 ### Step C — Ready-to-Paste Umbrel PR Title & Description
-- **PR Title:** `Add LocalPeer Seedbox (v0.7.4)`
+- **PR Title:** `Add LocalPeer Seedbox (v0.8.0)`
 - **PR Body:**
 ```markdown
 ### App Overview
-- **App:** LocalPeer Seedbox (`v0.7.4`)
+- **App:** LocalPeer Seedbox (`v0.8.0`)
 - **Upstream Repository:** https://github.com/ricafort/LocalPeer
 - **Website:** https://ricafort.github.io/LocalPeer/
 - **License:** Dual-licensed `MIT OR Apache-2.0`
-- **Multi-Arch Image:** `ghcr.io/ricafort/localpeerd:0.7.4` (`linux/amd64` + `linux/arm64`, pinned by multi-arch digest)
+- **Multi-Arch Image:** `ghcr.io/ricafort/localpeerd:0.8.0` (`linux/amd64` + `linux/arm64`, pinned by multi-arch digest)
 
 ### What LocalPeer Seedbox Does
 LocalPeer is a zero-server peer-to-peer video publishing & creator channel platform built in Rust on `iroh 1.5` (QUIC + BLAKE3 verified streaming). Running LocalPeer Seedbox on umbrelOS keeps a creator's videos, Markdown devlogs, and signed asset drops online 24/7 inside a strict disk budget, serves a built-in read-only HTML5 watch portal (`/`, `/watch/<slug>`, `/rss.xml`, `/health`, ActivityPub discovery), and tracks honest 3-tier privacy-preserving view counts strictly locally.
@@ -73,25 +73,25 @@ mkdir -p Apps/LocalPeer
 cp -r /path/to/LocalPeer/deploy/casaos/localpeer/* Apps/LocalPeer/
 ./scripts/build_dist.sh
 git add Apps/LocalPeer
-git commit -m "feat(app): add LocalPeer Seedbox v0.7.4"
+git commit -m "feat(app): add LocalPeer Seedbox v0.8.0"
 git push -u origin add-localpeer
 ```
 
 ### Step B — Ready-to-Paste CasaOS / ZimaOS PR Title & Description
-- **PR Title:** `feat(app): add LocalPeer Seedbox (v0.7.4)`
+- **PR Title:** `feat(app): add LocalPeer Seedbox (v0.8.0)`
 - **PR Body:**
 ```markdown
 ### Summary
 - **Type:** New App (`Apps/LocalPeer`)
 - **Upstream:** https://github.com/ricafort/LocalPeer (`MIT OR Apache-2.0`)
-- **Image:** `ghcr.io/ricafort/localpeerd:0.7.4` (multi-arch `linux/amd64` + `linux/arm64`)
+- **Image:** `ghcr.io/ricafort/localpeerd:0.8.0` (multi-arch `linux/amd64` + `linux/arm64`)
 
 ### What Changed
 - Added `Apps/LocalPeer/docker-compose.yml` conforming to the v2 `x-casaos` schema (`id: io.github.ricafort.localpeer`, port `4780`, `/DATA/AppData/$AppID/vault:/data`, `user: "1000:1000"`, `128M` memory reservation).
 - Added `icon.svg`, `thumbnail.png`, and `screenshot-1..3.png`.
-- Exposed GUI environment variables (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`) for zero-SSH setup on ZimaBoard / ZimaCube / CasaOS.
+- Exposed GUI environment variables (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_MAX_UPLOAD_MBPS`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`) for zero-SSH setup on ZimaBoard / ZimaCube / CasaOS.
 
 ### Validation
 - Validated compose build & metadata output via `./scripts/build_dist.sh` (`dist/index.json` and `dist/apps/io.github.ricafort.localpeer/` generated cleanly).
-- Verified `/`, `/health`, `/rss.xml`, and HTTP 206 media streaming against `localpeerd` v0.7.4.
+- Verified `/`, `/health`, `/rss.xml`, and HTTP 206 media streaming against `localpeerd` v0.8.0.
 ```

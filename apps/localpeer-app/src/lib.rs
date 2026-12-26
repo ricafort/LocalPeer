@@ -93,6 +93,51 @@ pub const STUDIO_APP_CSS: &str = include_str!("../ui/assets/app.css");
 /// Embedded static JS served at `/assets/app.js` so Studio CSP can drop `script-src 'unsafe-inline'` permanently.
 pub const STUDIO_APP_JS: &str = include_str!("../ui/assets/app.js");
 
+/// Embedded native ES modules served strictly from `/assets/modules/{name}` (zero FS reads / zero path traversal).
+pub const STUDIO_JS_MODULES: &[(&str, &str)] = &[
+    ("utils.js", include_str!("../ui/assets/modules/utils.js")),
+    (
+        "seedbox_bandwidth.js",
+        include_str!("../ui/assets/modules/seedbox_bandwidth.js"),
+    ),
+    (
+        "recovery.js",
+        include_str!("../ui/assets/modules/recovery.js"),
+    ),
+    (
+        "safety_suite.js",
+        include_str!("../ui/assets/modules/safety_suite.js"),
+    ),
+    (
+        "device_sync.js",
+        include_str!("../ui/assets/modules/device_sync.js"),
+    ),
+    (
+        "wot_packs.js",
+        include_str!("../ui/assets/modules/wot_packs.js"),
+    ),
+    (
+        "publish_syndication.js",
+        include_str!("../ui/assets/modules/publish_syndication.js"),
+    ),
+];
+
+async fn serve_js_module(Path(name): Path<String>) -> Response {
+    for (mod_name, body) in STUDIO_JS_MODULES {
+        if *mod_name == name {
+            return (
+                [(
+                    header::CONTENT_TYPE,
+                    "application/javascript; charset=utf-8",
+                )],
+                *body,
+            )
+                .into_response();
+        }
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
 /// Public privacy-preserving GitHub Pages deep-link launcher base URL.
 pub(crate) const SHARE_LINK_BASE: &str = "https://ricafort.github.io/LocalPeer/#watch/";
 
@@ -313,6 +358,7 @@ pub(crate) async fn build_studio_router_internal(
                 )
             }),
         )
+        .route("/assets/modules/{name}", get(serve_js_module))
         .route("/api/health", get(api_health))
         .route("/api/resolve-watch", get(api_resolve_watch))
         .route("/api/resolve-youtube", get(api_resolve_youtube))

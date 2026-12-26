@@ -296,7 +296,7 @@ pub struct MembershipPass {
     pub encrypted_tier_key: Vec<u8>,     // Sealed to member's X25519 key derived from Ed25519
 }
 
-/// Signed peer-to-peer copyright/takedown notice delivered to a creator's Studio Inbox.
+/// Signed peer-to-peer copyright/takedown notice delivered to a creator's Studio Inbox over `localpeer/sync/1`.
 pub struct DisputeNotice {
     pub target_blob: BlobHash,
     pub target_slug: String,
@@ -304,6 +304,8 @@ pub struct DisputeNotice {
     pub claimant_contact: String,
     pub claim_summary: String,
     pub evidence_url: Option<String>,
+    pub target_creator: Option<ChannelId>, // v0.8.0+ recipient binding (omitted when None for CBOR compat)
+    pub pow: Option<PowStamp>,             // v0.8.0+ anti-spam BLAKE3 micro-PoW for unknown claimants
 }
 
 /// Signed cryptographic "Lifeboat Claim" anchoring a legacy YouTube `UC...` Channel ID
@@ -342,7 +344,7 @@ pub enum ChannelRoutingMode {
 | `iroh-blobs` ALPN | `iroh_blobs::BlobsProtocol` | 16 KiB BLAKE3 Merkle-verified chunk transfer & swarming |
 | `iroh-gossip` ALPN | `iroh_gossip::net::Gossip` | Topic discovery (`#local-ai`, `#sponsor-bounties`), channel feed updates, comments, live chat |
 | `localpeer/sync/1` | `LocalPeerSyncProtocol` | Catch-up delta sync of signed manifests, comments, reactions, and `SponsorSlotManifest`s |
-| `localpeer/rpc/1` | `irpc 1.0` endpoint | Authenticated Studio-to-`localpeerd` remote control over LAN/Tailscale (pairing via QR/NodeId) |
+| `localpeer/rpc/1` | `irpc 1.0` endpoint | Authenticated Studio-to-`localpeerd` remote seedbox control (`SeedboxMirror` `DeviceSubKeyGrant` auth, re-checked per request) |
 
 ### 3.2 Subscriber Auto-Pinning, Private Device Sync & Storage Budget
 
@@ -356,7 +358,9 @@ pub enum ChannelRoutingMode {
 - `localpeerd` binds a loopback-only HTTP server (`127.0.0.1:<ephemeral_port>`) with a per-session bearer token.
 - `GET /blob/<blake3-hash>` serves `Accept-Ranges: bytes` and HTTP `206 Partial Content` directly from `iroh-blobs` (reading local verified chunks or streaming missing Bao chunk ranges on-demand in bounded 512 KiB windows over pooled per-peer QUIC connections with a progress-aware stall watchdog, immediately returning already-cached faststart prefixes for open-ended `Range: bytes=0-` requests, and applying loopback-only CORS headers to all responses).
 - `GET /obs-alerts` serves a lightweight local Browser Source overlay + SSE stream that fires on-screen SuperChat / TTS alerts **only** after the creator's node verifies payment (`BOLT 12` preimage or local read-only Stripe webhook) and countersigns a `SignedBoost`.
+- **Home-ISP Upload Bandwidth Cap (`max_upload_kbps`):** Shared lock-light async token bucket (`1 Mbps = 1_000 kbps = 125_000 B/s`, `0` = unlimited) enforced uniformly across `iroh-blobs` `ThrottleMode::Intercept` and `--public-web` streaming, persisted in SQLite (`"max_upload_kbps"`).
 - Keeps RAM footprint tiny (< 64 MB buffer overhead) even for multi-gigabyte 4K AV1 files while giving `<video>` and native players instant scrubbing.
+- **Chunked Streaming Member Encryption (`LPENC1`, `v0.8.0+`):** Members-only media uses a 44-byte `LPENC1` header + 256 KiB `XChaCha20-Poly1305` authenticated chunks (per-chunk `XNonce`, 53-byte AAD, legacy single-shot read compatibility) so `/api/member-stream/{creator}/{blob}/{tier_id}` streams multi-GB 4K files in O(1) RAM with exact HTTP `206` / `416` seeking.
 
 ---
 
@@ -402,7 +406,8 @@ All bridge tests MUST pass 100% offline with zero Google credentials:
 Every core operation works headlessly before GUI integration:
 
 - `localpeerd init` — Generate Ed25519 identity in OS keyring/data dir, print `@slug#tag` and `NodeId`.
-- `localpeerd start [--vault <dir>] [--pin-budget-gb <n>] [--http-port <p>]` — Start 24/7 P2P seedbox, HTTP 206 gateway, and `irpc` server.
+- `localpeerd start [--vault <dir>] [--pin-budget-gb <n>] [--max-upload-mbps <n>] [--http-port <p>]` — Start 24/7 P2P seedbox, HTTP 206 gateway, upload bandwidth limiter, and `irpc 1.0` server (`localpeer/rpc/1`).
+- `localpeerd remote --peer <target> [--offline] [--json] <status|creations|set-budget|set-upload-limit|mirror|unmirror|disputes>` — Control an authorized remote 24/7 seedbox over `irpc 1.0` (`SeedboxMirror` sub-key required).
 - `localpeerd publish <file> --title <t> [--kind video|audio|article|bundle] [--encode auto|copy]` — Hash, sign `CreationManifest`, seed, and announce over gossip.
 - `localpeerd subscribe <channel-id-or-handle> [--auto-pin]` — Subscribe and co-seed a channel.
 - `localpeerd comment <channel>/<slug> --body <md>` — Compute micro-PoW if needed, sign, and broadcast `CommentEntry`.

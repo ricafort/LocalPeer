@@ -149,6 +149,28 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
             .unwrap_or("")
             .starts_with("application/javascript")
     );
+    for mod_name in ["utils.js", "seedbox_bandwidth.js"] {
+        let mod_resp = client
+            .get(format!("{base}/assets/modules/{mod_name}"))
+            .send()
+            .await
+            .expect("es module");
+        assert_eq!(mod_resp.status(), reqwest::StatusCode::OK);
+        assert!(
+            mod_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .starts_with("application/javascript")
+        );
+    }
+    let missing_mod = client
+        .get(format!("{base}/assets/modules/nonexistent.js"))
+        .send()
+        .await
+        .expect("missing es module");
+    assert_eq!(missing_mod.status(), reqwest::StatusCode::NOT_FOUND);
 
     // 4. `javascript:` XSS sponsor CTA URL MUST be rejected with 400 Bad Request.
     let bad_sponsor = client
@@ -1681,10 +1703,14 @@ async fn wave3_p0_security_xss_dns_rebinding_csrf_pna_family_pin_lan_and_gracefu
 #[test]
 fn wave4_ui_navigation_persistence_and_firefox_mv3_companion_invariants() {
     let ui_html = include_str!("../ui/index.html").replace("\r\n", "\n");
-    let ui_js = include_str!("../ui/assets/app.js").replace("\r\n", "\n");
-    // W6-P3-3: HTML loads external /assets/app.css & /assets/app.js with zero inline scripts/handlers.
+    let mut ui_js = include_str!("../ui/assets/app.js").replace("\r\n", "\n");
+    for (_name, body) in localpeer_app::STUDIO_JS_MODULES {
+        ui_js.push('\n');
+        ui_js.push_str(&body.replace("\r\n", "\n"));
+    }
+    // W6-P3-3 + v0.8.0: HTML loads external /assets/app.css & native ES-module /assets/app.js with zero inline scripts/handlers.
     assert!(ui_html.contains("<link rel=\"stylesheet\" href=\"/assets/app.css\" />"));
-    assert!(ui_html.contains("<script src=\"/assets/app.js\" defer></script>"));
+    assert!(ui_html.contains("<script type=\"module\" src=\"/assets/app.js\"></script>"));
     assert!(!ui_html.contains("onclick="));
     // W4-P1-1: F5 refresh navigation persistence + Back/Forward history listeners.
     assert!(ui_js.contains("function setRouteHash("));
@@ -1710,7 +1736,7 @@ fn wave4_ui_navigation_persistence_and_firefox_mv3_companion_invariants() {
     assert!(ui_js.contains("const mySeq = ++loadCreationSeq;"));
     assert!(ui_js.contains("if (!watchingLive || livePollInFlight) return;"));
     // Auto-optimize oversized thumbnails/avatars/banners before upload so 4K PNGs never hit 413.
-    assert!(ui_js.contains("async function prepareImageForUpload("));
+    assert!(ui_js.contains("export async function prepareImageForUpload("));
 
     // W4-P1-2: Firefox MV3 Promise API, 4780..4795 scan, channel_id verification, and dynamic timestamp.
     let bg_js = include_str!("../../../extensions/browser-companion/background.js");

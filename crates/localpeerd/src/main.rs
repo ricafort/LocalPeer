@@ -532,11 +532,25 @@ enum SponsorCommand {
     },
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(err) = run().await {
-        eprintln!("localpeerd error: {err}");
-        std::process::exit(1);
+fn main() {
+    // Run the multi-command CLI state machine on a Tokio worker thread with an 8 MiB stack
+    // so Windows debug builds never overflow the default 1 MiB main-thread stack.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+        .expect("build tokio runtime");
+    let handle = rt.spawn(async move { run().await.map_err(|e| e.to_string()) });
+    match rt.block_on(handle) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            eprintln!("localpeerd error: {err}");
+            std::process::exit(1);
+        }
+        Err(join_err) => {
+            eprintln!("localpeerd runtime panic: {join_err}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -672,6 +686,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("  RPC ALPN:    localpeer/rpc/1 (irpc 1.0, DeviceSubKeyGrant auth)");
             println!("  HTTP 206:    {}/blob/<hash>", status.http_gateway_url);
             println!("  OBS Alerts:  {}/obs-alerts", status.http_gateway_url);
+            // Print direct QUIC EndpointAddr ticket in offline mode (or when explicitly requested)
+            // so headless E2E tests and LAN seedbox setups can connect without mDNS/DHT.
+            if (offline || std::env::var("LOCALPEER_PRINT_TICKET").is_ok_and(|v| v.trim() == "1"))
+                && let Ok(ticket) = serde_json::to_string(&daemon.node().endpoint_addr())
+            {
+                println!("  Peer Ticket: {ticket}");
+            }
             if effective_relay_only {
                 println!("  Privacy:     Relay-Only (direct IP transports cleared)");
             }
@@ -1759,155 +1780,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             json,
             action,
         } => {
-            let cfg = NodeConfig {
-                data_dir: cli.vault,
-                http_gateway_port: 0,
-                public_discovery: false,
-                relay: if offline {
-                    RelaySetting::Disabled
-                } else {
-                    RelaySetting::Default
-                },
-                enable_mdns: !offline,
-                enable_mainline_dht: !offline,
-                ..NodeConfig::default()
-            };
-            let daemon = LocalDaemon::start(slug, cfg).await?;
-            let (_peer_ch, client) = daemon.node().remote_rpc_client(&peer)?;
-            let run_res: Result<(), Box<dyn std::error::Error>> = async {
-                match action {
-                    RemoteCommand::Status => {
-                        let st = client.status().await?;
-                        if json {
-                            println!("{}", serde_json::to_string_pretty(&st)?);
-                        } else {
-                            println!("Remote Seedbox Status:");
-                            println!("  Handle:      {}", st.handle);
-                            println!("  ChannelId:   {}", st.channel_id);
-                            println!("  Uptime:      {}s", st.uptime_secs);
-                            println!("  Creations:   {}", st.total_creations);
-                            println!(
-                                "  Auto-Pin:    {} / {} bytes ({} blobs, enabled={})",
-                                st.auto_pinned_bytes,
-                                st.auto_pin_budget_bytes,
-                                st.auto_pinned_blobs,
-                                st.auto_pin_enabled
-                            );
-                            println!(
-                                "  Upload Cap:  {}",
-                                if st.max_upload_kbps == 0 {
-                                    "Unlimited".to_string()
-                                } else {
-                                    format!("{} kbps", st.max_upload_kbps)
-                                }
-                            );
-                            println!(
-                                "  Session I/O: up={} B, down={} B",
-                                st.bytes_uploaded, st.bytes_downloaded
-                            );
-                            println!("  Mirrored:    {} channels", st.mirrored_channels.len());
-                            println!("  Views:       {}", st.total_views);
-                        }
-                    }
-                    RemoteCommand::Creations { channel, limit } => {
-                        let list = client.list_creations(channel, limit).await?;
-                        if json {
-                            println!("{}", serde_json::to_string_pretty(&list)?);
-                        } else {
-                            for item in list {
-                                println!(
-                                    "{}  {}  ({} B, {})",
-                                    item.slug, item.title, item.byte_len, item.kind
-                                );
-                            }
-                        }
-                    }
-                    RemoteCommand::SetBudget {
-                        budget_gb,
-                        auto_pin,
-                    } => {
-                        let budget_bytes = budget_gb.clamp(1, 500) * 1024 * 1024 * 1024;
-                        let res = client
-                            .update_vault_settings(budget_bytes, auto_pin, None)
-                            .await?;
-                        if json {
-                            println!("{}", serde_json::to_string_pretty(&res)?);
-                        } else {
-                            println!(
-                                "Updated remote auto-pin budget to {} GiB (enabled={}, evicted={})",
-                                res.auto_pin_budget_bytes / (1024 * 1024 * 1024),
-                                res.auto_pin_enabled,
-                                res.evicted_blobs
-                            );
-                        }
-                    }
-                    RemoteCommand::SetUploadLimit { mbps, kbps } => {
-                        let target_kbps = match (kbps, mbps) {
-                            (Some(k), _) => k,
-                            (None, Some(m)) => m.saturating_mul(1_000),
-                            (None, None) => {
-                                return Err("specify either --mbps <N> or --kbps <N> (0 = unlimited)".into());
-                            }
-                        };
-                        let applied = client.set_upload_limit(target_kbps).await?;
-                        if json {
-                            println!("{}", serde_json::json!({ "max_upload_kbps": applied }));
-                        } else if applied == 0 {
-                            println!("Remote upload bandwidth cap disabled (unlimited).");
-                        } else {
-                            println!("Remote upload bandwidth cap set to {applied} kbps.");
-                        }
-                    }
-                    RemoteCommand::Mirror { channel, auto_pin } => {
-                        let res = client.mirror_channel(channel, auto_pin).await?;
-                        if json {
-                            println!("{}", serde_json::to_string_pretty(&res)?);
-                        } else {
-                            println!(
-                                "Mirrored {}: ingested={} records, pinned={} blobs, evicted={}",
-                                res.channel_id,
-                                res.records_ingested,
-                                res.blobs_pinned,
-                                res.blobs_evicted
-                            );
-                        }
-                    }
-                    RemoteCommand::Unmirror { channel } => {
-                        let ok = client.unmirror_channel(channel.clone()).await?;
-                        if json {
-                            println!(
-                                "{}",
-                                serde_json::json!({ "unmirrored": ok, "channel_id": channel })
-                            );
-                        } else {
-                            println!("Stopped mirroring {channel}");
-                        }
-                    }
-                    RemoteCommand::Disputes => {
-                        let list = client.list_disputes().await?;
-                        if json {
-                            println!("{}", serde_json::to_string_pretty(&list)?);
-                        } else if list.is_empty() {
-                            println!("No disputes in remote inbox.");
-                        } else {
-                            for d in list {
-                                println!(
-                                    "[{}] {} ({}) on {} — {}",
-                                    if d.resolved { "resolved" } else { "open" },
-                                    d.dispute_id,
-                                    d.claimant_name,
-                                    d.target_slug,
-                                    d.claim_summary
-                                );
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            }
-            .await;
-            let _ = daemon.shutdown().await;
-            run_res?;
+            Box::pin(run_remote_command(cli.vault, slug, peer, offline, json, action)).await?;
         }
         Command::Mcp => {
             let cfg = NodeConfig {
@@ -1921,6 +1794,166 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
+}
+
+/// Runs `localpeerd remote` in its own boxed future to keep `run()`'s stack frame compact.
+async fn run_remote_command(
+    vault: PathBuf,
+    slug: String,
+    peer: String,
+    offline: bool,
+    json: bool,
+    action: RemoteCommand,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = NodeConfig {
+        data_dir: vault,
+        http_gateway_port: 0,
+        public_discovery: false,
+        relay: if offline {
+            RelaySetting::Disabled
+        } else {
+            RelaySetting::Default
+        },
+        enable_mdns: !offline,
+        enable_mainline_dht: !offline,
+        ..NodeConfig::default()
+    };
+    let daemon = LocalDaemon::start(slug, cfg).await?;
+    let (_peer_ch, client) = daemon.node().remote_rpc_client(&peer)?;
+    let run_res: Result<(), Box<dyn std::error::Error + Send + Sync>> = async {
+        match action {
+            RemoteCommand::Status => {
+                let st = client.status().await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!("Remote Seedbox Status:");
+                    println!("  Handle:      {}", st.handle);
+                    println!("  ChannelId:   {}", st.channel_id);
+                    println!("  Uptime:      {}s", st.uptime_secs);
+                    println!("  Creations:   {}", st.total_creations);
+                    println!(
+                        "  Auto-Pin:    {} / {} bytes ({} blobs, enabled={})",
+                        st.auto_pinned_bytes,
+                        st.auto_pin_budget_bytes,
+                        st.auto_pinned_blobs,
+                        st.auto_pin_enabled
+                    );
+                    println!(
+                        "  Upload Cap:  {}",
+                        if st.max_upload_kbps == 0 {
+                            "Unlimited".to_string()
+                        } else {
+                            format!("{} kbps", st.max_upload_kbps)
+                        }
+                    );
+                    println!(
+                        "  Session I/O: up={} B, down={} B",
+                        st.bytes_uploaded, st.bytes_downloaded
+                    );
+                    println!("  Mirrored:    {} channels", st.mirrored_channels.len());
+                    println!("  Views:       {}", st.total_views);
+                }
+            }
+            RemoteCommand::Creations { channel, limit } => {
+                let list = client.list_creations(channel, limit).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else {
+                    for item in list {
+                        println!(
+                            "{}  {}  ({} B, {})",
+                            item.slug, item.title, item.byte_len, item.kind
+                        );
+                    }
+                }
+            }
+            RemoteCommand::SetBudget {
+                budget_gb,
+                auto_pin,
+            } => {
+                let budget_bytes = budget_gb.clamp(1, 500) * 1024 * 1024 * 1024;
+                let res = client
+                    .update_vault_settings(budget_bytes, auto_pin, None)
+                    .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "Updated remote auto-pin budget to {} GiB (enabled={}, evicted={})",
+                        res.auto_pin_budget_bytes / (1024 * 1024 * 1024),
+                        res.auto_pin_enabled,
+                        res.evicted_blobs
+                    );
+                }
+            }
+            RemoteCommand::SetUploadLimit { mbps, kbps } => {
+                let target_kbps = match (kbps, mbps) {
+                    (Some(k), _) => k,
+                    (None, Some(m)) => m.saturating_mul(1_000),
+                    (None, None) => {
+                        return Err("specify either --mbps <N> or --kbps <N> (0 = unlimited)".into());
+                    }
+                };
+                let applied = client.set_upload_limit(target_kbps).await?;
+                if json {
+                    println!("{}", serde_json::json!({ "max_upload_kbps": applied }));
+                } else if applied == 0 {
+                    println!("Remote upload bandwidth cap disabled (unlimited).");
+                } else {
+                    println!("Remote upload bandwidth cap set to {applied} kbps.");
+                }
+            }
+            RemoteCommand::Mirror { channel, auto_pin } => {
+                let res = client.mirror_channel(channel, auto_pin).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "Mirrored {}: ingested={} records, pinned={} blobs, evicted={}",
+                        res.channel_id,
+                        res.records_ingested,
+                        res.blobs_pinned,
+                        res.blobs_evicted
+                    );
+                }
+            }
+            RemoteCommand::Unmirror { channel } => {
+                let ok = client.unmirror_channel(channel.clone()).await?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({ "unmirrored": ok, "channel_id": channel })
+                    );
+                } else {
+                    println!("Stopped mirroring {channel}");
+                }
+            }
+            RemoteCommand::Disputes => {
+                let list = client.list_disputes().await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&list)?);
+                } else if list.is_empty() {
+                    println!("No disputes in remote inbox.");
+                } else {
+                    for d in list {
+                        println!(
+                            "[{}] {} ({}) on {} — {}",
+                            if d.resolved { "resolved" } else { "open" },
+                            d.dispute_id,
+                            d.claimant_name,
+                            d.target_slug,
+                            d.claim_summary
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let _ = daemon.shutdown().await;
+    run_res.map_err(|e| e as Box<dyn std::error::Error>)
 }
 
 /// RAII guard removing a temporary build artifact on early return or error.

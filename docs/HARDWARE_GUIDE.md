@@ -50,6 +50,15 @@ localpeerd --vault ./seedbox start \
 ```
 Expose port `4780` safely over HTTPS with **Cloudflare Tunnel**, **Tailscale Funnel**, **Caddy**, or **Nginx**, then paste `https://videos.yourdomain.com` into **Studio → 6. Customization → Zero-Install Web Links**. Both `/watch/<slug>` and `/watch/<slug>.html` serve instant HTML5 playback, OpenGraph preview cards, `/rss.xml`, and ActivityPub discovery — while keeping your private `LP1-...` key off the seedbox.
 
+### Home-ISP Upload Cap & Remote `irpc 1.0` Management (`v0.8.0+`)
+- **Protect Residential Uplink Speed:** Pass `--max-upload-mbps <N>` (or set `LOCALPEER_MAX_UPLOAD_MBPS=<N>` in Docker / Umbrel / CasaOS). A good rule of thumb is **60–75% of your ISP upload speed** (e.g., `15` Mbps on a 25 Mbps cable uplink, or `0` = unlimited on symmetric fiber).
+- **Zero-SSH Remote Control (`localpeer/rpc/1`):** Authorize your workstation once with:
+  ```bash
+  localpeerd --vault ./seedbox device-sync authorize \
+    --device-key <WORKSTATION_64_HEX_CHANNEL_ID> --name "Studio PC" --role seedbox
+  ```
+  Then inspect status, adjust budgets/upload caps, mirror channels, and view disputes straight from **Studio → 6. Customization → Inspect Live Status (`irpc`)** or `localpeerd remote --peer <SEEDBOX_ID> status`.
+
 ---
 
 ## Storage Sizing Tips for Creators

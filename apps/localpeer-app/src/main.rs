@@ -52,6 +52,14 @@ struct AppArgs {
     #[arg(long, default_value_t = false)]
     internet_only: bool,
 
+    /// Run strictly offline (no public relays, mDNS, DHT, or public discovery) for tests/air-gapped use.
+    #[arg(long, default_value_t = false)]
+    offline: bool,
+
+    /// Do not spawn the OS System Tray / macOS Menu Bar loop (keeps API/signal shutdown active).
+    #[arg(long, default_value_t = false)]
+    no_tray: bool,
+
     /// Disable broadcasting this channel's metadata to the public P2P discovery gossip mesh.
     #[arg(long, default_value_t = false)]
     private_channel: bool,
@@ -350,18 +358,30 @@ async fn boot_or_handoff(args: AppArgs) -> Result<Option<StartedShell>, String> 
         relay_setting_from_persisted(&persisted_net)
     };
 
-    let relay_only = args.relay_only || persisted_net.relay_only;
-    let config = NodeConfig {
-        data_dir: data_dir.clone(),
-        relay: if relay_only && matches!(relay_setting, RelaySetting::Disabled) {
+    let (relay_only, relay, enable_mdns, enable_mainline_dht, public_discovery) = if args.offline {
+        (false, RelaySetting::Disabled, false, false, false)
+    } else {
+        let ro = args.relay_only || persisted_net.relay_only;
+        let rl = if ro && matches!(relay_setting, RelaySetting::Disabled) {
             RelaySetting::Default
         } else {
             relay_setting
-        },
+        };
+        (
+            ro,
+            rl,
+            !args.internet_only && !ro,
+            true,
+            !args.private_channel,
+        )
+    };
+    let config = NodeConfig {
+        data_dir: data_dir.clone(),
+        relay,
         relay_only,
-        enable_mdns: !args.internet_only && !relay_only,
-        enable_mainline_dht: true,
-        public_discovery: !args.private_channel,
+        enable_mdns,
+        enable_mainline_dht,
+        public_discovery,
         bootstrap_peers: args.bootstrap_peers,
         ..NodeConfig::default()
     };
@@ -440,6 +460,7 @@ fn main() {
 /// and drive the Menu Bar event loop on the main thread.
 #[cfg(target_os = "macos")]
 fn run_macos_main(args: AppArgs) {
+    let no_tray = args.no_tray;
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Option<tray::TrayConfig>, String>>();
 
     let worker = std::thread::Builder::new()
@@ -500,7 +521,9 @@ fn run_macos_main(args: AppArgs) {
 
     match ready_rx.recv() {
         Ok(Ok(Some(tray_cfg))) => {
-            tray::run_macos_menu_bar_loop(tray_cfg, open_in_default_browser);
+            if !no_tray {
+                tray::run_macos_menu_bar_loop(tray_cfg, open_in_default_browser);
+            }
         }
         Ok(Ok(None)) => {}
         Ok(Err(e)) => {
@@ -520,6 +543,7 @@ fn run_macos_main(args: AppArgs) {
 
 #[cfg(not(target_os = "macos"))]
 fn run_default_main(args: AppArgs) {
+    let no_tray = args.no_tray;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -535,17 +559,25 @@ fn run_default_main(args: AppArgs) {
             }
         };
 
-        let tray_thread = tray::spawn_system_tray(
-            tray::TrayConfig {
-                base_url: started.base_url,
-                handle: started.handle_display,
-                shutdown_tx: started.shutdown_tx.clone(),
-                shutdown_rx: started.shutdown_rx.clone(),
-            },
-            open_in_default_browser,
-        );
+        let tray_thread = if no_tray {
+            None
+        } else {
+            tray::spawn_system_tray(
+                tray::TrayConfig {
+                    base_url: started.base_url,
+                    handle: started.handle_display,
+                    shutdown_tx: started.shutdown_tx.clone(),
+                    shutdown_rx: started.shutdown_rx.clone(),
+                },
+                open_in_default_browser,
+            )
+        };
 
-        println!("Seeding in background (System Tray active on Windows). Press Ctrl+C or use Tray -> Quit to stop.");
+        if no_tray {
+            println!("Seeding in headless mode (--no-tray). Press Ctrl+C or POST /api/shutdown to stop.");
+        } else {
+            println!("Seeding in background (System Tray active on Windows). Press Ctrl+C or use Tray -> Quit to stop.");
+        }
 
         let mut shutdown_rx = started.shutdown_rx;
         tokio::select! {

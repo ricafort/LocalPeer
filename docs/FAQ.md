@@ -106,6 +106,15 @@ Because there is no central video server, at least **one copy** needs to be onli
 ### Q: Do I have to download a giant 4 GB video before it starts playing?
 **No!** LocalPeer streams progressively using HTTP `206` byte ranges + BLAKE3 Bao verified 512 KiB windows over pooled QUIC connections (automatically upgrading from relay to direct UDP) — playback starts in ~1 second and lets you scrub straight to minute 45 without downloading the middle first.
 
+### Q: Will co-seeding slow down my home Wi-Fi or saturate my ISP upload speed?
+**No — you can cap it in 10 seconds (`v0.8.0+`)!** Open **Studio → 6. Customization → Storage Vault Manager → Home-ISP Upload Bandwidth Cap**, enter your limit in **Mbps** (for example, `15` Mbps on a 25 Mbps cable uplink, or `0` for unlimited), and click **Save Upload Cap**. The same cap enforces evenly across both P2P `iroh-blobs` seeding and optional `--public-web` streaming, and persists across restarts. On headless seedboxes, pass `--max-upload-mbps 15` or set `LOCALPEER_MAX_UPLOAD_MBPS=15`.
+
+### Q: Can I manage my 24/7 Raspberry Pi / NAS / VPS seedbox from my desktop without SSH or putting my private key on the server?
+**Yes (`v0.8.0+`)!** Authorize your desktop's 64-hex `ChannelId` on the seedbox with the revocable **`seedbox`** (`SeedboxMirror`) role (`localpeerd device-sync authorize --role seedbox`). Then open **Studio → 6. Customization → Pair & Sync to Your 24/7 Headless Seedbox → Inspect Live Status (`irpc`)** — or run `localpeerd remote --peer <SEEDBOX_ID> status` — to change storage budgets, upload caps, mirrored channels, and inspect P2P disputes over encrypted QUIC (`localpeer/rpc/1`). `viewer` sub-keys are denied for least privilege, and revoking a key cuts off even active sessions immediately.
+
+### Q: Can I stream huge 4K encrypted members-only videos without running out of RAM?
+**Yes (`v0.8.0+`)!** Members-only media is encrypted in 256 KiB authenticated **`LPENC1`** `XChaCha20-Poly1305` chunks, allowing **O(1)-RAM** streaming with exact HTTP `206 Partial Content` timeline seeking on multi-gigabyte 4K files.
+
 ### Q: Is it really "zero-server" if it uses an `iroh` relay?
 More precisely, LocalPeer has **zero central platform or backend servers**: there is no central video host, user/account database, search server, or ban/kill switch—identity, discovery (LAN mDNS + `iroh-gossip` + BitTorrent Mainline DHT), media blobs, comments, and search all live on peers.
 

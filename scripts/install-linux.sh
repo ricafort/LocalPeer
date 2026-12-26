@@ -9,7 +9,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-linux.sh | sh
-#   ./scripts/install-linux.sh [--version v0.7.4] [--dir ~/.local/bin] [--no-launch]
+#   ./scripts/install-linux.sh [--version v0.8.0] [--dir ~/.local/bin] [--no-launch]
 
 set -eu
 
@@ -21,7 +21,7 @@ LAUNCH_AFTER=1
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      VERSION="${2:?--version requires a tag such as v0.7.4}"
+      VERSION="${2:?--version requires a tag such as v0.8.0}"
       shift 2
       ;;
     --dir)
@@ -47,7 +47,7 @@ done
 # path traversal (`../`) or query parameters into the GitHub Releases download URL.
 if [ -n "${VERSION}" ]; then
   if ! printf '%s' "${VERSION}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
-    echo "Error: invalid --version '${VERSION}' (expected tag like v0.7.4)." >&2
+    echo "Error: invalid --version '${VERSION}' (expected tag like v0.8.0)." >&2
     exit 1
   fi
 fi

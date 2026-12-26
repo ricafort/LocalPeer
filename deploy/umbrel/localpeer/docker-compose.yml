@@ -8,9 +8,9 @@ services:
 
   server:
     # NOTE: Before opening the `getumbrel/umbrel-apps` PR, pin the exact multi-arch `@sha256:<digest>`
-    # emitted by `docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.7.4` once the
-    # `v0.7.4` Docker workflow finishes publishing the manifest list to GHCR.
-    image: ghcr.io/ricafort/localpeerd:0.7.4
+    # emitted by `docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.8.0` once the
+    # `v0.8.0` Docker workflow finishes publishing the manifest list to GHCR.
+    image: ghcr.io/ricafort/localpeerd:0.8.0
     user: "1000:1000"
     init: true
     restart: on-failure
@@ -20,6 +20,7 @@ services:
     environment:
       LOCALPEER_MIRROR_CHANNELS: "${LOCALPEER_MIRROR_CHANNELS:-}"
       LOCALPEER_PIN_BUDGET_GB: "${LOCALPEER_PIN_BUDGET_GB:-100}"
+      LOCALPEER_MAX_UPLOAD_MBPS: "${LOCALPEER_MAX_UPLOAD_MBPS:-}"
       LOCALPEER_PUBLIC_BASE_URL: "${LOCALPEER_PUBLIC_BASE_URL:-}"
       LOCALPEER_RELAY_ONLY: "${LOCALPEER_RELAY_ONLY:-false}"
     command:

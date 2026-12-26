@@ -1,7 +1,7 @@
 name: localpeer
 services:
   localpeer:
-    image: ghcr.io/ricafort/localpeerd:0.7.4
+    image: ghcr.io/ricafort/localpeerd:0.8.0
     container_name: localpeer-seedbox
     # Why user 0:0 here: CasaOS auto-creates `/DATA/AppData/$AppID/vault` as root:root on first boot.
     # Our `/usr/local/bin/docker-entrypoint.sh` fixes `/data` ownership to 1000:1000 and immediately
@@ -26,6 +26,7 @@ services:
     environment:
       LOCALPEER_MIRROR_CHANNELS: ""
       LOCALPEER_PIN_BUDGET_GB: "100"
+      LOCALPEER_MAX_UPLOAD_MBPS: ""
       LOCALPEER_PUBLIC_BASE_URL: ""
       LOCALPEER_RELAY_ONLY: "false"
     command:
@@ -40,6 +41,9 @@ services:
         - container: LOCALPEER_PIN_BUDGET_GB
           description:
             en_US: Maximum disk budget (GiB) for auto-pinned mirrored channel media.
+        - container: LOCALPEER_MAX_UPLOAD_MBPS
+          description:
+            en_US: Optional home-ISP upload bandwidth cap in Mbps (0 or blank = unlimited).
         - container: LOCALPEER_PUBLIC_BASE_URL
           description:
             en_US: Optional canonical HTTPS URL (e.g. https://videos.example.com) for OpenGraph cards and RSS links.
@@ -86,12 +90,12 @@ x-casaos:
   port_map: "4780"
   scheme: http
   index: /
-  version: "0.7.4"
+  version: "0.8.0"
   update_at: "2026-12-26"
   release_notes:
     en_US: |-
-      - `v0.7.4` release (multi-arch `amd64` + `arm64`) with zero-install creator web links (compatible with both `/watch/<slug>` and `/watch/<slug>.html`), 7-layer zero-server safety & offline visual NSFW frame guard, calm million-peer Home feed, and automated first-boot `/data` permissions handling + immediate non-root privilege drop (`UID 1000`).
-      - Zero-SSH environment variable configuration (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`).
+      - `v0.8.0` release (multi-arch `amd64` + `arm64`) adding `LPENC1` chunked streaming encrypted memberships (O(1) RAM HTTP `206`), real P2P `DisputeNotice` delivery with micro-PoW, authenticated `irpc 1.0` remote seedbox control (`localpeer/rpc/1`), and optional home-ISP upload bandwidth capping (`LOCALPEER_MAX_UPLOAD_MBPS`).
+      - Zero-SSH environment variable configuration (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_MAX_UPLOAD_MBPS`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`).
       - Built-in read-only HTML5 watch portal, seedbox onboarding page, `/health` JSON endpoint, `/rss.xml`, ActivityPub discovery, and Honest 3-Tier privacy-preserving view analytics.
   website: "https://ricafort.github.io/LocalPeer/"
   repo: "https://github.com/ricafort/LocalPeer"

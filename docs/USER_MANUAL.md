@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.7.4+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+> **Version:** `v0.8.0+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5` + `irpc 1.0`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
@@ -142,6 +142,12 @@ Because LocalPeer has **zero central servers**, nobody can ban your account—an
 - Open **Studio → 6. Customization → Storage Vault Manager**.
 - Toggle **Auto-Pin Subscribed Channels** on/off, slide your cache limit (`1 GiB – 500 GiB`), or click **Clear Cached Fan Blobs** (always preserves your own uploaded creations!).
 
+### Setting a Home-ISP Upload Bandwidth Cap (`v0.8.0+`)
+Want to help co-seed channels without slowing down Zoom calls, gaming, or your home Wi-Fi?
+1. Open **Studio → 6. Customization → Storage Vault Manager → Home-ISP Upload Bandwidth Cap**.
+2. Enter your desired ceiling in **Mbps** (e.g., `15` on a 25 Mbps cable uplink, or `0` for **Unlimited**) and click **Save Upload Cap**.
+3. The cap applies immediately across **both** P2P `iroh-blobs` seeding and optional `--public-web` streaming, and persists across restarts. *(Tip: On a headless seedbox, pass `--max-upload-mbps 15` or set `LOCALPEER_MAX_UPLOAD_MBPS=15` in Docker / Umbrel / CasaOS.)*
+
 ---
 
 ## 5. Creator Studio: Publishing 4K Video, Devlogs & Asset Drops
@@ -161,7 +167,7 @@ Click **+ Create** in the top bar (or open **Studio → 2. Content**):
    - Distribute `.zip`, `.blend`, `.godot`, sample packs, PDFs, or game builds with automatic `X-LocalPeer-BLAKE3` integrity verification—free or gated behind an encrypted `XChaCha20-Poly1305` supporter pass (0% platform cut!).
 4. **Community & Human-to-Human Copyright Dispute Inbox (`Studio → 4. Community`):**
    - Heart, Pin, or thread-hide comments inside your own videos (thread-scoped living-room moderation; never bans any user globally).
-   - Review and resolve signed peer-to-peer copyright notices directly creator-to-creator in the **Dispute Inbox**.
+   - Review and resolve signed peer-to-peer copyright notices delivered directly creator-to-creator over `LOCALPEER_SYNC_ALPN` (with offline outbox retry and BLAKE3 micro-PoW anti-spam for unknown claimants) in the **Dispute Inbox** — strictly informational, never gossiped publicly, and never triggering global bans.
 5. **Honest 3-Tier View Analytics (`Studio → 3. Analytics`):**
    - Because LocalPeer has **zero central tracking servers** and fans co-seed your videos for each other, LocalPeer gives you a **transparent breakdown** instead of a single black-box counter:
      - **Direct P2P Streams & Outbound Seeded (MB/GB):** Real unique viewers who streamed video data directly from your PC or 24/7 seedbox (deduplicated once per peer per 24 hours after `>= 2 MiB` or `>= 20%` transferred — scrubbing never double-counts!).
@@ -235,14 +241,14 @@ How do brands verify clicks and conversions without spying on your viewers?
   - Keep **Auto-add UTM tracking link** checked when creating a campaign (`?utm_source=localpeer&utm_medium=creator&utm_campaign=...`) and include the sponsor's **Unique Promo Code**.
   - The sponsor's own analytics and checkout server (GA4, Plausible, Shopify, Impact, PartnerStack, etc.) verifies real clicks and sales directly—making LocalPeer **100% click-fraud-proof** while preserving **100% viewer privacy**.
 - **Side 2 — Your Local LLM Owns Pricing, Pitching & ROI Reports (100% Private on Your GPU):**
-  - In **Studio → 5. Earn**, click **Copy Brand Media Kit (Markdown)** or **Copy Local-LLM Pitch & Pricing Prompt** (or connect Ollama / Claude / Cursor directly to `localpeerd`'s 9 MCP tools).
+  - In **Studio → 5. Earn**, click **Copy Brand Media Kit (Markdown)** or **Copy Local-LLM Pitch & Pricing Prompt** (or connect Ollama / Claude / Cursor directly to `localpeerd`'s 10 MCP tools).
   - Your local LLM reads your `#topic` inventory and catalog analytics to calculate niche CPM packages, match back-catalog videos to sponsors, and analyze end-of-month brand conversion CSVs without leaking a single dollar of revenue data to cloud AI.
 
-### 3. 0%-Cut Encrypted Memberships (`XChaCha20-Poly1305`)
+### 3. 0%-Cut Encrypted Memberships (`LPENC1` Chunked `XChaCha20-Poly1305`)
 - Keep **100%** instead of losing 12%–30% to Patreon, YouTube Memberships, or Apple's in-app cut:
-  1. When uploading a supporter-only video or asset drop (or private company training video), select a **Member Tier**. LocalPeer encrypts the file locally before hashing.
+  1. When uploading a supporter-only video or asset drop (or private company training video), select a **Member Tier**. LocalPeer stream-encrypts the file locally using the **`LPENC1` 256 KiB chunked `XChaCha20-Poly1305`** container before hashing.
   2. In **Studio → 5. Earn**, enter a paying supporter's (or employee's) 64-hex `ChannelId`, tier name, and duration, then click **Issue Membership Pass**.
-  3. Send them the generated X25519-sealed `LP_PASS1...` token—only their Ed25519 identity can unseal and stream/decrypt the content!
+  3. Send them the generated X25519-sealed `LP_PASS1...` token—only their Ed25519 identity can unseal and stream multi-GB 4K content in **O(1) RAM** with instant HTTP `206` timeline seeking!
 
 ### 4. Direct Tips & 0%-Cut Live SuperChats
 - Connect Stripe, Ko-fi, PayPal, Buy Me a Coffee, Bitcoin Lightning (`BOLT 12`), or Monero links in **Studio → 6. Customization** (and preview them directly inside **Studio → 5. Earn**). Live Ko-fi/Stripe webhooks also trigger cryptographically signed OBS SuperChat alerts at **0% platform cut**.
@@ -254,7 +260,7 @@ How do brands verify clicks and conversions without spying on your viewers?
 - **Local Whisper `.vtt` Captions:** Drop a GGML Whisper model (e.g., `ggml-base.en.bin`) into `<data_dir>/models/` to generate accurate `.vtt` subtitles and clickable auto-chapters 100% offline.
 - **Full-Transcript Instant Search (`tantivy`):** Every caption file is indexed locally so viewers can search inside spoken dialogue across your entire library with zero cloud API calls.
 - **Advisory Local Spam Shield:** Client-side heuristic labeling that *never* bans accounts globally and *never* filters channels you directly subscribed to.
-- **9 Built-In MCP Tools (`localpeerd`):** Connect Claude, Antigravity, Cursor, or local AI agents to `localpeerd` over MCP stdio/HTTP to inspect node status, vault stats, analytics, live status, publish posts, or swap sponsor slots automatically.
+- **10 Built-In MCP Tools (`localpeerd`):** Connect Claude, Antigravity, Cursor, or local AI agents to `localpeerd` over MCP stdio to inspect node status, vault stats, analytics, live status, publish posts, set upload bandwidth caps (`localpeer_set_upload_limit`), or swap sponsor slots automatically.
 
 ---
 
@@ -284,14 +290,43 @@ Cold viewers clicking a link on X, Discord, Reddit, or iMessage can watch instan
 
 > **Creator Responsibility Note:** Because LocalPeer runs zero central servers, you host your own public website or R2 bucket under your hosting provider's Terms and local laws. Only publish content you own or have rights to distribute.
 
+### Step-by-Step: Remote-Controlling Your 24/7 Seedbox Over `irpc 1.0` (`v0.8.0+`)
+Control your always-on Mini PC, NAS, Raspberry Pi, or VPS seedbox directly from your desktop Studio or terminal over encrypted QUIC (`localpeer/rpc/1`) — **zero SSH tunnels, zero web admin passwords, and never copying your root `LP1-...` key onto the server**:
+
+1. **Authorize your Studio PC on the seedbox (one-time, least-privilege `seedbox` role):**
+   ```bash
+   localpeerd --vault ./seedbox device-sync authorize \
+     --device-key <YOUR_WORKSTATION_64_HEX_CHANNEL_ID> \
+     --name "My Studio PC" \
+     --role seedbox
+   ```
+   *(Security note: `viewer` sub-keys are intentionally blocked from remote seedbox RPCs so a paired phone/tablet cannot change your budgets or upload caps.)*
+2. **Manage from Desktop Studio (no terminal required):**
+   - Open **Studio → 6. Customization → Pair & Sync to Your 24/7 Headless Seedbox**.
+   - Paste your seedbox's 64-hex `ChannelId` (or JSON Peer Ticket) and click **Inspect Live Status (`irpc`)**.
+   - Adjust the remote **Auto-Pin Budget (GiB)**, **Auto-Pin** toggle, and **Upload Cap (Mbps)**, click **Apply Remote Settings**, trigger **Mirror on Seedbox**, or click **Refresh Remote Disputes** to review your seedbox's P2P dispute inbox.
+3. **Or manage headlessly from the CLI:**
+   ```bash
+   localpeerd remote --peer <SEEDBOX_ID_OR_TICKET> status
+   localpeerd remote --peer <SEEDBOX_ID_OR_TICKET> set-budget --budget-gb 100
+   localpeerd remote --peer <SEEDBOX_ID_OR_TICKET> set-upload-limit --mbps 15
+   localpeerd remote --peer <SEEDBOX_ID_OR_TICKET> mirror --channel <CREATOR_ID>
+   localpeerd remote --peer <SEEDBOX_ID_OR_TICKET> disputes
+   ```
+4. **Revoke instantly anytime:** If a workstation is lost or retired, run:
+   ```bash
+   localpeerd --vault ./seedbox device-sync revoke --device-key <WORKSTATION_CHANNEL_ID>
+   ```
+   Revocation cuts off even an already-open QUIC session before the very next command executes.
+
 ### 24/7 Always-On Seedbox (`localpeerd`)
 Keep your channel online 24/7 from a 5W Apple Mac Mini, Intel N100/N150 Mini PC, NAS, Raspberry Pi, or \$5/mo VPS:
 ```bash
-# Direct CLI
-localpeerd --vault ./seedbox start --pin-budget-gb 100 --mirror <YOUR_64_HEX_CHANNEL_ID>
+# Direct CLI (with optional 15 Mbps home-ISP upload cap)
+localpeerd --vault ./seedbox start --pin-budget-gb 100 --max-upload-mbps 15 --mirror <YOUR_64_HEX_CHANNEL_ID>
 
 # Docker Compose
-MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> PIN_BUDGET_GB=100 docker compose up -d
+MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> PIN_BUDGET_GB=100 MAX_UPLOAD_MBPS=15 docker compose up -d
 ```
 - **1-Click Home Server Stores:** See [`deploy/umbrel/localpeer/`](../deploy/umbrel/localpeer/), [`deploy/casaos/localpeer/`](../deploy/casaos/localpeer/), and [docs/HARDWARE_GUIDE.md](./HARDWARE_GUIDE.md).
 

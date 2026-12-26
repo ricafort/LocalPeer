@@ -13,6 +13,11 @@ environment:
       - server
     default: "100"
     note: Maximum storage budget in GiB for auto-pinned mirrored channel media.
+  - name: LOCALPEER_MAX_UPLOAD_MBPS
+    services:
+      - server
+    default: ""
+    note: Optional home-ISP upload bandwidth cap in Mbps (0 or blank = unlimited).
   - name: LOCALPEER_PUBLIC_BASE_URL
     services:
       - server
@@ -28,7 +33,7 @@ environment:
     note: Set to true to enable Privacy Mode (route all encrypted QUIC P2P connections through relays to hide your home IP).
 category: media
 name: LocalPeer Seedbox
-version: "0.7.4"
+version: "0.8.0"
 tagline: Zero-server 24/7 P2P video & creator channel seedbox built on iroh 1.5
 description: >-
   LocalPeer Seedbox keeps your sovereign video channels, 4K uploads, Markdown devlogs, and signed asset drops online 24/7 from your own Umbrel — with zero cloud hosting bills, zero platform bans, and zero viewer tracking cookies.
@@ -38,7 +43,7 @@ description: >-
 
 
   Pair it from LocalPeer Desktop Studio (Windows, macOS, or Linux) or paste any 64-character ChannelId in App Settings to begin co-seeding automatically with zero SSH required.
-releaseNotes: ""
+releaseNotes: "v0.8.0 adds LPENC1 chunked streaming encrypted memberships (O(1) RAM HTTP 206), real P2P DisputeNotice delivery, authenticated irpc 1.0 remote seedbox control (localpeer/rpc/1), and optional home-ISP upload bandwidth capping (LOCALPEER_MAX_UPLOAD_MBPS)."
 
 developer: LocalPeer Open-Source Project
 website: https://ricafort.github.io/LocalPeer/
