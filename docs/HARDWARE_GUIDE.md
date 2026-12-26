@@ -39,6 +39,17 @@ localpeerd --vault ./seedbox start --pin-budget-gb 100 --mirror <YOUR_64_HEX_CHA
 ```
 Then pair it from your main PC in **LocalPeer Studio → Customization → Pair & Sync to Your 24/7 Headless Seedbox** so every new upload pushes straight to your always-on box over `iroh 1.5`.
 
+### Optional: Turn Your Seedbox Into a Zero-Install Web Watch Portal (`--public-web`)
+Want viewers on **iPhone, Android, Chrome, or Safari** to watch instantly without installing LocalPeer? Add `--public-web` and your HTTPS domain:
+```bash
+localpeerd --vault ./seedbox start \
+  --pin-budget-gb 100 \
+  --mirror <YOUR_64_HEX_CHANNEL_ID> \
+  --public-web 0.0.0.0:4780 \
+  --public-base-url https://videos.yourdomain.com
+```
+Expose port `4780` safely over HTTPS with **Cloudflare Tunnel**, **Tailscale Funnel**, **Caddy**, or **Nginx**, then paste `https://videos.yourdomain.com` into **Studio → 6. Customization → Zero-Install Web Links**. Both `/watch/<slug>` and `/watch/<slug>.html` serve instant HTML5 playback, OpenGraph preview cards, `/rss.xml`, and ActivityPub discovery — while keeping your private `LP1-...` key off the seedbox.
+
 ---
 
 ## Storage Sizing Tips for Creators

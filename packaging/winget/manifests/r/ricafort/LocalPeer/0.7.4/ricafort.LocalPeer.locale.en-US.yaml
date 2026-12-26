@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: ricafort.LocalPeer
+PackageVersion: 0.7.4
+PackageLocale: en-US
+Publisher: LocalPeer Open-Source Project
+PublisherUrl: https://github.com/ricafort/LocalPeer
+PublisherSupportUrl: https://github.com/ricafort/LocalPeer/issues
+PackageName: LocalPeer
+PackageUrl: https://ricafort.github.io/LocalPeer/
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/ricafort/LocalPeer/blob/main/LICENSE-MIT
+Copyright: Copyright (c) LocalPeer Contributors
+ShortDescription: Local-first, global P2P creator media app, Studio, and 24/7 seedbox.
+Description: >-
+  LocalPeer is an open-source, zero-server peer-to-peer creator publishing suite,
+  Studio, Live Streaming control room, and 24/7 seedbox built in Rust on iroh 1.5.
+  Original creators keep cryptographic ownership of their channels and media vaults,
+  run local GPU encoding and on-device AI, and optionally mirror to static sites,
+  Cloudflare R2, RSS, and Fediverse discovery endpoints with zero platform cut.
+Moniker: localpeer
+Tags:
+  - p2p
+  - video
+  - creator-studio
+  - iroh
+  - streaming
+  - seedbox
+  - open-source
+ReleaseNotesUrl: https://github.com/ricafort/LocalPeer/releases/tag/v0.7.4
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

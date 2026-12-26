@@ -138,6 +138,17 @@ async fn public_web_serves_watch_page_opengraph_http206_rss_and_hides_member_blo
     assert!(watch_html.contains("https://videos.example.org/watch/instant-web-watch"));
     assert!(watch_html.contains(&format!("localpeer://watch/{}/{pub_blob}", daemon.node().channel_id().to_hex())));
 
+    // 2b. Optional `.html` suffix also resolves cleanly so static-export and `--public-web`
+    //     share URLs (`{base}/watch/<slug>.html`) stay 100% interchangeable.
+    let watch_html_ext = client
+        .get(format!("{base}/watch/instant-web-watch.html"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(watch_html_ext.status(), reqwest::StatusCode::OK);
+    let watch_html_ext_body = watch_html_ext.text().await.unwrap();
+    assert!(watch_html_ext_body.contains("Instant Web Watch Demo"));
+
     // 3. Members-only slug returns 404 on the public web mirror.
     let priv_watch = client
         .get(format!("{base}/watch/{priv_slug}"))

@@ -263,43 +263,53 @@ pub(crate) fn parse_media_kind(raw: &str) -> MediaKind {
 pub(crate) struct PeerVisualMeta {
     pub(crate) handle: String,
     pub(crate) avatar_url: Option<String>,
-    pub(crate) first_mirror: Option<String>,
+    /// Creator's own canonical zero-install HTTPS web portal base URL (populated only for
+    /// `self_ch` so Copy Share Link upgrades automatically to `{base}/watch/<slug>.html`).
+    pub(crate) public_base_url: Option<String>,
 }
 
-pub(crate) fn percent_encode_query_val(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 12);
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "%{b:02X}");
-        }
+/// Validates a creator-supplied `public_base_url` used for zero-install web watch links.
+/// Allows strictly `https://` URLs (or loopback `http://127.0.0.1` / `http://localhost` for
+/// offline tests) with no embedded credentials, query string, or fragment.
+pub(crate) fn sanitize_public_base_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
     }
-    out
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match parsed.scheme() {
+        "https" => Some(trimmed.to_string()),
+        "http" if is_loopback => Some(trimmed.to_string()),
+        _ => None,
+    }
 }
 
 pub(crate) async fn build_visual_meta_map(state: &UiState) -> HashMap<ChannelId, PeerVisualMeta> {
     let mut map = HashMap::new();
     let self_ch = state.daemon.node().channel_id();
     let (local_handle, _, _, local_avatar, _, _) = current_local_profile(state).await;
-    let local_mirror = state
-        .daemon
-        .node()
-        .store()
-        .get_channel_profile(&self_ch)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|p| p.payload.blossom_mirrors.into_iter().next())
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|m| m.starts_with("https://"));
+    let social_cfg = load_social_announce_config(state.daemon.node().data_dir());
+    let local_public_base = sanitize_public_base_url(&social_cfg.public_base_url);
     map.insert(
         self_ch,
         PeerVisualMeta {
             handle: local_handle,
             avatar_url: local_avatar,
-            first_mirror: local_mirror,
+            public_base_url: local_public_base,
         },
     );
     for peer in state.daemon.node().discovered_peers() {
@@ -310,23 +320,12 @@ pub(crate) async fn build_visual_meta_map(state: &UiState) -> HashMap<ChannelId,
         let avatar_url = peer
             .avatar_blob
             .map(|b| format!("/api/thumb/{}/{}", hex, b.to_hex()));
-        let first_mirror = state
-            .daemon
-            .node()
-            .store()
-            .get_channel_profile(&peer.channel_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|p| p.payload.blossom_mirrors.into_iter().next())
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|m| m.starts_with("https://"));
         map.insert(
             peer.channel_id,
             PeerVisualMeta {
                 handle,
                 avatar_url,
-                first_mirror,
+                public_base_url: None,
             },
         );
     }
@@ -428,18 +427,20 @@ pub(crate) fn manifest_to_dto(
         })
         .collect();
 
-    // When the creator has configured a public passive HTTPS R2 / Blossom mirror on their
-    // signed ChannelProfile, attach `?m=<mirror>` inside the private `#watch/...` fragment
-    // so viewers on iPhone/Chrome can play immediately with zero app install!
-    let share_url = match meta_map
-        .get(&env.author)
-        .and_then(|m| m.first_mirror.as_deref())
+    // When the creator has configured their own Zero-Install Web URL (`public_base_url`),
+    // default Copy Share Link on their own PUBLIC creations to `{base}/watch/<slug>.html`
+    // (works seamlessly on both Static Channel Site Exports and `--public-web` portals).
+    // Members-only encrypted creations and other creators' videos always use the P2P launcher
+    // hash link without any `?m=` parameter (preserving safe-harbor isolation).
+    let share_url = if env.author == state.daemon.node().channel_id()
+        && env.payload.member_tier_key_id.is_none()
+        && let Some(base) = meta_map
+            .get(&env.author)
+            .and_then(|m| m.public_base_url.as_deref())
     {
-        Some(mirror) => format!(
-            "{SHARE_LINK_BASE}{creator_hex}/{blob_hex}?m={}",
-            percent_encode_query_val(mirror)
-        ),
-        None => format!("{SHARE_LINK_BASE}{creator_hex}/{blob_hex}"),
+        format!("{base}/watch/{}.html", env.payload.slug)
+    } else {
+        format!("{SHARE_LINK_BASE}{creator_hex}/{blob_hex}")
     };
 
     Some(CreationDto {

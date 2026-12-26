@@ -1,0 +1,8 @@
+# Created using winget-manifest template for LocalPeer (MIT OR Apache-2.0)
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
+
+PackageIdentifier: ricafort.LocalPeer
+PackageVersion: 0.7.4
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.6.0

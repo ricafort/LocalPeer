@@ -1,4 +1,4 @@
-// LocalPeer Companion — Clean-Room Manifest V3 Content Script (v0.6.8)
+// LocalPeer Companion — Clean-Room Manifest V3 Content Script (v0.7.4)
 // 1. Auto-detects explicit creator `localpeer:@handle#tag`, `localpeer://channel/<64-hex>`,
 //    `localpeer://watch/<64-hex>/<64-hex>`, and `#watch/...` links in YouTube descriptions/bios.
 // 2. Detects active, deleted, 404, age-gated, or terminated YouTube videos/channels and queries
@@ -312,7 +312,7 @@
         : "Removed / 404 — Recover in LocalPeer P2P";
       upsertBadge(label, targetUrl, "rescue");
     } else if (res.matched && res.match_kind === "video") {
-      upsertBadge("Watch Ad-Free in LocalPeer P2P", res.watch_url, "matched");
+      upsertBadge("Open Creator's Official LocalPeer Mirror", res.watch_url, "matched");
     } else if (res.matched && res.match_kind === "bio_handle") {
       upsertBadge(
         `Found ${res.creator_handle} — Open in LocalPeer P2P`,

@@ -11,7 +11,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh
-#   ./scripts/install-macos.sh [--version v0.6.9] [--dir ~/Applications] [--no-launch]
+#   ./scripts/install-macos.sh [--version v0.7.4] [--dir ~/Applications] [--no-launch]
 
 set -eu
 
@@ -23,7 +23,7 @@ LAUNCH_AFTER=1
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      VERSION="${2:?--version requires a tag such as v0.6.9}"
+      VERSION="${2:?--version requires a tag such as v0.7.4}"
       shift 2
       ;;
     --dir)
@@ -49,7 +49,7 @@ done
 # path traversal (`../`) or query parameters into the GitHub Releases download URL.
 if [ -n "${VERSION}" ]; then
   if ! printf '%s' "${VERSION}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
-    echo "Error: invalid --version '${VERSION}' (expected tag like v0.6.9)." >&2
+    echo "Error: invalid --version '${VERSION}' (expected tag like v0.7.4)." >&2
     exit 1
   fi
 fi

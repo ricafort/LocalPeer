@@ -4614,33 +4614,115 @@
       }
     });
 
-    // === v0.5.1 Outbound Social Announcer (Mastodon / Fediverse & Bluesky) ===
+    // === v0.5.1 Outbound Social Announcer & v0.7.4 Zero-Install Web Links ===
+    // Keep loaded Mastodon metadata in memory so saving just the Zero-Install Web URL
+    // never blanks out the creator's saved instance URL, visibility, or auto-announce flag.
+    let loadedSocialAnnounceCfg = {
+      mastodon_instance_url: "",
+      visibility: "public",
+      public_base_url: "",
+      auto_announce_on_publish: false,
+      has_mastodon_token: false,
+    };
+
+    function syncPublicBaseUrlUi(rawUrl) {
+      const clean = (rawUrl || "").trim();
+      const zeroEl = document.getElementById("zero-install-base-url");
+      const baseEl = document.getElementById("social-public-base-url");
+      const exportEl = document.getElementById("static-export-base-url");
+      const zeroPill = document.getElementById("zero-install-web-pill");
+      if (zeroEl) zeroEl.value = clean;
+      if (baseEl) baseEl.value = clean;
+      if (exportEl && clean) exportEl.value = clean;
+      if (zeroPill) {
+        if (clean) {
+          zeroPill.textContent = "Share Links: Zero-Install Web ✓";
+          zeroPill.className = "pill online";
+        } else {
+          zeroPill.textContent = "Share Links: P2P Launcher Only";
+          zeroPill.className = "pill";
+        }
+      }
+    }
+
     async function loadSocialAnnounceConfig() {
       try {
         const res = await fetch("/api/social-announce/config");
         if (!res.ok) return;
         const cfg = await res.json();
+        loadedSocialAnnounceCfg = {
+          mastodon_instance_url: cfg.mastodon_instance_url || "",
+          visibility: cfg.visibility || "public",
+          public_base_url: cfg.public_base_url || "",
+          auto_announce_on_publish: !!cfg.auto_announce_on_publish,
+          has_mastodon_token: !!cfg.has_mastodon_token,
+        };
         const instEl = document.getElementById("social-mastodon-url");
         const visEl = document.getElementById("social-visibility");
         const tokEl = document.getElementById("social-mastodon-token");
-        const baseEl = document.getElementById("social-public-base-url");
         const pill = document.getElementById("social-announce-pill");
-        if (instEl) instEl.value = cfg.mastodon_instance_url || "";
-        if (visEl) visEl.value = cfg.visibility || "public";
-        if (baseEl) baseEl.value = cfg.public_base_url || "";
+        if (instEl) instEl.value = loadedSocialAnnounceCfg.mastodon_instance_url;
+        if (visEl) visEl.value = loadedSocialAnnounceCfg.visibility;
+        syncPublicBaseUrlUi(loadedSocialAnnounceCfg.public_base_url);
         if (tokEl) {
           tokEl.value = "";
-          tokEl.placeholder = cfg.has_mastodon_token
+          tokEl.placeholder = loadedSocialAnnounceCfg.has_mastodon_token
             ? "Token saved in local vault (leave blank to keep existing)"
             : "Personal Access Token (write:statuses · stored locally)";
         }
         if (pill) {
-          const ready = !!(cfg.mastodon_instance_url && cfg.has_mastodon_token);
+          const ready = !!(loadedSocialAnnounceCfg.mastodon_instance_url && loadedSocialAnnounceCfg.has_mastodon_token);
           pill.textContent = ready ? "Mastodon: Ready" : "Mastodon: Not Configured";
           pill.className = ready ? "pill online" : "pill";
         }
       } catch {}
     }
+
+    async function saveZeroInstallWebUrl(nextUrl) {
+      const out = document.getElementById("zero-install-status");
+      if (out) {
+        out.style.color = "var(--muted)";
+        out.textContent = nextUrl ? "Saving default zero-install web link..." : "Clearing default web link...";
+      }
+      try {
+        // Send loaded Mastodon fields with empty token + `clear_token: false` so saving
+        // the web URL never touches or wipes an existing Mastodon access token.
+        const res = await fetch("/api/social-announce/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mastodon_instance_url: loadedSocialAnnounceCfg.mastodon_instance_url || "",
+            mastodon_access_token: "",
+            clear_token: false,
+            visibility: loadedSocialAnnounceCfg.visibility || "public",
+            public_base_url: nextUrl,
+            auto_announce_on_publish: !!loadedSocialAnnounceCfg.auto_announce_on_publish,
+          }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        await loadSocialAnnounceConfig();
+        await refresh();
+        if (out) {
+          out.style.color = "var(--emerald)";
+          out.textContent = nextUrl
+            ? "Saved! Copy Share Link on your public videos now defaults to your instant web watch URL."
+            : "Cleared. Copy Share Link now defaults to the P2P launcher link (#watch/...).";
+        }
+      } catch (e) {
+        if (out) {
+          out.style.color = "#f59e0b";
+          out.textContent = "Save failed: " + e.message;
+        }
+      }
+    }
+
+    document.getElementById("btn-save-zero-install-url")?.addEventListener("click", async () => {
+      const val = (document.getElementById("zero-install-base-url")?.value || "").trim();
+      await saveZeroInstallWebUrl(val);
+    });
+    document.getElementById("btn-clear-zero-install-url")?.addEventListener("click", async () => {
+      await saveZeroInstallWebUrl("");
+    });
 
     document.getElementById("btn-save-social-announce")?.addEventListener("click", async () => {
       const out = document.getElementById("social-announce-status");
@@ -4652,8 +4734,10 @@
           body: JSON.stringify({
             mastodon_instance_url: (document.getElementById("social-mastodon-url")?.value || "").trim(),
             mastodon_access_token: (document.getElementById("social-mastodon-token")?.value || "").trim(),
+            clear_token: false,
             visibility: document.getElementById("social-visibility")?.value || "public",
             public_base_url: (document.getElementById("social-public-base-url")?.value || "").trim(),
+            auto_announce_on_publish: !!loadedSocialAnnounceCfg.auto_announce_on_publish,
           }),
         });
         if (!res.ok) throw new Error(await res.text());
@@ -4662,6 +4746,7 @@
           out.textContent = "Saved! Use Studio → Content → Promote on any video to post live or share to Bluesky/Mastodon/X.";
         }
         await loadSocialAnnounceConfig();
+        await refresh();
       } catch (e) {
         if (out) {
           out.style.color = "#f59e0b";
@@ -5487,7 +5572,7 @@
     });
 
     refresh().then(async () => {
-      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus(), loadSyncConfig(), loadNetworkScaleSettings()]);
+      await Promise.all([refreshLiveStreams(), loadPlaylists(), loadAutoStartStatus(), loadVaultAndLanStatus(), loadSyncConfig(), loadNetworkScaleSettings(), loadSocialAnnounceConfig()]);
       const landed = await handleInitialDeepLink(false);
       // `refresh()` already populated the local catalog once; only trigger an active P2P internet
       // discovery pass on startup when the user actually landed on Discover.

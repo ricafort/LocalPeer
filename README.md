@@ -71,9 +71,15 @@ LocalPeer is **not** asking creators to abandon their existing audiences or pick
   curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh
   ```
   Installs `LocalPeer.app` to `/Applications` (with native Menu Bar seeding + `localpeer://` deep links), verifies `SHA256SUMS.txt`, clears browser quarantine, and exposes the `localpeerd` CLI. *(Prefer dragging a `.dmg`? Download `LocalPeer-aarch64-apple-darwin.dmg` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases), drag `LocalPeer.app` to Applications, and if macOS Gatekeeper warns on unsigned open-source builds, click **System Settings → Privacy & Security → Open Anyway** or run `xattr -cr /Applications/LocalPeer.app`. You can also package locally via `./scripts/build-macos-release.sh`.)*
-- **Windows / Linux:**
-  1. Download the latest archive from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases) (or build locally on Windows with `.\scripts\build-release.ps1`).
-  2. Launch **`LocalPeer`** (`LocalPeer.exe` on Windows, `LocalPeer.app` on macOS).
+- **Linux (`x86_64` — 1-Line Installer, No `sudo` Required):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-linux.sh | sh
+  ```
+  Verifies `SHA256SUMS.txt`, installs `LocalPeer` + `localpeerd` into `~/.local/bin`, copies the companion extension, and registers `localpeer://` desktop handling via `xdg-mime`.
+- **Windows / Portable & Package Managers:**
+  1. Download `LocalPeer-windows-x86_64.zip` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases), extract, and run `LocalPeer.exe` or `Install-LocalPeer.ps1` (or build locally with `.\scripts\build-release.ps1`).
+  2. Ready-to-publish **Homebrew Cask** (macOS) and **`winget`** (Windows) manifests live in [`packaging/`](./packaging/README.md).
+  3. Launch **`LocalPeer`** (`LocalPeer.exe` on Windows, `LocalPeer.app` on macOS, `LocalPeer` on Linux):
      - Your default browser opens automatically to `http://127.0.0.1:4780`.
      - LocalPeer keeps seeding quietly from the **Windows System Tray** or **macOS Menu Bar** even after you close the browser tab.
      - Your Ed25519 identity and BLAKE3 vault persist cleanly in `%LOCALAPPDATA%\LocalPeer` (Windows), `~/Library/Application Support/LocalPeer` (macOS), or `~/.local/share/localpeer` (Linux).
@@ -123,7 +129,7 @@ Because LocalPeer has **zero central servers**, nobody can ban your channel—an
 - **Instant Progressive 4K Streaming & 1-Click Co-Seeding:** `iroh-blobs` BLAKE3-verified Bao chunk-range streaming (`HTTP 206 Partial Content`) over pooled QUIC connections with a progress-aware stall watchdog starts playback and seeks mid-file in ~1 second—even across internet relays—with a 1-click **Help Co-Seed Channel** button and optional **Privacy Mode (`--relay-only`)** to hide your home IP.
 - **Zero-Install Browser & Mobile PWA Playback:** Share `#watch/...` links backed by your own free Cloudflare R2/Blossom auto-mirror, run `localpeerd start --public-web 0.0.0.0:8080` (with OpenGraph X/Discord cards, `/rss.xml`, and installable Mobile PWA), or export a \$0/month **Static Channel Website** (`localpeerd export-site` / Studio `.zip`) for GitHub or Cloudflare Pages.
 - **Familiar Clean-Room Watch Experience:** 2-column Watch Page, Up Next + Autoplay, Theater Mode (`T`), Playback Speed, PiP, `J`/`K`/`L` hotkeys, Timeline Chapters, WebVTT Subtitles, Clickable Timestamps, Threaded Replies, Watch History, Watch Later, Liked Videos, and binge-watching **Playlists / Series**.
-- **Day-1 RSS Subscriptions Feed:** Import YouTube `subscriptions.csv`, FreeTube `.db`, NewPipe `.json`, or OPML (100% offline, zero Google login) and poll unauthenticated public Atom feeds—automatically upgrading mirrored videos to ad-free native P2P.
+- **Day-1 RSS Subscriptions Feed:** Import YouTube `subscriptions.csv`, FreeTube `.db`, NewPipe `.json`, or OPML (100% offline, zero Google login) and poll unauthenticated public Atom feeds—automatically upgrading mirrored videos to a creator's official native P2P mirror.
 
 ### LocalPeer Studio (0% Platform Cut)
 - **Channel Insurance Batch Importers:** 1-click offline Google Takeout `.zip` and local Master Video Folder batch importers with auto-captured 16:9 thumbnails and optional local GPU encoding (`av1_nvenc`, `av1_amf`, `av1_qsv`, `videotoolbox`, `-movflags +faststart`).
@@ -136,11 +142,10 @@ Because LocalPeer has **zero central servers**, nobody can ban your channel—an
 - **100% On-Device AI (`localpeer-ai`):** Local `tantivy` full-text search (indexing spoken `.vtt` dialogue), local Whisper `.vtt` auto-captions (`<data_dir>/models/ggml-base.en.bin`), 1-click chapter suggestion, and a toggleable client-side Advisory Spam Shield that **never** bans accounts or filters direct subscriptions.
 - **Checksummed `LP1-...` Recovery Key:** Back up or restore your permanent Ed25519 `@handle#tag` across devices cleanly.
 
-### YouTube Lifeboat Browser Companion (MV3)
-1. Open `chrome://extensions` (Chrome / Edge / Brave) and enable **Developer mode**.
-2. Click **Load unpacked** and select `extensions/browser-companion`.
-3. Visit any YouTube video or channel while LocalPeer is running:
-   - Mirrored videos display **"Watch Ad-Free in LocalPeer P2P"** at your exact playback timestamp.
+### YouTube Lifeboat Browser Companion (MV3 — Firefox AMO & GitHub Releases)
+1. Install the signed Firefox `.xpi` (recommended) or extract `localpeer-companion-chrome.zip` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases) (or load `extensions/browser-companion` unpacked in Developer mode).
+2. Visit any YouTube video or channel while LocalPeer is running:
+   - Mirrored videos display **"Open Creator's Official LocalPeer Mirror"** at your exact playback timestamp.
    - Terminated YouTube channels display **"Channel Removed — Recover in LocalPeer P2P"**.
 
 ---

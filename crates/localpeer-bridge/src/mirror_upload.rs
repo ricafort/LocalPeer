@@ -2,11 +2,12 @@
 //!
 //! Why this module exists (`artifacts/peertube_gap_closure_plan.md` Phase C):
 //! When a creator's laptop sleeps, at least one online copy of their BLAKE3 blobs must exist for
-//! 24/7 availability and instant iPhone/Chrome browser playback (`docs/index.html?m=<mirror>`).
+//! 24/7 availability and instant iPhone/Chrome browser playback via creator-hosted static sites
+//! (`localpeerd export-site`) or `--public-web`.
 //! Cloudflare R2 gives every creator 10 GB free storage + $0 egress forever. Uploading each
 //! content-addressed blob under its 64-char hex BLAKE3 hash (`/{blake3_hex}`) lets both
-//! `HttpRangeGateway` (BLAKE3-verified fallback) and `docs/index.html` stream seamlessly—with
-//! zero LocalPeer-operated cloud servers and zero vendor lock-in.
+//! `HttpRangeGateway` (BLAKE3-verified fallback) and creator-hosted static sites stream
+//! seamlessly—with zero LocalPeer-operated cloud servers and zero vendor lock-in.
 //!
 //! Security & memory invariants:
 //! - Pure-Rust RFC 2104 HMAC-SHA256 + AWS SigV4 (`AWS4-HMAC-SHA256`) using existing `sha2` crate

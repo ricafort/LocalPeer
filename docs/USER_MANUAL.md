@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.7.3+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
+> **Version:** `v0.7.4+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
@@ -17,7 +17,7 @@
 7. [Live Streaming, Live Chat & 0%-Cut Donations (OBS + Browser)](#7-live-streaming-live-chat--0-cut-donations-obs--browser)
 8. [0%-Cut Monetization: Multi-Sponsor Campaigns, Local-LLM Media Kit & Memberships](#8-0-cut-monetization-multi-sponsor-campaigns-local-llm-media-kit--memberships)
 9. [100% On-Device AI & MCP Agent Automation](#9-100-on-device-ai--mcp-agent-automation)
-10. [24/7 Seedboxes, Custom `iroh-relay` & Scaling](#10-247-seedboxes-custom-iroh-relay--scaling)
+10. [24/7 Seedboxes, Zero-Install Web Links & Scaling](#10-247-seedboxes-zero-install-web-links--scaling)
 11. [How P2P Availability Works & Real-World Scenarios](#11-how-p2p-availability-works--real-world-scenarios)
 12. [Trust, Safety, Anti-Scam & Protecting Your Family, Friends & Colleagues](#12-trust-safety-anti-scam--protecting-your-family-friends--colleagues)
 13. [Troubleshooting & Quick FAQ](#13-troubleshooting--quick-faq)
@@ -68,6 +68,16 @@
    - **Unsigned open-source Gatekeeper note:** If macOS shows *"Apple could not verify 'LocalPeer'"* when downloaded through a web browser, open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/LocalPeer.app` once in Terminal.
 3. **Menu Bar 24/7 Seeding:** Closing the browser tab does **not** stop LocalPeer—click the LocalPeer icon in your **macOS Menu Bar** anytime to reopen Viewer/Studio, toggle **Start at Login**, or **Quit**.
 4. **Build `.app` + `.dmg` locally on your Mac:** Run `./scripts/build-macos-release.sh` from a source checkout (and `./scripts/uninstall-macos.sh` to uninstall while preserving your vault).
+
+### Linux (`x86_64` — 1-Line Installer, No `sudo` Required)
+```bash
+curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-linux.sh | sh
+```
+- Downloads the official `LocalPeer-x86_64-unknown-linux-gnu.tar.gz` release, verifies **`SHA256SUMS.txt`** (fail-closed), atomically installs **`LocalPeer`** and **`localpeerd`** into `~/.local/bin`, copies the browser companion to `~/.local/share/localpeer/browser-companion`, and registers `localpeer://` deep-link handling via `.desktop` + `xdg-mime`.
+- On Linux `arm64`, use the multi-arch seedbox Docker image (`ghcr.io/ricafort/localpeerd:latest`) or build from source below.
+
+### Package Managers (Homebrew & `winget`)
+Ready-to-publish manifests for **Homebrew Cask** (macOS Apple Silicon) and **`winget`** (Windows `x64`) live in [`packaging/README.md`](../packaging/README.md).
 
 ### Building From Source (Windows / macOS / Linux — Rust `1.91+`)
 ```bash
@@ -120,7 +130,7 @@ Because LocalPeer has **zero central servers**, nobody can ban your account—an
   - **FreeTube** `.db`
   - **NewPipe** `.json`
   - Standard **OPML** XML
-  LocalPeer polls unauthenticated public Atom RSS feeds locally (zero Google login) and automatically upgrades any mirrored video to native ad-free P2P playback!
+  LocalPeer polls unauthenticated public Atom RSS feeds locally (zero Google login) and automatically upgrades any mirrored video to your creator's official native P2P mirror!
 
 ### Cinema Watch Player Controls & Hotkeys
 - **Instant Progressive 4K Seeking:** Powered by loopback HTTP `206` Bao chunk ranges over pooled QUIC connections—serves the prefetched faststart header immediately, streams missing 512 KiB verified windows on demand across the internet, and shows live buffering status with automatic reconnect + 1-click **↻ Retry Stream** recovery if a peer drops mid-playback.
@@ -167,6 +177,10 @@ LocalPeer is designed to run **parallel** to YouTube—never forcing you to aban
 
 1. **Google Takeout `.zip` Batch Import:** While your YouTube channel is active, export via Google Takeout and drop the `.zip` into **Studio → 2. Content → Batch Import** (or point at your local rendered Masters folder).
 2. **Paste Your 60-Second YouTube Lifeboat Link:** Copy `localpeer:@yourhandle#tag` from **Studio → 6. Customization** into your YouTube **About** bio. Anyone running LocalPeer or the included **MV3 Browser Companion** (`extensions/browser-companion`) is automatically routed to your P2P channel—even if YouTube ever terminates your account!
+   - **Installing the Browser Companion (Firefox & Chromium):**
+     1. **Firefox (Recommended — Independent of Google):** Install the signed `.xpi` from **Firefox Add-ons (AMO)** or download `localpeer-companion-firefox.xpi` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) (`about:debugging#/runtime/this-firefox` → *Load Temporary Add-on…* for quick testing).
+     2. **Chrome / Brave / Edge / Arc:** Download & extract `localpeer-companion-chrome.zip` from GitHub Releases (or use the `browser-companion` folder installed alongside LocalPeer), open `chrome://extensions`, toggle **Developer mode**, and click **Load unpacked**.
+     3. When a creator mirrors a video, the floating badge displays **"Open Creator's Official LocalPeer Mirror"** at your exact timestamp (and offers 1-click Lifeboat recovery on deleted/404 pages).
 3. **Two-Way & Outbox Folder Sync:** Configure an **Outbox Auto-Sync Folder** in Studio so any new video rendered by DaVinci Resolve / Premiere / OBS is automatically hashed, signed, and published into LocalPeer (with optional `localpeer_to_youtube`, `youtube_to_localpeer`, or `bidirectional` sync targets).
 
 ---
@@ -244,7 +258,31 @@ How do brands verify clicks and conversions without spying on your viewers?
 
 ---
 
-## 10. 24/7 Seedboxes, Custom `iroh-relay` & Scaling
+## 10. 24/7 Seedboxes, Zero-Install Web Links & Scaling
+
+### Step-by-Step: Let Anyone Watch Without Installing an App (`v0.7.4+`)
+Cold viewers clicking a link on X, Discord, Reddit, or iMessage can watch instantly in **Chrome, Safari, iPhone, or Android** — while keeping LocalPeer as a 100% zero-central-server platform! Pick **either** creator-owned path below (takes ~2 minutes):
+
+#### Path A — \$0/mo Static Website + Optional Free Cloudflare R2 *(Easiest for Most Creators)*
+1. *(Optional, for large 4K files)* Open **Studio → 6. Customization → 24/7 Free Auto-Mirror**, enter your own free-tier **Cloudflare R2** bucket (10 GB free, \$0 egress forever) or Blossom URL, save, and click **Sync Entire Catalog Now**.
+2. In **Studio → 6. Customization → 1-Click Static Channel Website Export**, enter your website URL (e.g. `https://alice.github.io/videos` or `https://videos.yourdomain.com`) and click **Download Ready-to-Host .zip**.
+3. Deploy the extracted folder to free **GitHub Pages** or **Cloudflare Pages** (drag-and-drop).
+4. In **Studio → 6. Customization → Zero-Install Web Links**, paste that exact `https://...` URL and click **Save Default Web Link**.
+5. Done! Clicking **Share** on any *public* video now copies `{your-url}/watch/<slug>.html` — with instant HTML5 playback, rich X/Discord/iMessage preview cards, RSS/ActivityPub discovery, and a 1-click *Open in LocalPeer P2P* upgrade button. *(Members-only encrypted videos always stay on private `#watch/...` P2P links.)*
+
+#### Path B — 24/7 Home Seedbox / Umbrel / CasaOS / Tunnel (`--public-web`)
+1. Run `localpeerd` with `--public-web` and your canonical public HTTPS URL:
+   ```bash
+   localpeerd --vault ./seedbox start --pin-budget-gb 100 \
+     --mirror <YOUR_64_HEX_CHANNEL_ID> \
+     --public-web 0.0.0.0:4780 \
+     --public-base-url https://videos.yourdomain.com
+   ```
+2. Expose port `4780` safely over HTTPS using **Cloudflare Tunnel**, **Tailscale Funnel**, **Caddy**, or **Nginx**.
+3. Paste `https://videos.yourdomain.com` into **Studio → 6. Customization → Zero-Install Web Links** and click **Save Default Web Link**.
+4. Both `/watch/<slug>` and `/watch/<slug>.html` work identically on `--public-web` portals, so share links stay interchangeable with Path A!
+
+> **Creator Responsibility Note:** Because LocalPeer runs zero central servers, you host your own public website or R2 bucket under your hosting provider's Terms and local laws. Only publish content you own or have rights to distribute.
 
 ### 24/7 Always-On Seedbox (`localpeerd`)
 Keep your channel online 24/7 from a 5W Apple Mac Mini, Intel N100/N150 Mini PC, NAS, Raspberry Pi, or \$5/mo VPS:
@@ -261,8 +299,8 @@ MIRROR_CHANNEL=<YOUR_64_HEX_CHANNEL_ID> PIN_BUDGET_GB=100 docker compose up -d
 Open **Studio → 6. Customization → Network Scale**:
 - **Privacy Mode (`--relay-only` — Hide Home IP):** Toggle **Privacy Mode: Hide Home IP (Relay-Only)** (or launch with `--relay-only`) to disable direct UDP hole-punching and LAN mDNS, routing all end-to-end encrypted QUIC traffic strictly through your default or self-hosted `iroh-relay`.
 - **Custom `iroh-relay`:** Deploy your own stateless TLS relay in 1 command using [`deploy/iroh-relay/docker-compose.yml`](../deploy/iroh-relay/docker-compose.yml) (`RELAY_DOMAIN=relay.yourdomain.com docker compose up -d`), then enter `https://relay.yourdomain.com` in **Relay Mode → Custom** (or launch with `--relay-url https://relay.yourdomain.com`).
-- **24/7 Free Auto-Mirror (Cloudflare R2 / S3 / Blossom):** Enter your own free-tier **Cloudflare R2** bucket (10 GB free, \$0 egress forever), S3/MinIO, or Blossom PUT endpoint in **24/7 Free Auto-Mirror** and click **Save Auto-Mirror Settings** + **Sync Entire Catalog Now** (or run `localpeerd mirror-sync` headlessly). New public uploads mirror automatically keyed by BLAKE3 hash (`/{blake3_hex}`), keeping your channel online 24/7 and enabling instant iPhone/Chrome browser playback on `#watch/...` links while viewers still verify every byte with BLAKE3.
-- **Instant Browser Playback & Mobile PWA (`localpeerd --public-web` + Static Site Export):** Run `localpeerd start --public-web 0.0.0.0:8080` on a seedbox/NAS/VPS (or click **Export Static Channel Website (.zip)** / `localpeerd export-site` for \$0 GitHub/Cloudflare Pages hosting) to serve Google-searchable `/watch/<slug>` pages, OpenGraph X/Discord preview cards, `/rss.xml`, `sitemap.xml`, and an installable Mobile PWA (`Add to Home Screen`).
+- **24/7 Free Auto-Mirror (Cloudflare R2 / S3 / Blossom):** Enter your own free-tier **Cloudflare R2** bucket (10 GB free, \$0 egress forever), S3/MinIO, or Blossom PUT endpoint in **24/7 Free Auto-Mirror** and click **Save Auto-Mirror Settings** + **Sync Entire Catalog Now** (or run `localpeerd mirror-sync` headlessly). New public uploads mirror automatically keyed by BLAKE3 hash (`/{blake3_hex}`), keeping your channel online 24/7 as a BLAKE3-verified P2P fallback and powering instant Chrome/Safari/iPhone playback on your own **Static Channel Website** (`export-site`). *(The project's static `ricafort.github.io/LocalPeer` launcher stays strictly a local `127.0.0.1` app handoff page.)*
+- **Instant Browser Playback & Mobile PWA (`localpeerd --public-web` + Static Site Export):** Run `localpeerd start --public-web 0.0.0.0:4780` on a seedbox/NAS/VPS (or click **Export Static Channel Website (.zip)** / `localpeerd export-site` for \$0 GitHub/Cloudflare Pages hosting) to serve Google-searchable `/watch/<slug>.html` pages, OpenGraph X/Discord preview cards, `/rss.xml`, `sitemap.xml`, and an installable Mobile PWA (`Add to Home Screen`).
 - **Sharded `#topic` Discovery:** Join focused interest rooms (`#local-ai`, `#hardware`, `#rust`, `#gamedev`) directly from the **Network Scale** panel.
 
 ---
@@ -335,7 +373,10 @@ Because LocalPeer is **100% zero-server open-source software** with no central b
   ```
 - **Are my identity and memberships tied to one device? Do subscriptions sync across devices?**
   - **Identity & Encrypted Passes:** Never locked to hardware! Restoring your `LP1-...` Recovery Key on a second PC gives you the exact same `ChannelId`, so your `LP_PASS1...` encrypted memberships unlock on every device.
-  - **Subscriptions & Watch History:** In `v0.4.3`, subscriptions live locally in each device's `replica.sqlite` (or connect from your phone/laptop to your home PC via LAN/Tailscale to share the exact same subscriptions immediately). **Zero-server encrypted multi-device sync** (1-click QR pairing + revocable Viewer Sub-Keys + `.lpsync` encrypted backup) is slated for `v0.5.0` — see [`artifacts/scale_and_roadmap.md`](../artifacts/scale_and_roadmap.md).
+  - **Subscriptions, Playlists & Watch History (`v0.5.2+` Zero-Server Encrypted Multi-Device Sync):** Open **Studio → 6. Customization → Multi-Device Sync** to move or sync your library with zero central servers:
+    - **1-Click Encrypted `.lpsync` Bundle (`XChaCha20-Poly1305`):** Export and import subscriptions, playlists, watch-later, watch history, supporter passes, and safety settings encrypted under your passphrase.
+    - **60-Second Ephemeral P2P Pairing (`LPPAIR1-...`):** Pair a second device directly over `iroh 1.5` with a matching 4-digit visual verification code.
+    - **Revocable Viewer Sub-Keys:** Keep your root `LP1-...` creator key strictly on your main workstation while authorizing secondary devices individually (revoke anytime in 1 click!).
 - **Does LocalPeer work behind strict corporate firewalls?** Yes — ~85–90% of connections punch directly over UDP/QUIC, and strict NATs automatically fail over to `iroh-relay` (or your company's own self-hosted `iroh-relay` inside your VPC/LAN).
 - **A remote peer's video buffers briefly or shows `↻ Retry Stream`:** Cross-internet streams start immediately over `iroh-relay` and automatically upgrade to faster direct UDP over the reused QUIC connection. If a creator's laptop goes offline (with no co-seeders or Blossom mirror configured), the player shows an error banner with **↻ Retry Stream** once the peer comes back online.
 - **Need help or found a bug?** Open an issue at https://github.com/ricafort/LocalPeer/issues.

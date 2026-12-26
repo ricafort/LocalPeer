@@ -22,7 +22,7 @@
 
 ---
 
-## Package for Chrome Web Store & Firefox Add-ons (AMO)
+## Package for Firefox Add-ons (AMO) & GitHub Releases
 
 - **Windows (PowerShell):**
   ```powershell
@@ -34,5 +34,5 @@
   ```
 
 Outputs:
-- `dist/localpeer-companion-chrome.zip` — ready to upload to the Chrome Web Store / Edge Add-ons.
-- `dist/localpeer-companion-firefox.xpi` — ready to upload to Firefox Add-ons (AMO).
+- `dist/localpeer-companion-firefox.xpi` — recommended distribution via **Firefox Add-ons (AMO)** and direct GitHub Releases.
+- `dist/localpeer-companion-chrome.zip` — portable unpacked archive distributed directly via GitHub Releases for Chrome / Brave / Edge / Arc users (*Developer mode → Load unpacked*).

@@ -28,8 +28,17 @@ LocalPeer is a **100% free, open-source (`MIT OR Apache-2.0`), zero-server peer-
 - **Bluesky (`ATProto`)** excels as a fast-moving public text town square (~15M+ MAU). LocalPeer's `--public-web` and \$0 Static Channel Sites emit full OpenGraph (`og:image`) cards that render crisp video previews in Bluesky/X/Discord posts and play instantly in mobile browsers or `localpeer://` P2P.
 - **Nostr & Blossom** excel at key-native notes and Lightning Zaps. LocalPeer natively supports NIP-71 (`kind: 21/22`) export, 1-click Cloudflare R2 / Blossom auto-mirroring, and `BOLT 12` tipping—adding multi-peer 4K `iroh 1.5` swarming, 0%-cut multi-sponsors, and 100% local Whisper/`tantivy` AI underneath.
 
+### Q: Do viewers have to install LocalPeer just to watch my videos?
+**No — not when you enable Zero-Install Web Links (`v0.7.4+`, takes 2 minutes)!** You have two free, creator-owned options:
+1. **Path A — \$0/mo Static Website + Optional Free Cloudflare R2 (Easiest):** Export your channel via **Studio → 6. Customization → 1-Click Static Channel Website Export** (`.zip`), drop it on free **GitHub Pages** or **Cloudflare Pages**, and optionally attach your free-tier **Cloudflare R2** bucket (10 GB free, \$0 egress).
+2. **Path B — 24/7 Home Seedbox (`--public-web`):** Run `localpeerd start --public-web 0.0.0.0:4780 --public-base-url https://videos.yourdomain.com` behind Cloudflare Tunnel, Tailscale Funnel, or Caddy.
+
+Paste your `https://...` URL into **Studio → 6. Customization → Zero-Install Web Links** and click **Save Default Web Link**. From then on, **Copy Share Link** on every *public* video shares `{your-url}/watch/<slug>.html` — playing instantly in Chrome, Safari, iPhone, and Android with rich X/Discord/iMessage preview cards and a 1-click *Open in LocalPeer P2P* upgrade button. *(Members-only encrypted videos always stay on private P2P links.)*
+
+*Why doesn't `ricafort.github.io/LocalPeer` stream strangers' videos itself?* Because LocalPeer stays strictly open-source software (like WordPress, Hugo, or OBS Studio) — never operating a central video portal preserves our zero-server architecture and legal safe harbor.
+
 ### Q: Does LocalPeer cost anything? Do I need an account or credit card?
-**\$0 forever.** No account signup, no email required, no credit card, and zero platform fees. Download the app from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) and you're live in 60 seconds.
+**\$0 forever.** No account signup, no email required, no credit card, and zero platform fees. Download from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest), run our 1-line **macOS** / **Linux** / **Windows** installers, or grab the **Homebrew Cask** / **`winget`** manifests in [`packaging/README.md`](../packaging/README.md) — you're live in 60 seconds.
 
 ---
 

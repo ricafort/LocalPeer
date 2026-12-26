@@ -2173,11 +2173,26 @@ pub(crate) async fn api_save_social_announce_config(
         "private" => "private".to_string(),
         _ => "public".to_string(),
     };
+    let raw_public_base = req.public_base_url.trim().trim_end_matches('/');
+    let public_base_url = if raw_public_base.is_empty() {
+        String::new()
+    } else {
+        match sanitize_public_base_url(raw_public_base) {
+            Some(clean) => clean,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "public_base_url must be a valid https:// URL (or loopback http://127.0.0.1 / http://localhost for local testing) with no credentials, query, or fragment",
+                )
+                    .into_response();
+            }
+        }
+    };
     let cfg = localpeer_bridge::SocialAnnounceConfig {
         mastodon_instance_url: req.mastodon_instance_url.trim().trim_end_matches('/').to_string(),
         mastodon_access_token: token,
         visibility,
-        public_base_url: req.public_base_url.trim().trim_end_matches('/').to_string(),
+        public_base_url,
         auto_announce_on_publish: req.auto_announce_on_publish,
     };
     if !cfg.mastodon_instance_url.is_empty()
@@ -2192,6 +2207,8 @@ pub(crate) async fn api_save_social_announce_config(
         "saved": true,
         "has_mastodon_token": !cfg.mastodon_access_token.is_empty(),
         "mastodon_instance_url": cfg.mastodon_instance_url,
+        "public_base_url": cfg.public_base_url,
+        "visibility": cfg.visibility,
         "auto_announce_on_publish": cfg.auto_announce_on_publish,
     }))
     .into_response()

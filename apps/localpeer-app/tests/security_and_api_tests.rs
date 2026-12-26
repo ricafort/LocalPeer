@@ -10,7 +10,7 @@
 
 use localpeer_app::{
     is_allowed_loopback_origin, is_newer_semver, is_safe_external_url, parse_localpeer_uri,
-    serve_local_shell,
+    serve_local_shell, serve_local_shell_with_shutdown,
 };
 use localpeer_node::{NodeConfig, RelaySetting};
 use localpeerd::{DaemonRpc, LocalDaemon};
@@ -2128,6 +2128,150 @@ async fn calm_homepage_pagination_scoped_peers_and_no_auto_refresh_flicker() {
     assert_eq!(self_scan["flagged"], true);
     assert_eq!(self_scan["bypassed_for_subscription"], true);
     assert_eq!(self_scan["should_pause_and_blur"], false);
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+}
+
+#[tokio::test]
+async fn zero_install_public_base_url_upgrades_public_share_urls_and_skips_members() {
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "sharecreator".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+
+    // Publish one public video and one encrypted members-only video.
+    let pub_file = dir.path().join("public-share.mp4");
+    std::fs::write(&pub_file, b"public-share-video-bytes").unwrap();
+    let pub_env = daemon
+        .node()
+        .publish_file(
+            &pub_file,
+            "Public Share Test".to_string(),
+            "Testing zero-install share links".to_string(),
+            localpeer_proto::MediaKind::Video,
+            Some("public-share-test".to_string()),
+        )
+        .await
+        .expect("publish public video");
+    let pub_blob = pub_env.payload.renditions[0].blob.to_hex();
+
+    let priv_file = dir.path().join("member-share.mp4");
+    std::fs::write(&priv_file, b"member-only-secret-bytes").unwrap();
+    let priv_env = daemon
+        .node()
+        .publish_member_only_media(
+            &priv_file,
+            None,
+            None,
+            "Members Only Share Test".to_string(),
+            "Encrypted video must never use a public web share link".to_string(),
+            localpeer_proto::MediaKind::Video,
+            vec!["vip".to_string()],
+            None,
+            vec![],
+            "vip".to_string(),
+        )
+        .await
+        .expect("publish member video");
+    let priv_slug = priv_env.payload.slug.clone();
+    let priv_blob = priv_env.payload.renditions[0].blob.to_hex();
+    let creator_hex = daemon.node().channel_id().to_hex();
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (addr, handle) = serve_local_shell_with_shutdown(daemon, 0, Some(shutdown_tx.clone()))
+        .await
+        .expect("serve local shell");
+    let _ = shutdown_rx;
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Default `share_url` (no `public_base_url`) uses `#watch/<creator>/<blob>` with no `?m=`.
+    let status_default: serde_json::Value = client
+        .get(format!("{base}/api/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let creations_default = status_default["creations"].as_array().unwrap();
+    let pub_default = creations_default
+        .iter()
+        .find(|c| c["slug"] == "public-share-test")
+        .unwrap()["share_url"]
+        .as_str()
+        .unwrap();
+    assert!(pub_default.ends_with(&format!("#watch/{creator_hex}/{pub_blob}")));
+    assert!(!pub_default.contains("?m="));
+
+    // 2. Reject hostile `javascript:` / non-HTTPS `public_base_url`.
+    let bad_js = client
+        .post(format!("{base}/api/social-announce/config"))
+        .json(&serde_json::json!({ "public_base_url": "javascript:alert(1)" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_js.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let bad_http = client
+        .post(format!("{base}/api/social-announce/config"))
+        .json(&serde_json::json!({ "public_base_url": "http://videos.example.com" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_http.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 3. Configure a valid creator `public_base_url` and verify public share links upgrade
+    //    while members-only share links remain strictly on `#watch/<creator>/<blob>`.
+    let ok_save = client
+        .post(format!("{base}/api/social-announce/config"))
+        .json(&serde_json::json!({ "public_base_url": "https://videos.example.com/" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_save.status(), reqwest::StatusCode::OK);
+    let save_json: serde_json::Value = ok_save.json().await.unwrap();
+    assert_eq!(save_json["public_base_url"], "https://videos.example.com");
+
+    let status_upgraded: serde_json::Value = client
+        .get(format!("{base}/api/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let creations_upgraded = status_upgraded["creations"].as_array().unwrap();
+    let pub_upgraded = creations_upgraded
+        .iter()
+        .find(|c| c["slug"] == "public-share-test")
+        .unwrap()["share_url"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        pub_upgraded,
+        "https://videos.example.com/watch/public-share-test.html"
+    );
+
+    let priv_upgraded = creations_upgraded
+        .iter()
+        .find(|c| c["slug"] == priv_slug)
+        .unwrap()["share_url"]
+        .as_str()
+        .unwrap();
+    assert!(priv_upgraded.ends_with(&format!("#watch/{creator_hex}/{priv_blob}")));
+    assert!(!priv_upgraded.contains("videos.example.com"));
 
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;

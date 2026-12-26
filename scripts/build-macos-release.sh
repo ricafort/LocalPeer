@@ -59,13 +59,13 @@ fi
 if [ -z "${VERSION}" ]; then
   # Extract `[workspace.package] version = "..."` cleanly without external TOML tools.
   VERSION="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
-  VERSION="${VERSION:-0.6.9}"
+  VERSION="${VERSION:-0.7.4}"
 fi
 
 # Strip any leading "v" and validate semver so Info.plist XML stays strictly well-formed.
 PLIST_VERSION="${VERSION#v}"
 if ! printf '%s' "${PLIST_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
-  echo "Error: invalid version '${VERSION}' for Info.plist (expected semver like 0.6.9)." >&2
+  echo "Error: invalid version '${VERSION}' for Info.plist (expected semver like 0.7.4)." >&2
   exit 1
 fi
 

@@ -133,7 +133,7 @@ if ([string]::IsNullOrWhiteSpace($displayVersion)) {
         if ($m) { $displayVersion = $m.Matches[0].Groups[1].Value }
     }
 }
-if ([string]::IsNullOrWhiteSpace($displayVersion)) { $displayVersion = "0.6.9" }
+if ([string]::IsNullOrWhiteSpace($displayVersion)) { $displayVersion = "0.7.4" }
 
 # Register clean per-user entry in Windows Settings -> Installed Apps.
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalPeer"

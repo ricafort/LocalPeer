@@ -489,10 +489,13 @@ async fn page_watch_video(
     State(state): State<PublicWebState>,
     Path(slug): Path<String>,
 ) -> Response {
+    // Accept optional `.html` suffix so `{public_base_url}/watch/<slug>.html` share links work
+    // identically across both Static Channel Site Exports and live `--public-web` portals.
+    let clean_slug = slug.strip_suffix(".html").unwrap_or(&slug);
     let items = collect_public_creations(&state).await;
     let Some((ch, prof, env)) = items
         .into_iter()
-        .find(|(_, _, e)| e.payload.slug == slug)
+        .find(|(_, _, e)| e.payload.slug == clean_slug)
     else {
         return (StatusCode::NOT_FOUND, "Video not found").into_response();
     };

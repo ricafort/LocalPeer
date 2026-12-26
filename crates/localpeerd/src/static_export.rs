@@ -291,13 +291,9 @@ pub async fn export_static_channel_site(
             media_bundled += 1;
         }
 
-        let launcher_url = match &first_mirror {
-            Some(m) => format!(
-                "https://ricafort.github.io/LocalPeer/#watch/{ch_hex}/{blob_hex}?m={}",
-                percent_encode(m)
-            ),
-            None => format!("https://ricafort.github.io/LocalPeer/#watch/{ch_hex}/{blob_hex}"),
-        };
+        // Do not attach `?m=` third-party mirror URLs to the static project launcher domain;
+        // `docs/index.html` stays strictly a local `127.0.0.1` handoff page for legal isolation.
+        let launcher_url = format!("https://ricafort.github.io/LocalPeer/#watch/{ch_hex}/{blob_hex}");
 
         // Pick best instant HTML5 playback source: bundled file -> creator R2/Blossom mirror -> poster CTA.
         let direct_video_src = bundled_media_rel
@@ -825,19 +821,6 @@ fn escape_html(raw: &str) -> String {
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&#39;"),
             _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn percent_encode(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 12);
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "%{b:02X}");
         }
     }
     out

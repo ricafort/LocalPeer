@@ -1181,6 +1181,45 @@
           </div>
         </div>
 
+        <div class="card" style="border-color:rgba(16,185,129,0.45)">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <h3>Zero-Install Web Links (Let Anyone Watch in Chrome / Safari / iPhone)</h3>
+            <span class="pill" id="zero-install-web-pill">Share Links: P2P Launcher Only</span>
+          </div>
+          <p class="muted" style="margin-top:6px">
+            Set your own public HTTPS website URL below and <strong>Copy Share Link</strong> on every public video automatically shares an instant browser-playable link (<code>/watch/&lt;slug&gt;.html</code> with rich X/Discord/iMessage preview cards and an <em>Open in LocalPeer P2P</em> button). Members-only encrypted videos always keep private P2P launcher links.
+          </p>
+          <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+            <input id="zero-install-base-url" class="mono" placeholder="Your public website URL (e.g. https://alice.github.io/videos or https://videos.yourdomain.com)" style="flex:1;min-width:260px" />
+            <button class="btn sm" id="btn-save-zero-install-url">Save Default Web Link</button>
+            <button class="btn secondary sm" id="btn-clear-zero-install-url">Clear</button>
+          </div>
+          <div class="muted" id="zero-install-status" style="margin-top:6px;font-size:12px"></div>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;font-size:12.5px;color:var(--cyan)">2-Minute Setup Guide (2 Free, Zero-Lock-In Paths)</summary>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px">
+              <div style="padding:10px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.55)">
+                <strong style="font-size:12.5px;color:var(--emerald)">Path A — $0/mo Static Site + Free R2</strong>
+                <ol class="muted" style="font-size:12px;margin:6px 0 0 18px;padding:0;line-height:1.55">
+                  <li>Optional: configure your free Cloudflare R2 mirror below (10 GB free, $0 egress).</li>
+                  <li>Click <strong>Download Ready-to-Host .zip</strong> in the card below.</li>
+                  <li>Deploy the folder to GitHub Pages or Cloudflare Pages.</li>
+                  <li>Paste your HTTPS site URL above and click <strong>Save Default Web Link</strong>.</li>
+                </ol>
+              </div>
+              <div style="padding:10px;border-radius:10px;border:1px solid var(--border);background:rgba(15,23,42,0.55)">
+                <strong style="font-size:12.5px;color:var(--cyan)">Path B — 24/7 Home Seedbox / Tunnel</strong>
+                <p class="muted" style="font-size:12px;margin:6px 0 0;line-height:1.55">
+                  Run <code>localpeerd start --public-web 0.0.0.0:4780 --public-base-url https://videos.yourdomain.com</code> on your mini-PC, Umbrel, or CasaOS behind Cloudflare Tunnel, Tailscale Funnel, or Caddy — then paste your URL above.
+                </p>
+              </div>
+            </div>
+          </details>
+          <p class="muted" style="margin-top:8px;font-size:11.5px;line-height:1.45">
+            <strong>Creator Responsibility Notice:</strong> You host your own public website or R2 bucket under your hosting provider&rsquo;s Terms and local laws. Only publish content you own or have rights to distribute. LocalPeer developers never host, index, or route your public site.
+          </p>
+        </div>
+
         <div class="card" style="border-color:rgba(34,211,238,0.45)">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
             <h3>1-Click Static Channel Website Export (Free Google SEO, X Cards &amp; RSS)</h3>
