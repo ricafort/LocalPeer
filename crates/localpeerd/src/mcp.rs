@@ -208,6 +208,17 @@ pub async fn handle_jsonrpc_line(daemon: &LocalDaemon, line: &str) -> Option<Val
                     "inputSchema": { "type": "object", "properties": {} }
                 },
                 {
+                    "name": "localpeer_set_upload_limit",
+                    "description": "Set and persist the home-ISP upload bandwidth cap (`0` = unlimited). Accepts `max_upload_kbps` or `max_upload_mbps`.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "max_upload_kbps": { "type": "integer" },
+                            "max_upload_mbps": { "type": "integer" }
+                        }
+                    }
+                },
+                {
                     "name": "localpeer_live_status",
                     "description": "Return active local live broadcast session and tracked P2P live streams.",
                     "inputSchema": { "type": "object", "properties": {} }
@@ -314,6 +325,8 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
                 "handle": st.handle,
                 "http_gateway_url": st.http_gateway_url,
                 "auto_pin_budget_bytes": st.auto_pin_budget_bytes,
+                "max_upload_kbps": daemon.node().max_upload_kbps(),
+                "bytes_uploaded": daemon.node().bytes_uploaded(),
             })
         }
         "localpeer_list_creations" => {
@@ -491,6 +504,29 @@ async fn dispatch_tool_call(daemon: &LocalDaemon, params: &Value) -> Result<Valu
             json!({
                 "active_session": active,
                 "tracked_streams_count": tracked.len(),
+            })
+        }
+        "localpeer_set_upload_limit" => {
+            let kbps = match (
+                args.get("max_upload_kbps").and_then(|v| v.as_u64()),
+                args.get("max_upload_mbps").and_then(|v| v.as_u64()),
+            ) {
+                (Some(k), _) => k,
+                (None, Some(m)) => m.saturating_mul(1_000),
+                (None, None) => {
+                    return Err((
+                        -32602,
+                        "provide max_upload_kbps or max_upload_mbps (0 = unlimited)".to_string(),
+                    ));
+                }
+            };
+            if let Err(e) = daemon.node().set_max_upload_kbps(kbps) {
+                return Ok(mcp_tool_error(e.to_string()));
+            }
+            json!({
+                "max_upload_kbps": kbps,
+                "max_upload_mbps": kbps / 1_000,
+                "bytes_uploaded": daemon.node().bytes_uploaded(),
             })
         }
         "localpeer_publish_post" => {

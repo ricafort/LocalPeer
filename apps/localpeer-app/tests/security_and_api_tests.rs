@@ -2367,3 +2367,131 @@ async fn member_stream_supports_lpenc1_chunk_crossing_http206_and_416() {
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
 }
+
+#[tokio::test]
+async fn bandwidth_and_remote_seedbox_rpc_studio_routes() {
+    let studio_dir = tempfile::tempdir().unwrap();
+    let seedbox_dir = tempfile::tempdir().unwrap();
+
+    let daemon = LocalDaemon::start(
+        "studio-user".to_string(),
+        NodeConfig {
+            data_dir: studio_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            public_discovery: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start studio daemon");
+    let studio_ch = daemon.node().channel_id();
+
+    let seedbox = localpeer_node::LocalPeerNode::start(
+        localpeer_proto::SigningIdentity::from_seed([77u8; 32]),
+        NodeConfig {
+            data_dir: seedbox_dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            public_discovery: false,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start remote seedbox");
+    seedbox
+        .publish_channel_profile("Remote Box".into(), "remotebox".into(), "Seedbox".into())
+        .await
+        .unwrap();
+    seedbox
+        .authorize_device_subkey(
+            studio_ch,
+            "Creator Studio".into(),
+            localpeer_proto::DeviceSubKeyRole::SeedboxMirror,
+            30,
+        )
+        .unwrap();
+    let seedbox_ticket = serde_json::to_string(&seedbox.endpoint_addr()).unwrap();
+
+    let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+    let (addr, handle) = serve_local_shell_with_shutdown(daemon, 0, Some(shutdown_tx.clone()))
+        .await
+        .expect("serve local shell");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. Upload bandwidth GET/POST + /api/vault exposes max_upload_kbps.
+    let bw0: serde_json::Value = client
+        .get(format!("{base}/api/network/bandwidth"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bw0["max_upload_kbps"].as_u64(), Some(0));
+
+    let bw1: serde_json::Value = client
+        .post(format!("{base}/api/network/bandwidth"))
+        .json(&serde_json::json!({ "max_upload_mbps": 12 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bw1["max_upload_kbps"].as_u64(), Some(12_000));
+    assert_eq!(bw1["max_upload_mbps"].as_u64(), Some(12));
+
+    let vault: serde_json::Value = client
+        .get(format!("{base}/api/vault"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(vault["max_upload_kbps"].as_u64(), Some(12_000));
+
+    // 2. Authenticated irpc 1.0 remote seedbox control routes succeed.
+    let rpc_status: serde_json::Value = client
+        .post(format!("{base}/api/seedbox/rpc/status"))
+        .json(&serde_json::json!({ "target": seedbox_ticket }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        rpc_status["channel_id"].as_str(),
+        Some(seedbox.channel_id().to_hex().as_str())
+    );
+    assert!(
+        rpc_status["handle"]
+            .as_str()
+            .is_some_and(|h| h.starts_with("@remotebox#"))
+    );
+
+    let rpc_settings: serde_json::Value = client
+        .post(format!("{base}/api/seedbox/rpc/settings"))
+        .json(&serde_json::json!({
+            "target": seedbox_ticket,
+            "budget_gb": 5,
+            "auto_pin_enabled": true,
+            "max_upload_kbps": 6_000
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rpc_settings["max_upload_kbps"].as_u64(), Some(6_000));
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    seedbox.shutdown().await.unwrap();
+}

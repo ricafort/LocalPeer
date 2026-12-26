@@ -354,6 +354,13 @@ pub(crate) async fn build_studio_router_internal(
         .route("/api/lan-pair", get(api_lan_pair_status).post(api_lan_pair_toggle))
         .route("/api/seedbox", get(api_seedbox_status))
         .route("/api/seedbox/pair", post(api_seedbox_pair))
+        .route("/api/network/bandwidth", get(api_bandwidth_get).post(api_bandwidth_set))
+        .route("/api/seedbox/rpc/status", post(api_seedbox_rpc_status))
+        .route("/api/seedbox/rpc/creations", post(api_seedbox_rpc_creations))
+        .route("/api/seedbox/rpc/settings", post(api_seedbox_rpc_settings))
+        .route("/api/seedbox/rpc/mirror", post(api_seedbox_rpc_mirror))
+        .route("/api/seedbox/rpc/unmirror", post(api_seedbox_rpc_unmirror))
+        .route("/api/seedbox/rpc/disputes", post(api_seedbox_rpc_disputes))
         .route("/api/export/nip71/{slug}", get(api_export_nip71))
         .route("/api/export/static-site", post(api_export_static_site))
         .route(

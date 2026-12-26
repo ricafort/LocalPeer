@@ -2665,6 +2665,7 @@ version = "0.7.4"
 dependencies = [
  "axum",
  "clap",
+ "futures-util",
  "irpc",
  "localpeer-ai",
  "localpeer-bridge",

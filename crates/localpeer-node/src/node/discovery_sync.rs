@@ -669,162 +669,19 @@ impl LocalPeerNode {
         peer_addr: EndpointAddr,
         auto_pin: bool,
     ) -> Result<SubscribeSyncSummary, NodeError> {
-        self.store.subscribe(channel, auto_pin).await?;
-        self.discovery.set_channel_protected(channel, true);
-
-        // Strip direct IP addresses in Privacy Mode (`relay_only`) and cache the peer's address
-        // in both `memory_lookup` and `discovery` so immediately following subscription receipts,
-        // likes, comments, and view receipts reuse the creator's relay URL instead of timing out
-        // on a cold Mainline DHT lookup.
-        let dial_addr = self.sanitize_peer_addr(peer_addr);
-        if !dial_addr.addrs.is_empty() {
-            self.memory_lookup.add_endpoint_info(dial_addr.clone());
-        }
-        self.discovery
-            .upsert_peer(channel, "subscribe", true, Some(dial_addr.clone()));
-
-        if self.config.relay_only {
-            let _ = tokio::time::timeout(Duration::from_secs(3), self.endpoint.online()).await;
-        }
-        let connect_timeout = if self.config.relay_only {
-            Duration::from_secs(15)
-        } else {
-            Duration::from_secs(8)
+        let ctx = SubscribeSyncContext {
+            data_dir: &self.config.data_dir,
+            store: &self.store,
+            blobs: &self.blobs,
+            endpoint: &self.endpoint,
+            discovery: &self.discovery,
+            memory_lookup: &self.memory_lookup,
+            relay_only: self.config.relay_only,
+            unknown_key_pow_bits: self.config.unknown_key_pow_bits,
+            auto_pin_enabled: &self.auto_pin_enabled,
+            auto_pin_budget_bytes: &self.auto_pin_budget_bytes,
         };
-        let sync_conn = tokio::time::timeout(
-            connect_timeout,
-            self.endpoint.connect(dial_addr.clone(), LOCALPEER_SYNC_ALPN),
-        )
-        .await
-        .map_err(|_| NodeError::Transport("timeout dialing sync peer".to_string()))?
-        .map_err(|e| NodeError::Transport(format!("dial sync peer: {e}")))?;
-
-        let records = fetch_all_records_paginated(&sync_conn, channel, 20).await?;
-        let mut records_ingested = 0usize;
-        let mut blobs_to_pin: Vec<(BlobHash, u64)> = Vec::new();
-        let pre_sync_safety = self.load_safety_policy();
-        let channel_refused = pre_sync_safety.is_channel_refused(&channel);
-
-        for rec in records {
-            if let SyncRecord::CreationManifest(ref env) = rec {
-                // Skip ingesting or auto-pinning any manifest matched by multi-frame pHash,
-                // BLAKE3, or BadBits opaque refusal entries.
-                let phash_refused = pre_sync_safety.is_any_phash_refused(
-                    env.payload.provenance_phash.as_ref(),
-                    &env.payload.frame_phashes,
-                );
-                let any_blob_refused = env
-                    .payload
-                    .renditions
-                    .iter()
-                    .any(|r| pre_sync_safety.is_blob_refused(&r.blob));
-                if channel_refused || phash_refused || any_blob_refused {
-                    continue;
-                }
-                for r in &env.payload.renditions {
-                    blobs_to_pin.push((r.blob, r.byte_len));
-                }
-            }
-            if let SyncRecord::SponsorSlot(ref env) = rec
-                && let Some(clip) = env.payload.clip_blob
-            {
-                blobs_to_pin.push((clip, 0));
-            }
-            if let Err(e) = self
-                .store
-                .ingest_sync_record(rec, self.config.unknown_key_pow_bits)
-                .await
-            {
-                warn!("skipping invalid synced record from {channel}: {e}");
-                continue;
-            }
-            records_ingested += 1;
-        }
-        sync_conn.close(0u32.into(), b"sync-done");
-
-        let mut blobs_pinned = 0usize;
-        let mut blobs_evicted = 0usize;
-
-        if auto_pin && self.auto_pin_enabled.load(Ordering::Relaxed) && !blobs_to_pin.is_empty() {
-            let blob_conn = self
-                .endpoint
-                .connect(dial_addr, iroh_blobs::ALPN)
-                .await
-                .map_err(|e| NodeError::Transport(format!("dial blobs peer: {e}")))?;
-
-            let now = unix_now();
-            let safety_policy = self.load_safety_policy();
-            for (blob_hash, expected_len) in blobs_to_pin {
-                // Client-side refusal guard: never fetch or co-seed a BLAKE3 hash refused locally
-                // or via an opt-in Safety Labeler's `RefusedContent` list.
-                if safety_policy.is_blob_refused(&blob_hash) {
-                    continue;
-                }
-                let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
-                let _temp_tag = self
-                    .blobs
-                    .tags()
-                    .temp_tag(HashAndFormat::raw(iroh_hash))
-                    .await
-                    .ok();
-                let already_have = self
-                    .blobs
-                    .blobs()
-                    .has(iroh_hash)
-                    .await
-                    .map_err(|e| NodeError::Storage(format!("check blob presence: {e}")))?;
-                if !already_have {
-                    self.blobs
-                        .remote()
-                        .execute_get(blob_conn.clone(), GetRequest::blob(iroh_hash))
-                        .complete()
-                        .await
-                        .map_err(|e| NodeError::Transport(format!("fetch blob {blob_hash}: {e}")))?;
-                }
-
-                // Persist a named pin tag so iroh-blobs GC retains the auto-pinned blob.
-                let tag_name = format!("autopin-{}", blob_hash.to_hex());
-                self.blobs
-                    .tags()
-                    .set(tag_name, HashAndFormat::raw(iroh_hash))
-                    .await
-                    .map_err(|e| NodeError::Storage(format!("pin blob tag: {e}")))?;
-
-                let actual_size = match self.blobs.blobs().status(iroh_hash).await {
-                    Ok(iroh_blobs::api::blobs::BlobStatus::Complete { size }) => size,
-                    _ => expected_len,
-                };
-                blobs_pinned += 1;
-
-                let evicted = self.store.record_auto_pin_and_compute_evictions(
-                    &blob_hash,
-                    &channel,
-                    actual_size,
-                    now,
-                    self.auto_pin_budget_bytes.load(Ordering::Relaxed),
-                )?;
-                for ev in evicted {
-                    let ev_tag = format!("autopin-{}", ev.to_hex());
-                    let _ = self.blobs.tags().delete(ev_tag).await;
-                    blobs_evicted += 1;
-                }
-            }
-            blob_conn.close(0u32.into(), b"blobs-done");
-        }
-
-        debug!(
-            %channel,
-            records_ingested,
-            blobs_pinned,
-            blobs_evicted,
-            "completed subscribe_and_sync"
-        );
-
-        Ok(SubscribeSyncSummary {
-            records_ingested,
-            blobs_pinned,
-            blobs_evicted,
-        })
+        subscribe_and_sync_components(&ctx, channel, peer_addr, auto_pin).await
     }
 
     /// Mine a BLAKE3 micro-PoW stamp, sign a `CommentEntry`, persist locally, and push to `peer_addr`.
@@ -1375,4 +1232,188 @@ impl LocalPeerNode {
         conn.close(0u32.into(), b"push-done");
         Ok(ack)
     }
+}
+
+/// Borrowed component bundle allowing both `LocalPeerNode::subscribe_and_sync` and the
+/// `irpc 1.0` `LocalPeerRpcHandler` to share one tested sync + auto-pin implementation
+/// without creating an `Arc<LocalPeerNode>` reference cycle.
+pub(crate) struct SubscribeSyncContext<'a> {
+    pub(crate) data_dir: &'a Path,
+    pub(crate) store: &'a SqliteReplicaStore,
+    pub(crate) blobs: &'a FsStore,
+    pub(crate) endpoint: &'a Endpoint,
+    pub(crate) discovery: &'a NetworkDiscoveryState,
+    pub(crate) memory_lookup: &'a MemoryLookup,
+    pub(crate) relay_only: bool,
+    pub(crate) unknown_key_pow_bits: u8,
+    pub(crate) auto_pin_enabled: &'a AtomicBool,
+    pub(crate) auto_pin_budget_bytes: &'a AtomicU64,
+}
+
+/// Shared subscribe + `LOCALPEER_SYNC_ALPN` catch-up + safety-guarded auto-pin workflow.
+pub(crate) async fn subscribe_and_sync_components(
+    ctx: &SubscribeSyncContext<'_>,
+    channel: ChannelId,
+    mut peer_addr: EndpointAddr,
+    auto_pin: bool,
+) -> Result<SubscribeSyncSummary, NodeError> {
+    ctx.store.subscribe(channel, auto_pin).await?;
+    ctx.discovery.set_channel_protected(channel, true);
+
+    // Strip direct IP addresses in Privacy Mode (`relay_only`) and cache the peer's address
+    // in both `memory_lookup` and `discovery` so immediately following subscription receipts,
+    // likes, comments, and view receipts reuse the creator's relay URL instead of timing out
+    // on a cold Mainline DHT lookup.
+    if ctx.relay_only {
+        peer_addr.addrs.retain(|a| !a.is_ip());
+    }
+    let dial_addr = peer_addr;
+    if !dial_addr.addrs.is_empty() {
+        ctx.memory_lookup.add_endpoint_info(dial_addr.clone());
+    }
+    ctx.discovery
+        .upsert_peer(channel, "subscribe", true, Some(dial_addr.clone()));
+
+    if ctx.relay_only {
+        let _ = tokio::time::timeout(Duration::from_secs(3), ctx.endpoint.online()).await;
+    }
+    let connect_timeout = if ctx.relay_only {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_secs(8)
+    };
+    let sync_conn = tokio::time::timeout(
+        connect_timeout,
+        ctx.endpoint.connect(dial_addr.clone(), LOCALPEER_SYNC_ALPN),
+    )
+    .await
+    .map_err(|_| NodeError::Transport("timeout dialing sync peer".to_string()))?
+    .map_err(|e| NodeError::Transport(format!("dial sync peer: {e}")))?;
+
+    let records = fetch_all_records_paginated(&sync_conn, channel, 20).await?;
+    let mut records_ingested = 0usize;
+    let mut blobs_to_pin: Vec<(BlobHash, u64)> = Vec::new();
+    let pre_sync_safety = crate::LocalSafetyPolicy::load_from_dir(ctx.data_dir);
+    let channel_refused = pre_sync_safety.is_channel_refused(&channel);
+
+    for rec in records {
+        if let SyncRecord::CreationManifest(ref env) = rec {
+            // Skip ingesting or auto-pinning any manifest matched by multi-frame pHash,
+            // BLAKE3, or BadBits opaque refusal entries.
+            let phash_refused = pre_sync_safety.is_any_phash_refused(
+                env.payload.provenance_phash.as_ref(),
+                &env.payload.frame_phashes,
+            );
+            let any_blob_refused = env
+                .payload
+                .renditions
+                .iter()
+                .any(|r| pre_sync_safety.is_blob_refused(&r.blob));
+            if channel_refused || phash_refused || any_blob_refused {
+                continue;
+            }
+            for r in &env.payload.renditions {
+                blobs_to_pin.push((r.blob, r.byte_len));
+            }
+        }
+        if let SyncRecord::SponsorSlot(ref env) = rec
+            && let Some(clip) = env.payload.clip_blob
+        {
+            blobs_to_pin.push((clip, 0));
+        }
+        if let Err(e) = ctx
+            .store
+            .ingest_sync_record(rec, ctx.unknown_key_pow_bits)
+            .await
+        {
+            warn!("skipping invalid synced record from {channel}: {e}");
+            continue;
+        }
+        records_ingested += 1;
+    }
+    sync_conn.close(0u32.into(), b"sync-done");
+
+    let mut blobs_pinned = 0usize;
+    let mut blobs_evicted = 0usize;
+
+    if auto_pin && ctx.auto_pin_enabled.load(Ordering::Relaxed) && !blobs_to_pin.is_empty() {
+        let blob_conn = ctx
+            .endpoint
+            .connect(dial_addr, iroh_blobs::ALPN)
+            .await
+            .map_err(|e| NodeError::Transport(format!("dial blobs peer: {e}")))?;
+
+        let now = unix_now();
+        let safety_policy = crate::LocalSafetyPolicy::load_from_dir(ctx.data_dir);
+        for (blob_hash, expected_len) in blobs_to_pin {
+            // Client-side refusal guard: never fetch or co-seed a BLAKE3 hash refused locally
+            // or via an opt-in Safety Labeler's `RefusedContent` list.
+            if safety_policy.is_blob_refused(&blob_hash) {
+                continue;
+            }
+            let iroh_hash = iroh_blobs::Hash::from_bytes(*blob_hash.as_bytes());
+            let _temp_tag = ctx
+                .blobs
+                .tags()
+                .temp_tag(HashAndFormat::raw(iroh_hash))
+                .await
+                .ok();
+            let already_have = ctx
+                .blobs
+                .blobs()
+                .has(iroh_hash)
+                .await
+                .map_err(|e| NodeError::Storage(format!("check blob presence: {e}")))?;
+            if !already_have {
+                ctx.blobs
+                    .remote()
+                    .execute_get(blob_conn.clone(), GetRequest::blob(iroh_hash))
+                    .complete()
+                    .await
+                    .map_err(|e| NodeError::Transport(format!("fetch blob {blob_hash}: {e}")))?;
+            }
+
+            // Persist a named pin tag so iroh-blobs GC retains the auto-pinned blob.
+            let tag_name = format!("autopin-{}", blob_hash.to_hex());
+            ctx.blobs
+                .tags()
+                .set(tag_name, HashAndFormat::raw(iroh_hash))
+                .await
+                .map_err(|e| NodeError::Storage(format!("pin blob tag: {e}")))?;
+
+            let actual_size = match ctx.blobs.blobs().status(iroh_hash).await {
+                Ok(iroh_blobs::api::blobs::BlobStatus::Complete { size }) => size,
+                _ => expected_len,
+            };
+            blobs_pinned += 1;
+
+            let evicted = ctx.store.record_auto_pin_and_compute_evictions(
+                &blob_hash,
+                &channel,
+                actual_size,
+                now,
+                ctx.auto_pin_budget_bytes.load(Ordering::Relaxed),
+            )?;
+            for ev in evicted {
+                let ev_tag = format!("autopin-{}", ev.to_hex());
+                let _ = ctx.blobs.tags().delete(ev_tag).await;
+                blobs_evicted += 1;
+            }
+        }
+        blob_conn.close(0u32.into(), b"blobs-done");
+    }
+
+    debug!(
+        %channel,
+        records_ingested,
+        blobs_pinned,
+        blobs_evicted,
+        "completed subscribe_and_sync"
+    );
+
+    Ok(SubscribeSyncSummary {
+        records_ingested,
+        blobs_pinned,
+        blobs_evicted,
+    })
 }

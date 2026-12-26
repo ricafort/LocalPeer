@@ -41,14 +41,16 @@ use crate::discovery::{
 };
 use crate::gateway::{HttpRangeGateway, RemoteBlobHint};
 use crate::live::ChunkedBlobLive;
+use crate::rpc::{LocalPeerRpcHandler, RemoteSeedboxClient};
 use crate::store::{SqliteReplicaStore, StoredDisputeNotice};
 use crate::sync::{LocalPeerSyncHandler, SyncRecord, fetch_records_since, push_records};
 use crate::{
-    LOCALPEER_SYNC_ALPN, LiveTransport, NodeConfig, NodeError, RelaySetting, ReplicaStore,
+    LOCALPEER_RPC_ALPN, LOCALPEER_SYNC_ALPN, LiveTransport, NodeConfig, NodeError, RelaySetting,
+    ReplicaStore, UploadBandwidthLimiter,
 };
 
 
-mod discovery_sync;
+pub(crate) mod discovery_sync;
 mod live;
 mod publishing;
 mod safety_wot;
@@ -99,6 +101,9 @@ pub struct LocalPeerNode {
     dht_dir: Option<Arc<DhtDirectory>>,
     bytes_fetched: Arc<AtomicU64>,
     blobs_fetched: Arc<AtomicU64>,
+    bytes_uploaded: Arc<AtomicU64>,
+    upload_limiter: UploadBandwidthLimiter,
+    started_at: u64,
     auto_pin_budget_bytes: Arc<AtomicU64>,
     auto_pin_enabled: Arc<AtomicBool>,
     /// All background task handles (including dynamically joined `#topic` gossip rooms and
@@ -224,6 +229,7 @@ impl LocalPeerNode {
         };
 
         let local_channel = identity.channel_id();
+        let started_at = unix_now();
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let (boost_tx, _) = broadcast::channel::<SignedBoost>(128);
         let sync_handler = LocalPeerSyncHandler::new(
@@ -232,24 +238,37 @@ impl LocalPeerNode {
             config.unknown_key_pow_bits,
             boost_tx.clone(),
         );
-        // Use `InterceptLog` on `get` (and disable unused `get_many`) so this node can reject any
-        // inbound P2P QUIC `GetRequest` for a refused `BlobHash` before a single byte leaves disk.
-        let (blob_events, mut blob_events_rx) = iroh_blobs::provider::events::EventSender::channel(
-            512,
-            iroh_blobs::provider::events::EventMask {
-                connected: iroh_blobs::provider::events::ConnectMode::Notify,
-                get: iroh_blobs::provider::events::RequestMode::InterceptLog,
-                get_many: iroh_blobs::provider::events::RequestMode::Disabled,
-                ..iroh_blobs::provider::events::EventMask::DEFAULT
-            },
-        );
-        let blobs_protocol = BlobsProtocol::new(&blobs, Some(blob_events));
-
-        let router = Router::builder(endpoint.clone())
-            .accept(iroh_blobs::ALPN, blobs_protocol)
-            .accept(iroh_gossip::ALPN, gossip.clone())
-            .accept(LOCALPEER_SYNC_ALPN, sync_handler)
-            .spawn();
+        // Restore persisted user vault settings (auto-pin budget, toggle & home-ISP upload cap)
+        // before mounting `Router` so `LocalPeerRpcHandler` and `BlobsProtocol` share the exact
+        // same live atomics from byte 0.
+        let persisted_budget = store
+            .get_setting("auto_pin_budget_bytes")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(config.auto_pin_budget_bytes);
+        let persisted_enabled = store
+            .get_setting("auto_pin_enabled")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<bool>().ok())
+            .unwrap_or(config.auto_pin_enabled);
+        let effective_max_upload_kbps = if config.max_upload_kbps > 0 {
+            config.max_upload_kbps
+        } else {
+            store
+                .get_setting("max_upload_kbps")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let auto_pin_budget_bytes = Arc::new(AtomicU64::new(persisted_budget));
+        let auto_pin_enabled = Arc::new(AtomicBool::new(persisted_enabled));
+        let upload_limiter = UploadBandwidthLimiter::new(effective_max_upload_kbps);
+        let bytes_uploaded = Arc::new(AtomicU64::new(0));
+        let bytes_fetched = Arc::new(AtomicU64::new(0));
+        let blobs_fetched = Arc::new(AtomicU64::new(0));
 
         // Restore persisted `public_discovery` preference across restarts (while honoring
         // explicit `--private-channel` CLI override when `config.public_discovery` is false).
@@ -267,8 +286,46 @@ impl LocalPeerNode {
         if let Ok(initial_subs) = store.list_subscriptions().await {
             discovery.set_protected_channels(initial_subs);
         }
-        let bytes_fetched = Arc::new(AtomicU64::new(0));
-        let blobs_fetched = Arc::new(AtomicU64::new(0));
+
+        let rpc_handler = LocalPeerRpcHandler::new(
+            local_channel,
+            config.data_dir.clone(),
+            started_at,
+            store.clone(),
+            blobs.clone(),
+            endpoint.clone(),
+            discovery.clone(),
+            memory_lookup.clone(),
+            config.relay_only,
+            config.unknown_key_pow_bits,
+            auto_pin_budget_bytes.clone(),
+            auto_pin_enabled.clone(),
+            upload_limiter.clone(),
+            bytes_uploaded.clone(),
+            bytes_fetched.clone(),
+        );
+
+        // Use `InterceptLog` on `get` (and disable unused `get_many`) so this node can reject any
+        // inbound P2P QUIC `GetRequest` for a refused `BlobHash` before a single byte leaves disk,
+        // and `ThrottleMode::Intercept` to enforce home-ISP upload caps + exact byte counting.
+        let (blob_events, mut blob_events_rx) = iroh_blobs::provider::events::EventSender::channel(
+            512,
+            iroh_blobs::provider::events::EventMask {
+                connected: iroh_blobs::provider::events::ConnectMode::Notify,
+                get: iroh_blobs::provider::events::RequestMode::InterceptLog,
+                get_many: iroh_blobs::provider::events::RequestMode::Disabled,
+                throttle: iroh_blobs::provider::events::ThrottleMode::Intercept,
+                ..iroh_blobs::provider::events::EventMask::DEFAULT
+            },
+        );
+        let blobs_protocol = BlobsProtocol::new(&blobs, Some(blob_events));
+
+        let router = Router::builder(endpoint.clone())
+            .accept(iroh_blobs::ALPN, blobs_protocol)
+            .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(LOCALPEER_SYNC_ALPN, sync_handler)
+            .accept(LOCALPEER_RPC_ALPN, rpc_handler)
+            .spawn();
 
         let blob_store_api: Store = blobs.clone().into();
         let allow_loopback_mirrors = matches!(config.relay, RelaySetting::Disabled);
@@ -287,13 +344,17 @@ impl LocalPeerNode {
 
         let mut bg_tasks = Vec::new();
 
-        // Direct P2P Stream & Outbound Seeded Telemetry (`v0.6.1`, `SPEC.md` §2.5) + Refusal Guard:
+        // Direct P2P Stream & Outbound Seeded Telemetry (`v0.6.1`, `SPEC.md` §2.5) + Refusal Guard
+        // + Home-ISP Upload Bandwidth Cap (`v0.8.0`):
         // Intercepts inbound `iroh-blobs` `GetRequest`s to block any refused hash at the QUIC
-        // protocol boundary (`AbortReason::Permission`), and records exact outbound payload bytes
-        // served per `(creation_slug, remote_peer, utc_day)`.
+        // protocol boundary (`AbortReason::Permission`), paces outbound chunks through the shared
+        // token-bucket limiter without head-of-line blocking, and records exact outbound payload
+        // bytes served per `(creation_slug, remote_peer, utc_day)`.
         {
             let telemetry_store = store.clone();
             let provider_refused = refused_filter.clone();
+            let limiter_bg = upload_limiter.clone();
+            let bytes_uploaded_bg = bytes_uploaded.clone();
             let telemetry_task = tokio::spawn(async move {
                 use iroh_blobs::provider::events::{AbortReason, ProviderMessage, RequestUpdate};
                 let mut conn_peers: std::collections::HashMap<u64, String> =
@@ -310,6 +371,20 @@ impl LocalPeerNode {
                         }
                         ProviderMessage::ConnectionClosed(msg) => {
                             conn_peers.remove(&msg.inner.connection_id);
+                        }
+                        ProviderMessage::Throttle(msg) => {
+                            bytes_uploaded_bg.fetch_add(msg.inner.size, Ordering::Relaxed);
+                            let wait = limiter_bg.reserve(msg.inner.size);
+                            if wait.is_zero() {
+                                let _ = msg.tx.send(Ok(())).await;
+                            } else {
+                                // Spawn sleep off the main event loop so a throttled peer never
+                                // head-of-line blocks other peers' `GetRequestReceived` or chunks.
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(wait).await;
+                                    let _ = msg.tx.send(Ok(())).await;
+                                });
+                            }
                         }
                         ProviderMessage::GetRequestReceived(mut msg) => {
                             let conn_id = msg.inner.connection_id;
@@ -582,20 +657,6 @@ impl LocalPeerNode {
         let live = ChunkedBlobLive::new(blobs.clone());
         let active_live = Arc::new(RwLock::new(None));
 
-        // Restore persisted user vault settings (auto-pin budget & toggle) if configured earlier.
-        let persisted_budget = store
-            .get_setting("auto_pin_budget_bytes")
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(config.auto_pin_budget_bytes);
-        let persisted_enabled = store
-            .get_setting("auto_pin_enabled")
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse::<bool>().ok())
-            .unwrap_or(config.auto_pin_enabled);
-
         let node = Self {
             identity,
             config,
@@ -613,8 +674,11 @@ impl LocalPeerNode {
             dht_dir,
             bytes_fetched,
             blobs_fetched,
-            auto_pin_budget_bytes: Arc::new(AtomicU64::new(persisted_budget)),
-            auto_pin_enabled: Arc::new(AtomicBool::new(persisted_enabled)),
+            bytes_uploaded,
+            upload_limiter,
+            started_at,
+            auto_pin_budget_bytes,
+            auto_pin_enabled,
             bg_tasks: Arc::new(std::sync::Mutex::new(bg_tasks)),
             safety_cache: std::sync::RwLock::new(None),
             refused_filter,
@@ -805,6 +869,50 @@ impl LocalPeerNode {
             self.blobs_fetched.load(Ordering::Relaxed),
             self.bytes_fetched.load(Ordering::Relaxed),
         )
+    }
+
+    /// Returns a cloneable handle to the shared home-ISP upload bandwidth limiter.
+    pub fn upload_limiter(&self) -> UploadBandwidthLimiter {
+        self.upload_limiter.clone()
+    }
+
+    /// Active home-ISP upload bandwidth cap in kilobits per second (`0` = unlimited).
+    pub fn max_upload_kbps(&self) -> u64 {
+        self.upload_limiter.max_upload_kbps()
+    }
+
+    /// Updates and persists the home-ISP upload bandwidth cap in kilobits per second
+    /// (`0` = unlimited). Takes effect immediately across active P2P and HTTP transfers.
+    pub fn set_max_upload_kbps(&self, kbps: u64) -> Result<(), NodeError> {
+        self.upload_limiter.set_max_upload_kbps(kbps);
+        self.store.set_setting("max_upload_kbps", &kbps.to_string())
+    }
+
+    /// Total outbound P2P blob bytes served by this node during the current session.
+    pub fn bytes_uploaded(&self) -> u64 {
+        self.bytes_uploaded.load(Ordering::Relaxed)
+    }
+
+    /// Unix timestamp (seconds) when this node instance started.
+    pub fn started_at(&self) -> u64 {
+        self.started_at
+    }
+
+    /// Creates an authenticated `irpc 1.0` client for controlling a remote `localpeerd` seedbox
+    /// over `LOCALPEER_RPC_ALPN`. Accepts a 64-hex `ChannelId` or `EndpointAddr` JSON ticket.
+    pub fn remote_rpc_client(
+        &self,
+        target: &str,
+    ) -> Result<(ChannelId, RemoteSeedboxClient), NodeError> {
+        let (peer_ch, raw_addr) = parse_peer_target(target)?;
+        let dial_addr = self.sanitize_peer_addr(raw_addr);
+        if !dial_addr.addrs.is_empty() {
+            self.memory_lookup.add_endpoint_info(dial_addr.clone());
+        }
+        Ok((
+            peer_ch,
+            RemoteSeedboxClient::connect(self.endpoint.clone(), dial_addr),
+        ))
     }
 
     /// Strip direct IPv4/IPv6 transport addresses when Privacy Mode (`relay_only`) is active so

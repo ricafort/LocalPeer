@@ -2606,6 +2606,8 @@ pub(crate) async fn api_vault_info(State(state): State<Arc<UiState>>) -> impl In
         "auto_pin_budget_bytes": budget_bytes,
         "auto_pin_budget_gb": (budget_bytes / (1024 * 1024 * 1024)).max(1),
         "auto_pin_enabled": enabled,
+        "max_upload_kbps": state.daemon.node().max_upload_kbps(),
+        "bytes_uploaded": state.daemon.node().bytes_uploaded(),
         "data_dir": state.daemon.node().data_dir().to_string_lossy(),
     }))
 }
@@ -2614,6 +2616,9 @@ pub(crate) async fn api_vault_info(State(state): State<Arc<UiState>>) -> impl In
 pub(crate) struct VaultSettingsBody {
     pub(crate) budget_gb: u64,
     pub(crate) auto_pin_enabled: bool,
+    /// Optional home-ISP upload bandwidth cap in kbps (`0` = unlimited).
+    #[serde(default)]
+    pub(crate) max_upload_kbps: Option<u64>,
 }
 
 pub(crate) async fn api_vault_settings(
@@ -2622,6 +2627,11 @@ pub(crate) async fn api_vault_settings(
 ) -> impl IntoResponse {
     let clamped_gb = body.budget_gb.clamp(1, 500);
     let budget_bytes = clamped_gb * 1024 * 1024 * 1024;
+    if let Some(kbps) = body.max_upload_kbps
+        && let Err(e) = state.daemon.node().set_max_upload_kbps(kbps)
+    {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
     match state
         .daemon
         .node()
@@ -2634,6 +2644,7 @@ pub(crate) async fn api_vault_settings(
                 "auto_pin_budget_bytes": budget_bytes,
                 "auto_pin_budget_gb": clamped_gb,
                 "auto_pin_enabled": body.auto_pin_enabled,
+                "max_upload_kbps": state.daemon.node().max_upload_kbps(),
                 "evicted_blobs": evicted,
             })),
         )

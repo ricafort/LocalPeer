@@ -132,7 +132,6 @@ fn rand_seed_bytes() -> [u8; 32] {
 pub struct LocalDaemon {
     node: LocalPeerNode,
     slug: String,
-    pin_budget_bytes: u64,
     pow_bits: u8,
 }
 
@@ -140,7 +139,6 @@ impl LocalDaemon {
     /// Start a `LocalDaemon` from `config`, loading or creating the vault's `SigningIdentity`.
     pub async fn start(slug: String, config: NodeConfig) -> Result<Self, NodeError> {
         let identity = load_or_create_identity(&config.data_dir)?;
-        let pin_budget_bytes = config.auto_pin_budget_bytes;
         let pow_bits = config.unknown_key_pow_bits;
         let node = LocalPeerNode::start(identity, config).await?;
         // Only publish an initial default `ChannelProfile` on a brand-new vault.
@@ -163,7 +161,6 @@ impl LocalDaemon {
         Ok(Self {
             node,
             slug: effective_slug,
-            pin_budget_bytes,
             pow_bits,
         })
     }
@@ -199,12 +196,19 @@ impl DaemonRpc for LocalDaemon {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| self.slug.clone());
         let handle = format_handle(&active_slug, &channel_id)?;
+        let (live_budget_bytes, _) = self.node.vault_settings();
+        let (_, bytes_downloaded) = self.node.session_transfer_stats();
         Ok(DaemonStatus {
             channel_id,
             handle,
             http_gateway_url: self.node.http_gateway_base_url(),
-            auto_pin_budget_bytes: self.pin_budget_bytes,
-            swarm: SwarmStats::default(),
+            auto_pin_budget_bytes: live_budget_bytes,
+            swarm: SwarmStats {
+                watching_now: 0,
+                peers_seeding: self.node.discovered_peers().len() as u64,
+                bytes_uploaded: self.node.bytes_uploaded(),
+                bytes_downloaded,
+            },
         })
     }
 

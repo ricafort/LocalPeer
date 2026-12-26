@@ -15,6 +15,7 @@ localpeer-node.workspace = true
 localpeer-bridge.workspace = true
 axum.workspace = true
 clap.workspace = true
+futures-util = "0.3"
 irpc.workspace = true
 reqwest.workspace = true
 serde.workspace = true

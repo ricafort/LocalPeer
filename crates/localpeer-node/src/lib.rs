@@ -15,9 +15,11 @@ pub mod membership;
 pub mod node;
 pub mod pkarr_dht;
 pub mod provenance;
+pub mod rpc;
 pub mod safety;
 pub mod store;
 pub mod sync;
+pub mod throttle;
 pub mod wot_search;
 
 use std::future::Future;
@@ -36,9 +38,9 @@ pub use device_sync::{
     DEVICE_GRANTS_FILENAME, EPHEMERAL_PAIRING_TTL_SECS, EncryptedSyncBundle,
     EphemeralPairingOffer, EphemeralPairingPayload, LPPAIR_PREFIX, LPSYNC_MAGIC,
     PairingRedeemReport, SyncBundleImportReport, SyncBundlePayload, SyncPlaylistEntry,
-    decode_pairing_code, encode_pairing_code, is_device_authorized, load_device_grants,
-    open_sync_bundle, pairing_payload_sas, save_device_grants, seal_sync_bundle,
-    upsert_device_grant,
+    decode_pairing_code, encode_pairing_code, is_device_authorized, is_seedbox_rpc_authorized,
+    load_device_grants, open_sync_bundle, pairing_payload_sas, save_device_grants,
+    seal_sync_bundle, upsert_device_grant,
 };
 pub use dht_directory::{
     DhtDirectory, MAX_SLOT_CHANNELS, encode_directory_packet, extract_search_keywords,
@@ -66,12 +68,19 @@ pub use provenance::{
     LifeboatEvidence, ProvenanceRecord, ProvenanceRegistry, ProvenanceVerdict,
     evaluate_lifeboat_claim,
 };
+pub use rpc::{
+    GetStatusReq, ListCreationsReq, ListDisputesReq, LocalPeerRpcHandler, LocalPeerRpcMessage,
+    LocalPeerRpcProtocol, MirrorChannelReq, RemoteCreationSummary, RemoteDisputeSummary,
+    RemoteMirrorResult, RemoteSeedboxClient, RemoteStatus, RemoteVaultSettingsResult,
+    SetUploadLimitReq, UnmirrorChannelReq, UpdateVaultSettingsReq,
+};
 pub use safety::{
     LocalSafetyPolicy, RefusedBlobFastFilter, SAFETY_POLICY_FILENAME, SafetyEvaluation,
     VISUAL_PHASH_MAX_HAMMING_BITS, normalize_hex_list,
 };
 pub use store::{ChannelAnalyticsSummary, PlaylistRecord, SqliteReplicaStore, VideoViewStats};
 pub use sync::{LocalPeerSyncHandler, SyncRecord, channel_topic_id};
+pub use throttle::{UploadBandwidthLimiter, kbps_to_bytes_per_sec};
 pub use wot_search::{
     CURATED_LINKS_FILENAME, SEARCH_PACKS_DIR, SEARCH_PACKS_FILENAME, load_curated_links,
     load_search_packs, resolve_wot_tier, save_curated_links, save_search_packs,
@@ -263,6 +272,10 @@ pub struct NodeConfig {
     pub enable_mainline_dht: bool,
     /// Broadcast this channel's signed profile & creation metadata on the public P2P gossip mesh.
     pub public_discovery: bool,
+    /// Optional home-ISP upload bandwidth cap in kilobits per second (`0` = unlimited;
+    /// e.g. `10_000` = 10 Mbps = 1.25 MB/s).
+    #[serde(default)]
+    pub max_upload_kbps: u64,
     /// Optional initial peer targets (64-hex `ChannelId`s or `EndpointAddr` JSON tickets) to join on startup.
     pub bootstrap_peers: Vec<String>,
 }
@@ -282,6 +295,7 @@ impl Default for NodeConfig {
             enable_mdns: true,
             enable_mainline_dht: true,
             public_discovery: true,
+            max_upload_kbps: 0,
             bootstrap_peers: Vec::new(),
         }
     }

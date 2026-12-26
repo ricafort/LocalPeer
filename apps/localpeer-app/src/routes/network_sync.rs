@@ -442,6 +442,225 @@ pub(crate) async fn api_seedbox_pair(
     }
 }
 
+/// Returns the active home-ISP upload bandwidth cap and current session upload byte count.
+pub(crate) async fn api_bandwidth_get(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let kbps = state.daemon.node().max_upload_kbps();
+    Json(serde_json::json!({
+        "max_upload_kbps": kbps,
+        "max_upload_mbps": kbps / 1_000,
+        "bytes_uploaded": state.daemon.node().bytes_uploaded(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct BandwidthSetBody {
+    #[serde(default)]
+    pub(crate) max_upload_kbps: Option<u64>,
+    #[serde(default)]
+    pub(crate) max_upload_mbps: Option<u64>,
+}
+
+/// Updates and persists the home-ISP upload bandwidth cap (`0` = unlimited).
+pub(crate) async fn api_bandwidth_set(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<BandwidthSetBody>,
+) -> impl IntoResponse {
+    let kbps = match (body.max_upload_kbps, body.max_upload_mbps) {
+        (Some(k), _) => k,
+        (None, Some(m)) => m.saturating_mul(1_000),
+        (None, None) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "provide max_upload_kbps or max_upload_mbps (0 = unlimited)",
+            )
+                .into_response();
+        }
+    };
+    match state.daemon.node().set_max_upload_kbps(kbps) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "max_upload_kbps": kbps,
+                "max_upload_mbps": kbps / 1_000,
+                "bytes_uploaded": state.daemon.node().bytes_uploaded(),
+            })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Helper resolving an explicit `target` or falling back to the saved `remote_seedbox_target`.
+fn resolve_seedbox_rpc_target(
+    state: &UiState,
+    explicit: Option<&str>,
+) -> Result<(ChannelId, localpeer_node::RemoteSeedboxClient), (StatusCode, String)> {
+    let resolved = explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            state
+                .daemon
+                .node()
+                .store()
+                .get_setting("remote_seedbox_target")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "no remote seedbox target provided or paired".to_string(),
+            )
+        })?;
+    state
+        .daemon
+        .node()
+        .remote_rpc_client(&resolved)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct SeedboxRpcTargetBody {
+    #[serde(default)]
+    pub(crate) target: Option<String>,
+}
+
+pub(crate) async fn api_seedbox_rpc_status(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SeedboxRpcTargetBody>,
+) -> Response {
+    let (_ch, client) = match resolve_seedbox_rpc_target(&state, body.target.as_deref()) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+    match client.status().await {
+        Ok(st) => Json(st).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct SeedboxRpcCreationsBody {
+    #[serde(default)]
+    pub(crate) target: Option<String>,
+    #[serde(default)]
+    pub(crate) channel_hex: Option<String>,
+    #[serde(default = "default_rpc_limit")]
+    pub(crate) limit: u32,
+}
+
+fn default_rpc_limit() -> u32 {
+    50
+}
+
+pub(crate) async fn api_seedbox_rpc_creations(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SeedboxRpcCreationsBody>,
+) -> Response {
+    let (_ch, client) = match resolve_seedbox_rpc_target(&state, body.target.as_deref()) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+    match client.list_creations(body.channel_hex, body.limit).await {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SeedboxRpcSettingsBody {
+    #[serde(default)]
+    pub(crate) target: Option<String>,
+    pub(crate) budget_gb: u64,
+    #[serde(default = "default_true")]
+    pub(crate) auto_pin_enabled: bool,
+    #[serde(default)]
+    pub(crate) max_upload_kbps: Option<u64>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub(crate) async fn api_seedbox_rpc_settings(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SeedboxRpcSettingsBody>,
+) -> Response {
+    let (_ch, client) = match resolve_seedbox_rpc_target(&state, body.target.as_deref()) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+    let budget_bytes = body.budget_gb.clamp(1, 500) * 1024 * 1024 * 1024;
+    match client
+        .update_vault_settings(budget_bytes, body.auto_pin_enabled, body.max_upload_kbps)
+        .await
+    {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SeedboxRpcMirrorBody {
+    #[serde(default)]
+    pub(crate) target: Option<String>,
+    pub(crate) channel: String,
+    #[serde(default = "default_true")]
+    pub(crate) auto_pin: bool,
+}
+
+pub(crate) async fn api_seedbox_rpc_mirror(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SeedboxRpcMirrorBody>,
+) -> Response {
+    let (_ch, client) = match resolve_seedbox_rpc_target(&state, body.target.as_deref()) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+    match client.mirror_channel(body.channel, body.auto_pin).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SeedboxRpcUnmirrorBody {
+    #[serde(default)]
+    pub(crate) target: Option<String>,
+    pub(crate) channel_hex: String,
+}
+
+pub(crate) async fn api_seedbox_rpc_unmirror(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SeedboxRpcUnmirrorBody>,
+) -> Response {
+    let (_ch, client) = match resolve_seedbox_rpc_target(&state, body.target.as_deref()) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+    match client.unmirror_channel(body.channel_hex).await {
+        Ok(removed) => Json(serde_json::json!({ "unmirrored": removed })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
+pub(crate) async fn api_seedbox_rpc_disputes(
+    State(state): State<Arc<UiState>>,
+    Json(body): Json<SeedboxRpcTargetBody>,
+) -> Response {
+    let (_ch, client) = match resolve_seedbox_rpc_target(&state, body.target.as_deref()) {
+        Ok(pair) => pair,
+        Err(err) => return err.into_response(),
+    };
+    match client.list_disputes().await {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+    }
+}
+
 /// Export an owned creation as an interoperable Nostr NIP-71 (`kind: 21`) event template +
 /// Blossom SHA-256 digest for optional cross-protocol censorship resistance.
 pub(crate) async fn api_export_nip71(

@@ -45,6 +45,8 @@ struct PublicWebState {
     gateway_base_url: String,
     http_client: reqwest::Client,
     public_base_url: Option<String>,
+    /// Shared home-ISP upload bandwidth limiter (zero-cost pass-through when `max_upload_kbps == 0`).
+    upload_limiter: localpeer_node::UploadBandwidthLimiter,
     /// Random in-memory salt combined with UTC day + visitor headers so `--public-web` counts
     /// unique browser plays without ever storing raw IP addresses or tracking cookies.
     daily_salt: [u8; 32],
@@ -68,6 +70,7 @@ pub async fn serve_public_web(
         gateway_base_url: node.http_gateway_base_url(),
         http_client: reqwest::Client::new(),
         public_base_url: clean_base,
+        upload_limiter: node.upload_limiter(),
         daily_salt: localpeer_node::iroh_secret_key_random(),
     };
 
@@ -699,7 +702,20 @@ async fn route_public_media(
     let body = if method == Method::HEAD {
         Body::empty()
     } else {
-        Body::from_stream(upstream.bytes_stream())
+        // Apply the shared home-ISP upload cap to outbound `--public-web` media chunks.
+        // Zero-cost pass-through whenever `max_upload_kbps == 0`.
+        use futures_util::StreamExt;
+        let limiter = state.upload_limiter.clone();
+        let paced = upstream.bytes_stream().then(move |item| {
+            let lim = limiter.clone();
+            async move {
+                if let Ok(ref chunk) = item {
+                    lim.acquire(chunk.len() as u64).await;
+                }
+                item
+            }
+        });
+        Body::from_stream(paced)
     };
     builder
         .body(body)

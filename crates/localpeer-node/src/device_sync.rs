@@ -324,3 +324,43 @@ pub fn is_device_authorized(
         .max_by_key(|g| g.payload.seq)
         .is_some_and(|latest| is_device_grant_active(latest, now_unix))
 }
+
+/// Returns `true` if `remote_channel` is authorized to issue authenticated `irpc 1.0` remote
+/// seedbox control RPCs (`LOCALPEER_RPC_ALPN`) against `local_channel`.
+///
+/// Why both grant directions are checked with strict `SeedboxMirror` least privilege:
+/// - Same key (`remote_channel == local_channel`) is always allowed (e.g., loopback or mirrored root).
+/// - A creator's workstation grants a `SeedboxMirror` sub-key to its 24/7 seedbox (`root = workstation,
+///   device = seedbox`) OR a seedbox grants a `SeedboxMirror` sub-key to a workstation controller
+///   (`root = seedbox, device = workstation`).
+/// - `ViewerSync` sub-keys are intentionally denied so a living-room tablet cannot reconfigure
+///   pin budgets, upload caps, or mirrored channels on a creator's seedbox.
+/// - Evaluating strictly the highest verified `seq` per `(root_channel, device_key)` pair ensures
+///   a revocation (`seq + 1, revoked = true`) takes effect immediately even mid-session.
+pub fn is_seedbox_rpc_authorized(
+    grants: &[SignedEnvelope<DeviceSubKeyGrant>],
+    local_channel: &ChannelId,
+    remote_channel: &ChannelId,
+    now_unix: u64,
+) -> bool {
+    if remote_channel == local_channel {
+        return true;
+    }
+    let has_active_seedbox_grant = |root: &ChannelId, device: &ChannelId| -> bool {
+        grants
+            .iter()
+            .filter(|g| {
+                g.payload.root_channel == *root
+                    && g.payload.device_key == *device
+                    && g.author == *root
+                    && g.verify().is_ok()
+            })
+            .max_by_key(|g| g.payload.seq)
+            .is_some_and(|latest| {
+                latest.payload.role == DeviceSubKeyRole::SeedboxMirror
+                    && is_device_grant_active(latest, now_unix)
+            })
+    };
+    has_active_seedbox_grant(local_channel, remote_channel)
+        || has_active_seedbox_grant(remote_channel, local_channel)
+}
