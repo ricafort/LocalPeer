@@ -256,6 +256,89 @@ def run_smoke(app_bin: Path, daemon_bin: Path) -> None:
                     timeout=10000,
                 )
                 print("[e2e] Check 5 passed: Zero-Install Web URL persisted & upload modal toggled")
+
+                # Check 6: Publish offline post + Watch Player + Comment + Like.
+                pub = page.evaluate(
+                    """async () => {
+                        const r = await fetch('/api/posts/publish', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                title: 'E2E Smoke Post',
+                                body_md: 'Hello from Playwright E2E! 00:05',
+                                tags: ['e2e'],
+                            }),
+                        });
+                        if (!r.ok) throw new Error(await r.text());
+                        return await r.json();
+                    }"""
+                )
+                assert pub.get("slug"), f"Expected published slug, got: {pub}"
+                page.goto(
+                    f"{base_url}/#watch/{studio_channel_id}/{pub['blob']}",
+                    wait_until="domcontentloaded",
+                )
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_selector("#tab-viewer.active", timeout=15000)
+                page.wait_for_function(
+                    "() => (document.getElementById('now-playing-title')?.textContent || '').includes('E2E Smoke Post')",
+                    timeout=15000,
+                )
+                page.fill("#comment-input", "Playwright comment works!")
+                page.click("#btn-comment")
+                page.wait_for_function(
+                    "() => (document.getElementById('comments-list')?.textContent || '').includes('Playwright comment works!')",
+                    timeout=15000,
+                )
+                page.click("#btn-like")
+                page.wait_for_function(
+                    "() => parseInt(document.getElementById('like-count')?.textContent || '0', 10) >= 1",
+                    timeout=10000,
+                )
+                print("[e2e] Check 6 passed: post published, opened in Watch Player, commented & liked")
+
+                # Check 7: Earn Hub multi-sponsor campaign creation.
+                page.click("#btn-enter-studio")
+                page.wait_for_selector("#tab-dashboard.active", timeout=10000)
+                page.click("button.nav-btn[data-tab='earn']")
+                page.wait_for_selector("#tab-earn.active", timeout=10000)
+                page.fill("#sp-name", "OpenHardware Lab")
+                page.fill("#sp-cta", "20% off Mini PCs")
+                page.fill("#sp-url", "https://example.org/offer")
+                page.fill("#sp-code", "LOCAL20")
+                page.click("#btn-sponsor")
+                page.wait_for_function(
+                    "() => parseInt(document.getElementById('earn-kpi-sponsors')?.textContent || '0', 10) >= 1",
+                    timeout=15000,
+                )
+                print("[e2e] Check 7 passed: Earn Hub sponsor campaign created")
+
+                # Check 8: Playlists creation + reload persistence + Live Studio tab.
+                page.click("#btn-exit-studio")
+                page.wait_for_selector("#tab-discover.active", timeout=10000)
+                page.click("button.nav-btn[data-tab='playlists']")
+                page.wait_for_selector("#tab-playlists.active", timeout=10000)
+                page.fill("#pl-new-title", "E2E Playlist")
+                page.fill("#pl-new-desc", "Playwright smoke playlist")
+                page.click("#btn-create-playlist")
+                page.wait_for_function(
+                    "() => (document.getElementById('playlists-container')?.textContent || '').includes('E2E Playlist')",
+                    timeout=15000,
+                )
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_selector("#tab-playlists.active", timeout=15000)
+                page.wait_for_function(
+                    "() => (document.getElementById('playlists-container')?.textContent || '').includes('E2E Playlist')",
+                    timeout=15000,
+                )
+                page.click("#btn-enter-studio")
+                page.click("button.nav-btn[data-tab='live-studio']")
+                page.wait_for_selector("#tab-live-studio.active", timeout=10000)
+                page.wait_for_function(
+                    "() => (document.getElementById('live-studio-badge')?.textContent || '').trim().length > 0",
+                    timeout=10000,
+                )
+                print("[e2e] Check 8 passed: playlist persisted across reload & Live Studio tab rendered")
             except Exception:
                 if page_errors:
                     print(f"[e2e] page_errors: {page_errors}", file=sys.stderr)

@@ -120,6 +120,27 @@ pub const STUDIO_JS_MODULES: &[(&str, &str)] = &[
         "publish_syndication.js",
         include_str!("../ui/assets/modules/publish_syndication.js"),
     ),
+    ("state.js", include_str!("../ui/assets/modules/state.js")),
+    (
+        "upload_wizard.js",
+        include_str!("../ui/assets/modules/upload_wizard.js"),
+    ),
+    (
+        "earn_hub.js",
+        include_str!("../ui/assets/modules/earn_hub.js"),
+    ),
+    (
+        "live_studio.js",
+        include_str!("../ui/assets/modules/live_studio.js"),
+    ),
+    (
+        "playlists_memberships.js",
+        include_str!("../ui/assets/modules/playlists_memberships.js"),
+    ),
+    (
+        "watch_player.js",
+        include_str!("../ui/assets/modules/watch_player.js"),
+    ),
 ];
 
 async fn serve_js_module(Path(name): Path<String>) -> Response {

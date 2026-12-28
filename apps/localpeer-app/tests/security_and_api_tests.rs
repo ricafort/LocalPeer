@@ -149,7 +149,16 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
             .unwrap_or("")
             .starts_with("application/javascript")
     );
-    for mod_name in ["utils.js", "seedbox_bandwidth.js"] {
+    for mod_name in [
+        "utils.js",
+        "seedbox_bandwidth.js",
+        "state.js",
+        "upload_wizard.js",
+        "earn_hub.js",
+        "live_studio.js",
+        "playlists_memberships.js",
+        "watch_player.js",
+    ] {
         let mod_resp = client
             .get(format!("{base}/assets/modules/{mod_name}"))
             .send()
@@ -1719,7 +1728,7 @@ fn wave4_ui_navigation_persistence_and_firefox_mv3_companion_invariants() {
     assert!(ui_js.contains("window.addEventListener(\"hashchange\""));
     assert!(ui_js.contains("window.addEventListener(\"popstate\""));
     // W4-P1-3: Playlist capture listener calls stopPropagation().
-    assert!(ui_js.contains("e.stopPropagation();\n            activePlaylist = pl;"));
+    assert!(ui_js.contains("e.stopPropagation();\n        appState.activePlaylist = pl;"));
     // W4-P1-4: Upload modal resets generatedVttPath and preserves pre-filled pub-title.
     assert!(ui_js.contains("generatedVttPath = null;"));
     assert!(ui_js.contains("if (!titleEl.value.trim())"));
@@ -1939,11 +1948,15 @@ async fn calm_homepage_pagination_scoped_peers_and_no_auto_refresh_flicker() {
     //    - Verify quiet background update banner (`checkDiscoverUpdatesQuietly`, `new-videos-banner`),
     //      manual refresh (`btn-refresh-discover`), pagination (`btn-discover-load-more`), and
     //      collapsed swarm peers drawer (`swarm-peers-details`) are wired with zero inline `onclick=`.
-    let app_js = std::fs::read_to_string(concat!(
+    let mut app_js = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/ui/assets/app.js"
     ))
     .expect("read ui/assets/app.js");
+    for (_name, body) in localpeer_app::STUDIO_JS_MODULES {
+        app_js.push('\n');
+        app_js.push_str(body);
+    }
     let index_html = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/ui/index.html"
