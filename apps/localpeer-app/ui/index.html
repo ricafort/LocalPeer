@@ -1678,6 +1678,17 @@
             <input id="recovery-key-box" class="mono" readonly value="••••••••••••••••••••••••••••••••••••••••••••••••••••" style="flex:1;min-width:260px" />
           </div>
           <div class="muted" id="recovery-backup-note" style="margin-top:6px"></div>
+          <div style="margin-top:12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+            <div>
+              <strong style="font-size:13px">OS Keychain Seed Protection</strong>
+              <span class="pill" id="identity-storage-badge" style="margin-left:6px">Checking…</span>
+              <div class="muted" id="identity-storage-note" style="font-size:12px;margin-top:2px">Move your Ed25519 key out of plaintext <code>identity.key</code> into Windows Credential Manager / macOS Keychain / Linux keyutils.</div>
+            </div>
+            <div class="row" style="margin-top:0">
+              <button class="btn secondary sm" id="btn-protect-keyring">Move to OS Keychain</button>
+              <button class="btn secondary sm" id="btn-export-keyfile" style="display:none">Export to File (Docker)</button>
+            </div>
+          </div>
           <details class="advanced" style="margin-top:12px">
             <summary>Restore an existing Channel Identity (LP1-... Recovery Key or 12+ Word Passphrase)</summary>
             <div class="row">
@@ -1759,6 +1770,10 @@
                 <strong style="font-size:13px;width:100%">Or Go Live Directly From Browser (Zero OBS Needed):</strong>
                 <button class="btn secondary sm" id="btn-live-screen">Broadcast Screen</button>
                 <button class="btn secondary sm" id="btn-live-cam">Broadcast Webcam</button>
+                <select id="live-chunk-ms" title="Live segment chunk duration" style="width:auto;padding:5px 8px;font-size:12px">
+                  <option value="1000">Low Latency (1s chunks)</option>
+                  <option value="2000" selected>Standard (2s chunks)</option>
+                </select>
                 <button class="btn secondary sm" id="btn-live-stop-browser" style="display:none">Stop Capture</button>
                 <span class="pill" id="live-seg-counter">Segments: 0</span>
               </div>

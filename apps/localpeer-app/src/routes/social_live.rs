@@ -1426,6 +1426,104 @@ pub(crate) async fn api_live_segments(
     .into_response()
 }
 
+/// Real-time Server-Sent Events stream (`GET /api/live/events/{creator}/{slug}`) pushing
+/// newly ingested or gossip-received live segments immediately to continuous MSE viewers
+/// (eliminating the 2.2s HTTP polling delay while keeping `/api/live/segments/...` intact).
+pub(crate) async fn api_live_events_sse(
+    State(state): State<Arc<UiState>>,
+    Path((creator_hex, slug)): Path<(String, String)>,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::convert::Infallible;
+
+    let Ok(creator) = ChannelId::from_hex(creator_hex.trim()) else {
+        return (StatusCode::BAD_REQUEST, "invalid creator hex").into_response();
+    };
+
+    // Subscribe BEFORE snapshotting so no segment published mid-handshake is lost.
+    let rx = state.daemon.node().subscribe_discovery_events();
+    let encoded_slug: String = slug
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+
+    let (segments, ended) = state
+        .daemon
+        .node()
+        .live_stream_segments(&creator, &slug)
+        .unwrap_or_else(|| (vec![], false));
+
+    let seg_dtos: Vec<_> = segments
+        .into_iter()
+        .map(|(seq, blob)| {
+            let hex = blob.to_hex();
+            serde_json::json!({
+                "seq": seq,
+                "blob": hex,
+                "url": format!("/api/live/segment/{creator_hex}/{hex}?slug={encoded_slug}&seq={seq}"),
+            })
+        })
+        .collect();
+
+    let snapshot = serde_json::json!({
+        "creator": creator_hex,
+        "slug": slug,
+        "ended": ended,
+        "segments": seg_dtos,
+    });
+
+    let stream = futures_util::stream::unfold(
+        (Some(snapshot), rx, creator, creator_hex, slug, encoded_slug),
+        |(pending_snap, mut rx, creator, creator_hex, slug, encoded_slug)| async move {
+            if let Some(snap) = pending_snap {
+                let ev = Event::default().event("snapshot").data(snap.to_string());
+                return Some((
+                    Ok::<Event, Infallible>(ev),
+                    (None, rx, creator, creator_hex, slug, encoded_slug),
+                ));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(DiscoveryNotification::LiveSegmentReceived(env))
+                        if env.author == creator && env.payload.stream_slug == slug =>
+                    {
+                        let seq = env.payload.segment_seq;
+                        let hex = env.payload.segment_blob.to_hex();
+                        let is_final = env.payload.is_final;
+                        let payload = serde_json::json!({
+                            "seq": seq,
+                            "blob": hex,
+                            "duration_ms": env.payload.duration_ms,
+                            "is_final": is_final,
+                            "url": format!("/api/live/segment/{creator_hex}/{hex}?slug={encoded_slug}&seq={seq}"),
+                        });
+                        let ev = Event::default()
+                            .event(if is_final { "ended" } else { "segment" })
+                            .data(payload.to_string());
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (None, rx, creator, creator_hex, slug, encoded_slug),
+                        ));
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
+        .into_response()
+}
+
 /// Map a human-readable donation amount (e.g. `"$25.00"`, `"5,000 sats"`, `"€10"`) to a clean-room
 /// color tier (`"amber"` high, `"emerald"` mid, `"cyan"` standard) for Live Chat & OBS alerts.
 pub(crate) fn classify_superchat_tier(display_amount: &str) -> &'static str {

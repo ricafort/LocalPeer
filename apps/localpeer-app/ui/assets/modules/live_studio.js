@@ -10,7 +10,171 @@ let browserSegSeq = 0;
 let watchingLive = null;
 let livePollInFlight = false;
 let livePollTimer = null;
+let liveEventSource = null;
 let playedLiveSeqs = new Set();
+
+// Continuous MSE live playback state (falls back cleanly to chunked `<video src>` if unsupported).
+let mseMediaSource = null;
+let mseSourceBuffer = null;
+let mseObjectUrl = null;
+let mseMimeType = null;
+let mseFailed = false;
+let mseQueue = [];
+let mseAppending = false;
+let mseEnqueuedSeqs = new Set();
+let msePendingSegments = new Map();
+
+function pickLiveRecorderMime() {
+  if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return "";
+  const candidates = [
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+    "video/mp4",
+  ];
+  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+}
+
+function resetMsePlayer() {
+  if (liveEventSource) {
+    liveEventSource.close();
+    liveEventSource = null;
+  }
+  mseQueue = [];
+  mseAppending = false;
+  mseEnqueuedSeqs = new Set();
+  msePendingSegments = new Map();
+  mseFailed = false;
+  mseMimeType = null;
+  mseSourceBuffer = null;
+  if (mseObjectUrl) {
+    try { URL.revokeObjectURL(mseObjectUrl); } catch (_) {}
+    mseObjectUrl = null;
+  }
+  mseMediaSource = null;
+}
+
+function detectMseMime(bytes) {
+  // EBML header (`0x1A 0x45 0xDF 0xA3`) identifies WebM/Matroska; otherwise assume fMP4/CMAF.
+  const isWebm = bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+  const candidates = isWebm
+    ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
+    : ['video/mp4;codecs="avc1.42E01E,mp4a.40.2"', "video/mp4"];
+  if (typeof MediaSource === "undefined" || !MediaSource.isTypeSupported) return null;
+  return candidates.find((m) => MediaSource.isTypeSupported(m)) || null;
+}
+
+function drainMseQueue(lp) {
+  if (!mseSourceBuffer || mseAppending || mseSourceBuffer.updating || !mseQueue.length) return;
+  const nextBytes = mseQueue.shift();
+  mseAppending = true;
+  try {
+    // Evict older buffered media beyond 30s so long livestreams stay memory-bounded.
+    if (lp && mseSourceBuffer.buffered && mseSourceBuffer.buffered.length > 0 && lp.currentTime > 35) {
+      const start = mseSourceBuffer.buffered.start(0);
+      const cut = lp.currentTime - 30;
+      if (cut > start + 2) {
+        mseSourceBuffer.remove(start, cut);
+        mseQueue.unshift(nextBytes);
+        return;
+      }
+    }
+    mseSourceBuffer.appendBuffer(nextBytes);
+  } catch (_) {
+    mseAppending = false;
+    mseFailed = true;
+  }
+}
+
+async function ensureMseInitialized(lp, mime) {
+  if (mseMediaSource && mseSourceBuffer) return true;
+  if (typeof MediaSource === "undefined" || !mime) return false;
+  return new Promise((resolve) => {
+    mseMimeType = mime;
+    const ms = new MediaSource();
+    mseMediaSource = ms;
+    mseObjectUrl = URL.createObjectURL(ms);
+    ms.addEventListener("sourceopen", () => {
+      try {
+        const sb = ms.addSourceBuffer(mime);
+        sb.mode = "sequence";
+        sb.addEventListener("updateend", () => {
+          mseAppending = false;
+          // Catch up to live edge if viewer drifts more than 4s behind.
+          if (lp.buffered && lp.buffered.length > 0) {
+            const liveEnd = lp.buffered.end(lp.buffered.length - 1);
+            if (liveEnd - lp.currentTime > 4.0) {
+              lp.currentTime = Math.max(0, liveEnd - 1.2);
+            }
+          }
+          drainMseQueue(lp);
+        });
+        mseSourceBuffer = sb;
+        resolve(true);
+      } catch (_) {
+        mseFailed = true;
+        resolve(false);
+      }
+    }, { once: true });
+    lp.src = mseObjectUrl;
+    lp.play().catch(() => {});
+  });
+}
+
+async function enqueueLiveSegment(seg, ended = false) {
+  if (!seg || mseEnqueuedSeqs.has(seg.seq)) return;
+  const lp = document.getElementById("live-player");
+  const statusEl = document.getElementById("live-watch-status");
+  const segPill = document.getElementById("live-watch-seg-pill");
+  if (!lp) return;
+
+  if (segPill) segPill.textContent = `Seg #${seg.seq}`;
+  if (mseFailed || typeof MediaSource === "undefined") {
+    if (!playedLiveSeqs.has(seg.seq)) {
+      playedLiveSeqs.add(seg.seq);
+      lp.src = seg.url;
+      lp.play().catch(() => {});
+    }
+    if (statusEl) {
+      statusEl.textContent = ended
+        ? "Stream Ended — Saved as Permanent VOD Replay"
+        : "Streaming Live over Verified P2P Chunks (Chunked)";
+    }
+    return;
+  }
+
+  msePendingSegments.set(seg.seq, seg);
+  // Always ensure init segment (seq 0) is appended first when present.
+  const ordered = Array.from(msePendingSegments.keys()).sort((a, b) => a - b);
+  for (const seq of ordered) {
+    if (mseEnqueuedSeqs.has(seq)) continue;
+    const item = msePendingSegments.get(seq);
+    mseEnqueuedSeqs.add(seq);
+    try {
+      const resp = await fetch(item.url);
+      if (!resp.ok) continue;
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const mime = mseMimeType || detectMseMime(bytes);
+      const ok = await ensureMseInitialized(lp, mime);
+      if (!ok) {
+        mseFailed = true;
+        lp.src = item.url;
+        lp.play().catch(() => {});
+        return;
+      }
+      mseQueue.push(bytes);
+      playedLiveSeqs.add(seq);
+      drainMseQueue(lp);
+      if (statusEl) {
+        statusEl.textContent = ended
+          ? "Stream Ended — Saved as Permanent VOD Replay"
+          : "Streaming Live · MSE Continuous (SSE Push)";
+      }
+    } catch (_) {
+      mseFailed = true;
+    }
+  }
+}
 
 let deps = {
   setMode: () => {},
@@ -43,12 +207,16 @@ async function startBrowserBroadcast(mode) {
     document.getElementById("btn-live-stop-browser").style.display = "inline-block";
 
     const slug = activeLiveSession.slug;
-    browserRecorder = new MediaRecorder(browserCaptureStream);
+    const chunkMs = Number(document.getElementById("live-chunk-ms")?.value) || 2000;
+    const recMime = pickLiveRecorderMime();
+    browserRecorder = recMime
+      ? new MediaRecorder(browserCaptureStream, { mimeType: recMime })
+      : new MediaRecorder(browserCaptureStream);
     browserRecorder.ondataavailable = async (ev) => {
       if (!ev.data || ev.data.size === 0) return;
       const seq = browserSegSeq++;
       const buf = await ev.data.arrayBuffer();
-      const r = await fetch(`/api/live/ingest-segment?slug=${encodeURIComponent(slug)}&seq=${seq}&duration_ms=2000`, {
+      const r = await fetch(`/api/live/ingest-segment?slug=${encodeURIComponent(slug)}&seq=${seq}&duration_ms=${chunkMs}`, {
         method: "POST",
         body: buf,
       });
@@ -56,8 +224,8 @@ async function startBrowserBroadcast(mode) {
         document.getElementById("live-seg-counter").textContent = `Segments: ${seq + 1}`;
       }
     };
-    browserRecorder.start(2000);
-    document.getElementById("live-start-status").textContent = "Broadcasting live 2s P2P segments from browser!";
+    browserRecorder.start(chunkMs);
+    document.getElementById("live-start-status").textContent = `Broadcasting live ${chunkMs / 1000}s P2P segments (${recMime || "default codec"})!`;
   } catch (err) {
     document.getElementById("live-start-status").textContent = "Capture canceled or blocked: " + err.message;
   }
@@ -78,18 +246,13 @@ async function pollLiveWatch() {
       const segs = data.segments || [];
       const latest = segs[segs.length - 1];
       const statusEl = document.getElementById("live-watch-status");
-      const segPill = document.getElementById("live-watch-seg-pill");
-      const lp = document.getElementById("live-player");
       if (latest) {
-        segPill.textContent = `Seg #${latest.seq}`;
-        if (!playedLiveSeqs.has(latest.seq)) {
-          playedLiveSeqs.add(latest.seq);
-          lp.src = latest.url;
-          lp.play().catch(() => {});
+        if (mseFailed || !mseSourceBuffer) {
+          // Ensure initial segment arrives even if SSE is unavailable or test bytes are synthetic.
+          for (const seg of segs) enqueueLiveSegment(seg, !!data.ended);
         }
-        statusEl.textContent = data.ended ? "Stream Ended — Saved as Permanent VOD Replay" : "Streaming Live over Verified P2P Chunks";
       } else {
-        statusEl.textContent = "Waiting for broadcaster's first 2s segment...";
+        statusEl.textContent = "Waiting for broadcaster's first live segment...";
       }
 
       const viewersEl = document.getElementById("live-watch-viewers");
@@ -178,16 +341,50 @@ async function pollLiveWatch() {
 
 export function openLiveWatch(stream) {
   if (appState.isStudioMode) deps.setMode(false);
+  resetMsePlayer();
   watchingLive = stream;
   playedLiveSeqs = new Set();
   document.getElementById("live-watch-title").textContent = stream.title;
   document.getElementById("live-watch-creator").textContent = stream.creator_handle;
   deps.switchTab("live-watch");
+
+  // Push-based SSE live segment feed (<50ms delivery latency).
+  if (typeof EventSource !== "undefined") {
+    const sseUrl = `/api/live/events/${encodeURIComponent(stream.creator)}/${encodeURIComponent(stream.stream_slug)}`;
+    liveEventSource = new EventSource(sseUrl);
+    liveEventSource.addEventListener("snapshot", (ev) => {
+      try {
+        const snap = JSON.parse(ev.data);
+        for (const seg of snap.segments || []) enqueueLiveSegment(seg, !!snap.ended);
+      } catch (_) {}
+    });
+    liveEventSource.addEventListener("segment", (ev) => {
+      try {
+        enqueueLiveSegment(JSON.parse(ev.data), false);
+      } catch (_) {}
+    });
+    liveEventSource.addEventListener("ended", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        const statusEl = document.getElementById("live-watch-status");
+        if (statusEl) statusEl.textContent = "Stream Ended — Saved as Permanent VOD Replay";
+        if (mseMediaSource && mseMediaSource.readyState === "open" && !mseAppending) {
+          try { mseMediaSource.endOfStream(); } catch (_) {}
+        }
+        if (data?.url && mseFailed) enqueueLiveSegment(data, true);
+      } catch (_) {}
+    });
+  }
+
   if (livePollTimer) clearInterval(livePollTimer);
   pollLiveWatch();
   livePollTimer = setInterval(() => {
     if (document.getElementById("tab-live-watch").classList.contains("active")) pollLiveWatch();
-    else { clearInterval(livePollTimer); livePollTimer = null; }
+    else {
+      clearInterval(livePollTimer);
+      livePollTimer = null;
+      resetMsePlayer();
+    }
   }, 2200);
 }
 

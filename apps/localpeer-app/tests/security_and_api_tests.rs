@@ -158,6 +158,9 @@ async fn localhost_api_enforces_csrf_guard_security_headers_and_xss_url_rejectio
         "live_studio.js",
         "playlists_memberships.js",
         "watch_player.js",
+        "channel_library.js",
+        "discover.js",
+        "studio_dashboard.js",
     ] {
         let mod_resp = client
             .get(format!("{base}/assets/modules/{mod_name}"))
@@ -2533,4 +2536,101 @@ async fn bandwidth_and_remote_seedbox_rpc_studio_routes() {
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
     seedbox.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn live_sse_events_push_segments_and_identity_storage_reports_status() {
+    use futures_util::StreamExt;
+
+    let dir = TempDir::new().expect("tempdir");
+    let cfg = NodeConfig {
+        data_dir: dir.path().to_path_buf(),
+        relay: RelaySetting::Disabled,
+        enable_mdns: false,
+        enable_mainline_dht: false,
+        ..NodeConfig::default()
+    };
+    let daemon = LocalDaemon::start("sse-live-test".to_string(), cfg)
+        .await
+        .expect("start daemon");
+    let creator_hex = daemon.node().channel_id().to_hex();
+    let (shutdown_tx, _rx) = tokio::sync::watch::channel(false);
+    let (addr, handle) = serve_local_shell_with_shutdown(daemon, 0, Some(shutdown_tx.clone()))
+        .await
+        .expect("serve shell");
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. `/api/identity/storage` returns non-secret backend posture without touching host OS keyring.
+    let id_info: serde_json::Value = client
+        .get(format!("{base}/api/identity/storage"))
+        .send()
+        .await
+        .expect("identity storage")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(id_info["backend"].as_str(), Some("file-0600"));
+    assert_eq!(id_info["protected_in_keyring"].as_bool(), Some(false));
+    assert_eq!(id_info["key_file_present"].as_bool(), Some(true));
+
+    // 2. Start live stream & connect to `/api/live/events/{creator}/{slug}` SSE feed.
+    let started: serde_json::Value = client
+        .post(format!("{base}/api/live/start"))
+        .json(&serde_json::json!({
+            "title": "SSE Push Test",
+            "description_md": "Testing live SSE push",
+            "tags": ["live"],
+            "start_rtmp_listener": false
+        }))
+        .send()
+        .await
+        .expect("live start")
+        .json()
+        .await
+        .expect("json");
+    let slug = started["session"]["slug"].as_str().expect("slug").to_string();
+
+    let sse_resp = client
+        .get(format!("{base}/api/live/events/{creator_hex}/{slug}"))
+        .send()
+        .await
+        .expect("open sse");
+    assert_eq!(sse_resp.status(), reqwest::StatusCode::OK);
+    let ct = sse_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with("text/event-stream"), "expected text/event-stream, got {ct}");
+
+    let mut stream = sse_resp.bytes_stream();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .expect("snapshot timeout")
+        .expect("snapshot item")
+        .expect("snapshot bytes");
+    let first_txt = String::from_utf8_lossy(&first);
+    assert!(first_txt.contains("event: snapshot"), "got: {first_txt}");
+
+    // 3. Ingest a segment and verify real-time push arrives as `event: segment`.
+    let ingest = client
+        .post(format!("{base}/api/live/ingest-segment?slug={slug}&seq=0&duration_ms=1000"))
+        .body(b"\x1A\x45\xDF\xA3FAKE-WEBM-SEG0".to_vec())
+        .send()
+        .await
+        .expect("ingest seg 0");
+    assert_eq!(ingest.status(), reqwest::StatusCode::OK);
+
+    let second = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .expect("segment timeout")
+        .expect("segment item")
+        .expect("segment bytes");
+    let second_txt = String::from_utf8_lossy(&second);
+    assert!(second_txt.contains("event: segment"), "got: {second_txt}");
+    assert!(second_txt.contains("\"seq\":0"), "got: {second_txt}");
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
 }

@@ -23,7 +23,7 @@ let deps = {
   loadWotSummary: async () => {},
 };
 
-function selectVerifyTab(tab) {
+export function selectVerifyTab(tab) {
   if (!["github", "website", "dns"].includes(tab)) tab = "github";
   ["github", "website", "dns"].forEach((k) => {
     const btn = document.getElementById(`vtab-${k}`);

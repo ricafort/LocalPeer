@@ -250,6 +250,12 @@ enum Command {
         #[command(subcommand)]
         action: RemoteCommand,
     },
+    /// Inspect whether the vault's Ed25519 identity seed is stored in the OS keyring or `0600` `identity.key`.
+    IdentityStatus,
+    /// Migrate `<vault>/identity.key` into OS secure storage (Windows Credential Manager / macOS Keychain / Linux keyutils).
+    ProtectKey,
+    /// Export an OS-keyring-protected identity back to `<vault>/identity.key` (`0600`) for Docker/NAS portability.
+    UnprotectKey,
     /// Run the Model Context Protocol (`stdio`) server.
     Mcp,
 }
@@ -1781,6 +1787,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             action,
         } => {
             Box::pin(run_remote_command(cli.vault, slug, peer, offline, json, action)).await?;
+        }
+        Command::IdentityStatus => {
+            let info = localpeerd::inspect_identity_storage(&cli.vault);
+            println!("{}", serde_json::to_string_pretty(&info)?);
+        }
+        Command::ProtectKey => {
+            let info = localpeerd::migrate_identity_to_keyring(&cli.vault)?;
+            println!("{}", serde_json::to_string_pretty(&info)?);
+        }
+        Command::UnprotectKey => {
+            let info = localpeerd::export_keyring_to_file(&cli.vault)?;
+            println!("{}", serde_json::to_string_pretty(&info)?);
         }
         Command::Mcp => {
             let cfg = NodeConfig {

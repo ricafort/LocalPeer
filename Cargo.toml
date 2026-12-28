@@ -56,3 +56,6 @@ tantivy = "0.27"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs", "io-util", "signal", "process"] }
 tracing = "0.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# OS-native credential stores (Windows Credential Manager / macOS Keychain / Linux keyutils)
+# — zero C/OpenSSL/D-Bus build dependencies, dual-licensed MIT OR Apache-2.0.
+keyring = { version = "3.6.3", default-features = false, features = ["windows-native", "apple-native", "linux-native"] }

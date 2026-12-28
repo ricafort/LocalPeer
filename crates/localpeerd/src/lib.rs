@@ -6,10 +6,18 @@
 //! any UI controls.
 
 pub mod activitypub;
+pub mod keyring_store;
 pub mod mcp;
 pub mod mirror_sync;
 pub mod public_web;
 pub mod static_export;
+
+pub use crate::keyring_store::{
+    IdentityStorageInfo, IdentityStorageMode, KeyringBackend, MemoryKeyringBackend,
+    OsKeyringBackend, export_keyring_to_file, export_keyring_to_file_with_backend,
+    inspect_identity_storage, load_or_create_identity_with_backend, migrate_identity_to_keyring,
+    migrate_identity_to_keyring_with_backend,
+};
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -90,42 +98,19 @@ pub trait DaemonRpc: Send + Sync {
     ) -> impl Future<Output = Result<String, NodeError>> + Send;
 }
 
-/// Load an existing 32-byte Ed25519 seed from `<vault>/identity.key`, or generate and save a new one.
+/// Load an existing Ed25519 identity from `<vault>/identity.keyring` (OS Keychain / Credential Manager)
+/// or `<vault>/identity.key`, or generate and save a new one.
 ///
-/// TODO(M2): Store the 32-byte seed inside OS secure storage (Windows Credential Manager /
-/// macOS Keychain / Linux Secret Service) with optional 12-word BIP-39 recovery phrase export.
+/// Desktop users can opt in via `LOCALPEER_USE_KEYRING=1` or migrate any existing vault with
+/// `localpeerd protect-key` (or Studio → Customization → Recovery). Headless Docker/NAS seedboxes
+/// and test suites stay cleanly on `0600` `identity.key` unless opted in.
 pub fn load_or_create_identity(vault_dir: &Path) -> Result<SigningIdentity, NodeError> {
-    std::fs::create_dir_all(vault_dir)
-        .map_err(|e| NodeError::Storage(format!("create vault dir: {e}")))?;
-    let key_path = vault_dir.join("identity.key");
-    if key_path.exists() {
-        let raw = std::fs::read(&key_path)
-            .map_err(|e| NodeError::Storage(format!("read identity.key: {e}")))?;
-        let seed: [u8; 32] = raw
-            .try_into()
-            .map_err(|_| NodeError::Storage("identity.key must be exactly 32 bytes".to_string()))?;
-        return Ok(SigningIdentity::from_seed(seed));
-    }
-
-    // Derive OS-CSPRNG seed via `iroh::SecretKey::generate` (no duplicate `rand` crate needed).
-    let mut rng = rand_seed_bytes();
-    let identity = SigningIdentity::from_seed(rng);
-    let mut seed_bytes = identity.to_seed_bytes();
-    // Why atomic_write_file(..., true): creates `identity.key` with restrictive `0600`
-    // permissions BEFORE writing the Ed25519 secret seed and renames atomically so crashes
-    // never leave a truncated key file or world-readable race window.
-    let write_res = localpeer_node::atomic_write_file(&key_path, &seed_bytes, true);
-    // Wipe both stack copies of the secret seed immediately.
-    rng.fill(0);
-    seed_bytes.fill(0);
-    write_res?;
-    Ok(identity)
-}
-
-/// Generates 32 OS-random bytes via `getrandom`-backed `blake3` keyed with `iroh::SecretKey`.
-fn rand_seed_bytes() -> [u8; 32] {
-    // Use `iroh`'s own OS-CSPRNG-backed SecretKey generator to avoid extra RNG crate versions.
-    localpeer_node::iroh_secret_key_random()
+    let mode = if keyring_store::is_keyring_preferred_by_env() {
+        IdentityStorageMode::OsKeyringWithFallback
+    } else {
+        IdentityStorageMode::FileOnly
+    };
+    load_or_create_identity_with_backend(vault_dir, mode, &OsKeyringBackend)
 }
 
 /// In-process `LocalDaemon` backing `DaemonRpc` on top of `LocalPeerNode`.
@@ -253,5 +238,3 @@ impl DaemonRpc for LocalDaemon {
         Ok(self.node.http_blob_url(blob))
     }
 }
-
-// TODO(v0.8+): Expose remote `DaemonRpc` over `irpc 1.0` (`LOCALPEER_RPC_ALPN`) alongside existing `localpeerd mcp` stdio.

@@ -225,3 +225,76 @@ fn visual_2d_dhash_is_resilient_to_reencode_noise_and_distinguishes_scenes() {
         hash_a.hamming_distance(&hash_b)
     );
 }
+
+#[test]
+fn luma_dct_hash_is_resilient_to_brightness_and_noise_and_distinguishes_scenes() {
+    use localpeer_media::{audio_energy_dhash_from_pcm_i16, luma_dct_hash_from_gray_32x32};
+
+    let mut scene_a = [0u8; 1024];
+    for r in 0..32usize {
+        for c in 0..32usize {
+            // Structured multi-frequency synthetic frame (unlike a pure linear ramp whose
+            // higher DCT-II AC modes vanish identically to ~0.0).
+            let rf = r as f64;
+            let cf = c as f64;
+            let v = 128.0
+                + 45.0 * (rf * 0.22).sin() * (cf * 0.19).cos()
+                + 30.0 * (rf * 0.41 + cf * 0.31).cos()
+                + 18.0 * (cf * 0.57 - rf * 0.13).sin();
+            scene_a[r * 32 + c] = v.clamp(0.0, 255.0) as u8;
+        }
+    }
+    let hash_a = luma_dct_hash_from_gray_32x32(&scene_a);
+    assert_eq!(hash_a.hamming_distance(&hash_a), 0);
+
+    // Apply brightness shift + minor quantization noise simulating a re-encode.
+    let mut scene_a_reenc = [0u8; 1024];
+    for (i, &px) in scene_a.iter().enumerate() {
+        let jitter = ((i * 7) % 5) as i16 - 2;
+        scene_a_reenc[i] = (px as i16 + 18 + jitter).clamp(0, 255) as u8;
+    }
+    let hash_reenc = luma_dct_hash_from_gray_32x32(&scene_a_reenc);
+    assert!(
+        hash_a.hamming_distance(&hash_reenc) <= 12,
+        "32x32 luma DCT hash must stay close across brightness/noise (got {})",
+        hash_a.hamming_distance(&hash_reenc)
+    );
+
+    // Unrelated high-contrast horizontal stripe pattern -> large distance.
+    let mut scene_b = [0u8; 1024];
+    for r in 0..32usize {
+        for c in 0..32usize {
+            scene_b[r * 32 + c] = if (r / 4) % 2 == 0 { 230 } else { 20 };
+        }
+    }
+    let hash_b = luma_dct_hash_from_gray_32x32(&scene_b);
+    assert!(
+        hash_a.hamming_distance(&hash_b) >= 40,
+        "unrelated scenes must diverge strongly in DCT hash (got {})",
+        hash_a.hamming_distance(&hash_b)
+    );
+
+    // Audio energy dHash: identical under uniform gain scaling, divergent across distinct envelopes.
+    let env_a: Vec<i16> = (0..12_900usize)
+        .map(|i| {
+            let amp = (((i as f64) * 0.004).sin() * 0.5 + 0.5) * 10_000.0;
+            (((i as f64) * 0.2).sin() * amp) as i16
+        })
+        .collect();
+    let env_a_louder: Vec<i16> = env_a.iter().map(|&s| s.saturating_mul(2)).collect();
+    let env_b: Vec<i16> = env_a.iter().rev().copied().collect();
+
+    let ha = audio_energy_dhash_from_pcm_i16(&env_a);
+    let ha_loud = audio_energy_dhash_from_pcm_i16(&env_a_louder);
+    let hb = audio_energy_dhash_from_pcm_i16(&env_b);
+    assert!(
+        ha.hamming_distance(&ha_loud) <= 2,
+        "audio energy dHash must be invariant to uniform gain scaling (got {})",
+        ha.hamming_distance(&ha_loud)
+    );
+    assert!(
+        ha.hamming_distance(&hb) >= 40,
+        "reversed audio envelope must diverge strongly (got {})",
+        ha.hamming_distance(&hb)
+    );
+}

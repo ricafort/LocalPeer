@@ -339,6 +339,21 @@ def run_smoke(app_bin: Path, daemon_bin: Path) -> None:
                     timeout=10000,
                 )
                 print("[e2e] Check 8 passed: playlist persisted across reload & Live Studio tab rendered")
+
+                # Check 9: OS Keychain status badge & Live Studio low-latency chunk selector render cleanly.
+                page.click("button.nav-btn[data-tab='live-studio']")
+                page.wait_for_selector("#tab-live-studio.active", timeout=10000)
+                page.wait_for_function(
+                    "() => { const s = document.getElementById('live-chunk-ms'); return s && s.options.length >= 2 && s.value === '2000'; }",
+                    timeout=10000,
+                )
+                page.click("button.nav-btn[data-tab='settings']")
+                page.wait_for_selector("#tab-settings.active", timeout=10000)
+                page.wait_for_function(
+                    "() => (document.getElementById('identity-storage-badge')?.textContent || '').includes('File (0600 identity.key)')",
+                    timeout=10000,
+                )
+                print("[e2e] Check 9 passed: OS Keychain storage badge & Live low-latency selector rendered")
             except Exception:
                 if page_errors:
                     print(f"[e2e] page_errors: {page_errors}", file=sys.stderr)

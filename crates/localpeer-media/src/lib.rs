@@ -665,7 +665,8 @@ impl FfmpegLiveIngest {
 /// Computes a deterministic 16-byte perceptual fingerprint without native C codec bindings.
 /// Identical files have Hamming distance `0`, and small localized mutations flip only a few
 /// bits — whereas unrelated files diverge by ~64 bits.
-/// TODO(M3): Add FFmpeg decoded 16x8 luma DCT + audio energy fingerprint mode for re-encoded rips.
+/// For re-encode-resilient decoded fingerprints, see `FfmpegMediaPipeline::compute_decoded_fingerprint`,
+/// `luma_dct_hash_from_gray_32x32`, and `audio_energy_dhash_from_pcm_i16`.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultPerceptualHasher;
 
@@ -775,5 +776,242 @@ impl PerceptualHasher for DefaultPerceptualHasher {
         })
         .await
         .map_err(|e| MediaError::ProcessingFailed(format!("phash task join: {e}")))?
+    }
+}
+
+/// Decoded re-encode-resilient provenance fingerprint combining 2D luma DCT frame hashes and
+/// optional mono PCM audio energy dHash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedMediaFingerprint {
+    /// 128-bit 2D Type-II DCT perceptual hashes sampled across decoded 32x32 grayscale frames.
+    pub visual_dct_hashes: Vec<PerceptualHash>,
+    /// 128-bit adjacent-window audio energy dHash computed from decoded mono PCM (`s16le`), if present.
+    pub audio_energy_hash: Option<PerceptualHash>,
+}
+
+impl DecodedMediaFingerprint {
+    /// Combine visual DCT hashes (via majority bit vote) with optional audio energy hash (XOR fold)
+    /// into a single deterministic 128-bit `PerceptualHash`.
+    pub fn combined_hash(&self) -> PerceptualHash {
+        let mut out = [0u8; 16];
+        if !self.visual_dct_hashes.is_empty() {
+            // Bitwise majority vote preserves stability even if one sampled frame is faded/occluded.
+            let thresh = self.visual_dct_hashes.len() / 2;
+            for (byte_idx, slot) in out.iter_mut().enumerate() {
+                let mut byte = 0u8;
+                for bit in 0..8 {
+                    let mask = 1u8 << (7 - bit);
+                    let ones = self
+                        .visual_dct_hashes
+                        .iter()
+                        .filter(|h| (h.as_bytes()[byte_idx] & mask) != 0)
+                        .count();
+                    if ones > thresh {
+                        byte |= mask;
+                    }
+                }
+                *slot = byte;
+            }
+        }
+        if let Some(audio) = &self.audio_energy_hash {
+            if self.visual_dct_hashes.is_empty() {
+                out = *audio.as_bytes();
+            } else {
+                for (dst, &src) in out.iter_mut().zip(audio.as_bytes()) {
+                    *dst ^= src;
+                }
+            }
+        }
+        PerceptualHash::from_bytes(out)
+    }
+}
+
+/// Compute a 128-bit re-encode-resilient perceptual hash from a 32x32 grayscale luma grid using
+/// a pure-Rust separable 2D Type-II Discrete Cosine Transform (DCT).
+///
+/// Why 2D DCT over the top-left 12x12 low-frequency AC block (skipping DC `(0,0)`):
+/// High-frequency codec quantization noise and global brightness shifts primarily affect the DC
+/// term and high-frequency coefficients, so thresholding the first 128 low-frequency AC terms
+/// against their median produces a hash that stays tightly clustered across re-encodes while
+/// separating unrelated scenes cleanly.
+pub fn luma_dct_hash_from_gray_32x32(grid: &[u8; 1024]) -> PerceptualHash {
+    const N: usize = 32;
+    const K: usize = 12; // 12x12 = 144 low-freq terms; skip DC (0,0) and keep first 128 AC bits.
+    let scale = std::f64::consts::PI / (N as f64);
+
+    // Precompute separable cosine table `cos(pi * (x + 0.5) * u / N)` for u in 0..K.
+    let mut cos_tbl = [[0.0f64; N]; K];
+    for (u, row) in cos_tbl.iter_mut().enumerate() {
+        for (x, cell) in row.iter_mut().enumerate() {
+            *cell = (((x as f64) + 0.5) * (u as f64) * scale).cos();
+        }
+    }
+
+    // First 1D DCT pass over rows -> `tmp[y][u]`.
+    let mut tmp = [[0.0f64; K]; N];
+    for (y, tmp_row) in tmp.iter_mut().enumerate() {
+        let base = y * N;
+        for (u, slot) in tmp_row.iter_mut().enumerate() {
+            let mut sum = 0.0f64;
+            for x in 0..N {
+                sum += (grid[base + x] as f64) * cos_tbl[u][x];
+            }
+            *slot = sum;
+        }
+    }
+
+    // Second 1D DCT pass over columns -> collect first 128 AC coefficients (skip DC at `(0,0)`).
+    let mut ac = [0.0f64; 128];
+    let mut idx = 0usize;
+    'outer: for (v, cos_v) in cos_tbl.iter().enumerate() {
+        for u in 0..K {
+            if u == 0 && v == 0 {
+                continue;
+            }
+            let mut sum = 0.0f64;
+            for (y, tmp_row) in tmp.iter().enumerate() {
+                sum += tmp_row[u] * cos_v[y];
+            }
+            ac[idx] = sum;
+            idx += 1;
+            if idx == 128 {
+                break 'outer;
+            }
+        }
+    }
+
+    let mut sorted = ac;
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = 0.5 * (sorted[63] + sorted[64]);
+
+    let mut digest = [0u8; 16];
+    for (bit, &val) in ac.iter().enumerate() {
+        if val >= median {
+            digest[bit / 8] |= 1u8 << (7 - (bit % 8));
+        }
+    }
+    PerceptualHash::from_bytes(digest)
+}
+
+/// Compute a 128-bit gain-invariant audio energy dHash from mono 16-bit PCM samples.
+///
+/// Partitions `samples` into 129 even windows, computes mean absolute energy per window, and
+/// emits bit `i = 1` when `energy[i] >= energy[i + 1]`. Because comparisons are relative between
+/// adjacent windows, uniform volume/gain scaling cancels out completely.
+pub fn audio_energy_dhash_from_pcm_i16(samples: &[i16]) -> PerceptualHash {
+    const WINDOWS: usize = 129;
+    if samples.len() < 2 {
+        return PerceptualHash::from_bytes([0u8; 16]);
+    }
+    let mut energies = [0f64; WINDOWS];
+    for (i, slot) in energies.iter_mut().enumerate() {
+        let start = i * samples.len() / WINDOWS;
+        let end = ((i + 1) * samples.len() / WINDOWS)
+            .max(start + 1)
+            .min(samples.len());
+        let slice = &samples[start..end];
+        let sum: f64 = slice.iter().map(|&s| (s as i32).unsigned_abs() as f64).sum();
+        *slot = sum / (slice.len() as f64);
+    }
+    let mut digest = [0u8; 16];
+    for bit in 0..128 {
+        if energies[bit] >= energies[bit + 1] {
+            digest[bit / 8] |= 1u8 << (7 - (bit % 8));
+        }
+    }
+    PerceptualHash::from_bytes(digest)
+}
+
+impl FfmpegMediaPipeline {
+    /// Decode 32x32 grayscale video frames and 8 kHz mono PCM audio using local FFmpeg CLI
+    /// (zero GPL C-bindings) to compute a re-encode-resilient `DecodedMediaFingerprint`.
+    ///
+    /// Gracefully returns `audio_energy_hash: None` for silent/video-only inputs.
+    pub async fn compute_decoded_fingerprint(
+        &self,
+        input: &Path,
+        sample_timestamps_secs: &[f64],
+    ) -> Result<DecodedMediaFingerprint, MediaError> {
+        let mut visual_dct_hashes = Vec::with_capacity(sample_timestamps_secs.len());
+        for &ts in sample_timestamps_secs {
+            let safe_ts = if ts.is_finite() && ts >= 0.0 { ts } else { 0.0 };
+            let out = Command::new(&self.ffmpeg_bin)
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    &format!("{safe_ts:.3}"),
+                    "-i",
+                ])
+                .arg(input)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=32:32",
+                    "-pix_fmt",
+                    "gray",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .output()
+                .await
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        MediaError::FfmpegNotFound
+                    } else {
+                        MediaError::Io(e)
+                    }
+                })?;
+            if out.status.success() && out.stdout.len() == 1024 {
+                let grid: [u8; 1024] = out
+                    .stdout
+                    .as_slice()
+                    .try_into()
+                    .expect("checked len == 1024");
+                visual_dct_hashes.push(luma_dct_hash_from_gray_32x32(&grid));
+            }
+        }
+
+        // Decode mono 8 kHz s16le PCM audio (best-effort; silent/video-only clips stay Ok).
+        let audio_out = Command::new(&self.ffmpeg_bin)
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(input)
+            .args([
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "8000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ])
+            .output()
+            .await
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    MediaError::FfmpegNotFound
+                } else {
+                    MediaError::Io(e)
+                }
+            })?;
+        let audio_energy_hash = if audio_out.status.success() && audio_out.stdout.len() >= 4 {
+            let samples: Vec<i16> = audio_out
+                .stdout
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            Some(audio_energy_dhash_from_pcm_i16(&samples))
+        } else {
+            None
+        };
+
+        Ok(DecodedMediaFingerprint {
+            visual_dct_hashes,
+            audio_energy_hash,
+        })
     }
 }

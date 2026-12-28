@@ -18,4 +18,9 @@ export const appState = {
   historyTimer: null,
   profileFormDirty: false,
   lastRenderedLiveSig: "__init__",
+  activeTopic: "all",
+  activeScope: "all",
+  activeKind: "all",
+  includeUnverifiedDiscover: false,
+  isRestoringRoute: false,
 };

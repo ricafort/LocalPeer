@@ -152,4 +152,57 @@ export function initRecoveryControls({ getStatusData, setMode, switchTab }) {
       out.textContent = "Restore error: " + (await res.text());
     }
   });
+
+  // OS Keychain Ed25519 seed protection status & migration controls (`TODO(M2)`).
+  async function loadIdentityStorageStatus() {
+    const badge = document.getElementById("identity-storage-badge");
+    const note = document.getElementById("identity-storage-note");
+    const btnProtect = document.getElementById("btn-protect-keyring");
+    const btnExport = document.getElementById("btn-export-keyfile");
+    if (!badge) return;
+    try {
+      const res = await fetch("/api/identity/storage");
+      if (!res.ok) return;
+      const info = await res.json();
+      if (info.protected_in_keyring) {
+        badge.textContent = "Protected in OS Keychain";
+        badge.className = "pill online";
+        if (btnProtect) btnProtect.style.display = "none";
+        if (btnExport) btnExport.style.display = "inline-block";
+        if (note) note.textContent = `Active Ed25519 seed stored in OS keyring (${info.account || "vault"}). No plaintext identity.key on disk.`;
+      } else {
+        badge.textContent = "File (0600 identity.key)";
+        badge.className = "pill";
+        if (btnProtect) btnProtect.style.display = "inline-block";
+        if (btnExport) btnExport.style.display = "none";
+      }
+    } catch (_) {
+      badge.textContent = "Unavailable";
+    }
+  }
+
+  document.getElementById("btn-protect-keyring")?.addEventListener("click", async () => {
+    const note = document.getElementById("identity-storage-note");
+    const res = await fetch("/api/identity/protect-keyring", { method: "POST" });
+    if (res.ok) {
+      await loadIdentityStorageStatus();
+      if (note) note.textContent = "Moved to OS Keychain and wiped plaintext identity.key!";
+    } else if (note) {
+      note.textContent = "OS Keychain unavailable: " + (await res.text());
+    }
+  });
+
+  document.getElementById("btn-export-keyfile")?.addEventListener("click", async () => {
+    if (!confirm("Export your Ed25519 key from OS Keychain back to plaintext identity.key (0600)? Only do this for Docker/NAS migration.")) return;
+    const note = document.getElementById("identity-storage-note");
+    const res = await fetch("/api/identity/export-file", { method: "POST" });
+    if (res.ok) {
+      await loadIdentityStorageStatus();
+      if (note) note.textContent = "Exported back to restrictive 0600 identity.key.";
+    } else if (note) {
+      note.textContent = "Export error: " + (await res.text());
+    }
+  });
+
+  loadIdentityStorageStatus();
 }

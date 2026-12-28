@@ -2517,6 +2517,12 @@ pub(crate) async fn api_recovery_restore(
             .into_response();
     }
 
+    // Clear any stale OS-keyring marker so the newly restored `identity.key` takes effect on restart.
+    let marker_path = data_dir.join(localpeerd::keyring_store::KEYRING_MARKER_FILE);
+    if marker_path.exists() {
+        let _ = std::fs::remove_file(&marker_path);
+    }
+
     (
         StatusCode::OK,
         Json(serde_json::json!({

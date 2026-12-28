@@ -2507,3 +2507,33 @@ pub(crate) async fn api_post_social_announce(
     }))
     .into_response()
 }
+
+/// Inspect whether the vault's Ed25519 key lives inside the OS keyring or `0600` `identity.key`.
+pub(crate) async fn api_identity_storage(State(state): State<Arc<UiState>>) -> impl IntoResponse {
+    let info = localpeerd::inspect_identity_storage(state.daemon.node().data_dir());
+    Json(info).into_response()
+}
+
+/// Migrate `<vault>/identity.key` into OS secure storage (Windows Credential Manager / macOS Keychain / Linux keyutils).
+pub(crate) async fn api_identity_protect_keyring(
+    State(state): State<Arc<UiState>>,
+) -> impl IntoResponse {
+    let dir = state.daemon.node().data_dir().to_path_buf();
+    match tokio::task::spawn_blocking(move || localpeerd::migrate_identity_to_keyring(&dir)).await {
+        Ok(Ok(info)) => Json(info).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Export an OS-keyring-protected identity back to `<vault>/identity.key` (`0600`) for Docker/NAS portability.
+pub(crate) async fn api_identity_export_file(
+    State(state): State<Arc<UiState>>,
+) -> impl IntoResponse {
+    let dir = state.daemon.node().data_dir().to_path_buf();
+    match tokio::task::spawn_blocking(move || localpeerd::export_keyring_to_file(&dir)).await {
+        Ok(Ok(info)) => Json(info).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}

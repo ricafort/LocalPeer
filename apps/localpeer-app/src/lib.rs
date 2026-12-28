@@ -141,6 +141,18 @@ pub const STUDIO_JS_MODULES: &[(&str, &str)] = &[
         "watch_player.js",
         include_str!("../ui/assets/modules/watch_player.js"),
     ),
+    (
+        "channel_library.js",
+        include_str!("../ui/assets/modules/channel_library.js"),
+    ),
+    (
+        "discover.js",
+        include_str!("../ui/assets/modules/discover.js"),
+    ),
+    (
+        "studio_dashboard.js",
+        include_str!("../ui/assets/modules/studio_dashboard.js"),
+    ),
 ];
 
 async fn serve_js_module(Path(name): Path<String>) -> Response {
@@ -387,6 +399,7 @@ pub(crate) async fn build_studio_router_internal(
         .route("/api/live/start", post(api_live_start))
         .route("/api/live/end", post(api_live_end))
         .route("/api/live/segments/{creator}/{slug}", get(api_live_segments))
+        .route("/api/live/events/{creator}/{slug}", get(api_live_events_sse))
         .route("/api/live/segment/{creator}/{blob}", get(api_live_segment_bytes))
         .route("/api/live/boost", post(api_live_boost))
         .route(
@@ -465,6 +478,12 @@ pub(crate) async fn build_studio_router_internal(
         .route("/api/import-folder", post(api_import_folder))
         .route("/api/recovery/export", post(api_recovery_export))
         .route("/api/recovery/restore", post(api_recovery_restore))
+        .route("/api/identity/storage", get(api_identity_storage))
+        .route(
+            "/api/identity/protect-keyring",
+            post(api_identity_protect_keyring),
+        )
+        .route("/api/identity/export-file", post(api_identity_export_file))
         .route("/api/creations/update", post(api_update_creation))
         .route("/api/creations/replace-media", post(api_replace_creation_media))
         .route("/api/creations/delete", post(api_delete_creation))
