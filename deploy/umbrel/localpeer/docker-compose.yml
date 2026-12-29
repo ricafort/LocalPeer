@@ -8,9 +8,9 @@ services:
 
   server:
     # NOTE: Before opening the `getumbrel/umbrel-apps` PR, pin the exact multi-arch `@sha256:<digest>`
-    # emitted by `docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.8.0` once the
-    # `v0.8.0` Docker workflow finishes publishing the manifest list to GHCR.
-    image: ghcr.io/ricafort/localpeerd:0.8.0
+    # emitted by `docker buildx imagetools inspect ghcr.io/ricafort/localpeerd:0.9.0` once the
+    # `v0.9.0` Docker workflow finishes publishing the manifest list to GHCR.
+    image: ghcr.io/ricafort/localpeerd:0.9.0
     user: "1000:1000"
     init: true
     restart: on-failure

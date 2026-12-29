@@ -26,7 +26,20 @@ Because there is **no central company**, nobody can suspend your channel—**and
 1. Install and open LocalPeer on your new computer.
 2. Go to **Studio → 6. Customization → Channel Identity Recovery Key → Restore Identity**.
 3. Paste your `LP1-...` Recovery Key (or 12+ word passphrase) and click **Restore Identity**.
-4. Restart LocalPeer. Your exact `@handle#tag` and permanent `ChannelId` are immediately restored! *(Any previous key on that machine is safely backed up to `identity.key.bak.*`.)*
+4. Restart LocalPeer. Your exact `@handle#tag` and permanent `ChannelId` are immediately restored! *(Any previous key on that machine is safely backed up to `identity.key.bak.*`, and any stale `identity.keyring` marker is cleared automatically.)*
+
+### Optional: OS Keychain Seed Protection (`v0.9.0+`)
+On desktop computers, you can move your private 32-byte Ed25519 seed out of plaintext `identity.key` into your OS's native credential store (**Windows Credential Manager**, **macOS Keychain**, or **Linux keyutils**):
+- **Studio UI:** Go to **Studio → 6. Customization → Recovery** and click **Move to OS Keychain**. Your disk folder keeps only a non-secret `identity.keyring` pointer, and the plaintext `identity.key` is overwritten with zeros and deleted.
+- **Headless CLI:**
+  ```bash
+  localpeerd --vault <path> identity-status   # Check active storage backend
+  localpeerd --vault <path> protect-key       # Move identity.key into OS keyring
+  localpeerd --vault <path> unprotect-key     # Export back to 0600 identity.key (Docker/NAS portability)
+  ```
+- **Environment Controls:** Set `LOCALPEER_USE_KEYRING=1` to prefer the OS keyring for new vaults (with automatic fallback to `0600` `identity.key` when unavailable). Set `LOCALPEER_DISABLE_KEYRING=1` on headless Docker/NAS seedboxes or CI.
+
+> **Important:** OS Keychain protection defends against copied/stolen vault folders, **not** a dead hard drive. Always keep an offline `LP1-...` backup too!
 
 ---
 

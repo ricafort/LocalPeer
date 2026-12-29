@@ -2302,10 +2302,26 @@ pub(crate) async fn api_replace_creation_media(
             Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
         };
 
-    let computed_phash = DefaultPerceptualHasher
+    let mut computed_phash = DefaultPerceptualHasher
         .compute_phash(&effective_media_path)
         .await
         .ok();
+    // When structural pHash is unavailable, fall back to decoded DCT + audio energy provenance.
+    if computed_phash.is_none() {
+        let dur_secs = body.duration_ms.unwrap_or(0) as f64 / 1000.0;
+        let sample_ts = if dur_secs >= 4.0 {
+            vec![dur_secs * 0.25, dur_secs * 0.75]
+        } else {
+            vec![0.0]
+        };
+        if let Ok(fp) = FfmpegMediaPipeline::default()
+            .compute_decoded_fingerprint(&effective_media_path, &sample_ts)
+            .await
+            && (!fp.visual_dct_hashes.is_empty() || fp.audio_energy_hash.is_some())
+        {
+            computed_phash = Some(fp.combined_hash());
+        }
+    }
 
     let res = state
         .daemon

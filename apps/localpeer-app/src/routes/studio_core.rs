@@ -1962,7 +1962,7 @@ pub(crate) async fn api_publish(
         .compute_phash(&effective_media_path)
         .await
         .ok();
-    let visual_frame_phashes = if matches!(media_kind, MediaKind::Video | MediaKind::ShortClip) {
+    let mut visual_frame_phashes = if matches!(media_kind, MediaKind::Video | MediaKind::ShortClip) {
         FfmpegMediaPipeline::default()
             .compute_visual_frame_phashes(&effective_media_path, 8, body.duration_ms)
             .await
@@ -1970,6 +1970,41 @@ pub(crate) async fn api_publish(
     } else {
         Vec::new()
     };
+    // Enrich provenance with re-encode-resilient 2D luma DCT + audio energy hashes when FFmpeg
+    // is available locally (zero C/GPL deps; gracefully skipped for synthetic/non-media inputs).
+    if matches!(
+        media_kind,
+        MediaKind::Video | MediaKind::ShortClip | MediaKind::Audio
+    ) {
+        let dur_secs = body.duration_ms.unwrap_or(0) as f64 / 1000.0;
+        let sample_ts: Vec<f64> = if matches!(media_kind, MediaKind::Audio) {
+            Vec::new()
+        } else if dur_secs >= 4.0 {
+            vec![
+                dur_secs * 0.15,
+                dur_secs * 0.38,
+                dur_secs * 0.62,
+                dur_secs * 0.85,
+            ]
+        } else {
+            vec![0.0]
+        };
+        if let Ok(fp) = FfmpegMediaPipeline::default()
+            .compute_decoded_fingerprint(&effective_media_path, &sample_ts)
+            .await
+        {
+            for h in fp.visual_dct_hashes {
+                if !visual_frame_phashes.contains(&h) {
+                    visual_frame_phashes.push(h);
+                }
+            }
+            if let Some(audio_h) = fp.audio_energy_hash
+                && !visual_frame_phashes.contains(&audio_h)
+            {
+                visual_frame_phashes.push(audio_h);
+            }
+        }
+    }
     let pre_publish_safety = state.daemon.node().load_safety_policy();
     if pre_publish_safety.is_any_phash_refused(computed_phash.as_ref(), &visual_frame_phashes) {
         cleanup_staged_upload(&state, &orig_media_path).await;

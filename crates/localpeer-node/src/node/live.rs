@@ -58,6 +58,12 @@ impl LocalPeerNode {
         self.discovery.list_live_streams()
     }
 
+    /// Return a lightweight read-only handle for observing active live streams and SSE segment
+    /// events without holding ownership of `LocalPeerNode` (used by `localpeerd --public-web`).
+    pub fn live_reader(&self) -> crate::discovery::LiveStreamReader {
+        crate::discovery::LiveStreamReader::new(self.discovery.clone())
+    }
+
     /// Return ordered `(segment_seq, BlobHash)` pairs and `ended` flag for a tracked live stream.
     pub fn live_stream_segments(
         &self,

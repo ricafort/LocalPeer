@@ -819,6 +819,38 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Lightweight read-only handle over `NetworkDiscoveryState` for observing active live streams
+/// and real-time `LiveSegmentReceived` events without holding ownership of `LocalPeerNode`.
+#[derive(Clone)]
+pub struct LiveStreamReader {
+    discovery: Arc<NetworkDiscoveryState>,
+}
+
+impl LiveStreamReader {
+    pub(crate) fn new(discovery: Arc<NetworkDiscoveryState>) -> Self {
+        Self { discovery }
+    }
+
+    /// Snapshot all currently tracked live streams (local and P2P-discovered).
+    pub fn list_live_streams(&self) -> Vec<LiveStreamSnapshot> {
+        self.discovery.list_live_streams()
+    }
+
+    /// Return ordered `(segment_seq, BlobHash)` pairs and `ended` flag for `(creator, stream_slug)`.
+    pub fn live_stream_segments(
+        &self,
+        creator: &ChannelId,
+        stream_slug: &str,
+    ) -> Option<(Vec<(u64, BlobHash)>, bool)> {
+        self.discovery.live_stream_segments(creator, stream_slug)
+    }
+
+    /// Subscribe to real-time `DiscoveryNotification` events (including `LiveSegmentReceived`).
+    pub fn subscribe_events(&self) -> broadcast::Receiver<DiscoveryNotification> {
+        self.discovery.events_tx.subscribe()
+    }
+}
+
 /// Monotonic trust/locality tier for peer discovery mechanisms (`v0.7.3` million-peer scaling).
 ///
 /// Higher tiers (`4` = subscribed / bootstrap / direct; `3` = LAN mDNS; `2` = joined `#topic` shard)

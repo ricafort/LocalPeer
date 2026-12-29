@@ -1,7 +1,7 @@
 name: localpeer
 services:
   localpeer:
-    image: ghcr.io/ricafort/localpeerd:0.8.0
+    image: ghcr.io/ricafort/localpeerd:0.9.0
     container_name: localpeer-seedbox
     # Why user 0:0 here: CasaOS auto-creates `/DATA/AppData/$AppID/vault` as root:root on first boot.
     # Our `/usr/local/bin/docker-entrypoint.sh` fixes `/data` ownership to 1000:1000 and immediately
@@ -90,11 +90,11 @@ x-casaos:
   port_map: "4780"
   scheme: http
   index: /
-  version: "0.8.0"
+  version: "0.9.0"
   update_at: "2026-12-26"
   release_notes:
     en_US: |-
-      - `v0.8.0` release (multi-arch `amd64` + `arm64`) adding `LPENC1` chunked streaming encrypted memberships (O(1) RAM HTTP `206`), real P2P `DisputeNotice` delivery with micro-PoW, authenticated `irpc 1.0` remote seedbox control (`localpeer/rpc/1`), and optional home-ISP upload bandwidth capping (`LOCALPEER_MAX_UPLOAD_MBPS`).
+      - `v0.9.0` release (multi-arch `amd64` + `arm64`) adding `LPENC1` chunked streaming encrypted memberships (O(1) RAM HTTP `206`), real P2P `DisputeNotice` delivery with micro-PoW, authenticated `irpc 1.0` remote seedbox control (`localpeer/rpc/1`), and optional home-ISP upload bandwidth capping (`LOCALPEER_MAX_UPLOAD_MBPS`).
       - Zero-SSH environment variable configuration (`LOCALPEER_MIRROR_CHANNELS`, `LOCALPEER_PIN_BUDGET_GB`, `LOCALPEER_MAX_UPLOAD_MBPS`, `LOCALPEER_PUBLIC_BASE_URL`, `LOCALPEER_RELAY_ONLY`).
       - Built-in read-only HTML5 watch portal, seedbox onboarding page, `/health` JSON endpoint, `/rss.xml`, ActivityPub discovery, and Honest 3-Tier privacy-preserving view analytics.
   website: "https://ricafort.github.io/LocalPeer/"

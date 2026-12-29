@@ -66,6 +66,11 @@ LocalPeer is **not** asking creators to abandon their existing audiences or pick
 ## 60-Second Quick Start
 
 ### Option A — Desktop App (Windows, macOS & Linux)
+- **Windows (`x86_64` — 1-Line Installer, No Admin Required, Recommended):**
+  ```powershell
+  irm https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-windows.ps1 | iex
+  ```
+  Verifies `SHA256SUMS.txt` (fail-closed) over TLS 1.2+, extracts to a temp folder, and runs the per-user installer into `%LOCALAPPDATA%\Programs\LocalPeer` with Start Menu/Desktop shortcuts and `localpeer://` deep links. *(Prefer manual? Download `LocalPeer-windows-x86_64.zip` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases), extract, and run `LocalPeer.exe` or `Install-LocalPeer.ps1`.)*
 - **macOS (Apple Silicon — 1-Line Zero-Gatekeeper Installer, Recommended):**
   ```bash
   curl -fsSL https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-macos.sh | sh

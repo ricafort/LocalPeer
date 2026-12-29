@@ -1,6 +1,6 @@
 # LocalPeer — Ultimate User Manual
 
-> **Version:** `v0.8.0+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5` + `irpc 1.0`)
+> **Version:** `v0.9.0+` · **License:** `MIT OR Apache-2.0` · **Architecture:** Zero-Server P2P (`iroh 1.5` + `irpc 1.0`)
 >
 > **Watch the Video Walkthroughs Inside LocalPeer:** Subscribe to our official **`@localpeerdemos`** channel *(verified via `ricafort.github.io`)* to stream narrated 60–120s demos of every feature directly over P2P!
 
@@ -49,11 +49,13 @@
 
 ## 2. Installation & 60-Second Quick Start
 
-### Windows (Zero-Terminal Portable or 1-Click Installer)
-1. Download `LocalPeer-windows-x86_64.zip` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) (verified against `SHA256SUMS.txt`).
-2. Extract the archive and choose either mode:
-   - **Portable:** Double-click `LocalPeer.exe` directly.
-   - **1-Click Install (No Admin / Zero UAC):** Right-click `Install-LocalPeer.ps1` → **Run with PowerShell** to install into `%LOCALAPPDATA%\Programs\LocalPeer` with Start Menu and Desktop shortcuts.
+### Windows (1-Line Installer, Portable or Local Install — Zero Admin Required)
+1. **Easiest (1-Line PowerShell Installer — No Admin / Zero UAC):**
+   ```powershell
+   irm https://raw.githubusercontent.com/ricafort/LocalPeer/main/scripts/install-windows.ps1 | iex
+   ```
+   Downloads `LocalPeer-windows-x86_64.zip` over TLS 1.2+, verifies **`SHA256SUMS.txt`** (fail-closed), and installs into `%LOCALAPPDATA%\Programs\LocalPeer` with Start Menu/Desktop shortcuts and `localpeer://` deep links.
+2. **Or Manual `.zip` Install:** Download `LocalPeer-windows-x86_64.zip` from [GitHub Releases](https://github.com/ricafort/LocalPeer/releases/latest) (verified against `SHA256SUMS.txt`), extract, and double-click `LocalPeer.exe` (Portable) or right-click `Install-LocalPeer.ps1` → **Run with PowerShell**.
 3. Your default browser opens automatically to `http://127.0.0.1:4780` (automatically selecting `4780..=4795` if another instance is running).
 4. **System Tray 24/7 Seeding:** Closing the browser tab does **not** stop LocalPeer—your node keeps seeding quietly from the Windows System Tray. Right-click the tray icon anytime to reopen, toggle **Start with Windows**, or **Quit**.
 
@@ -202,8 +204,10 @@ Open **Studio → Go Live (OBS / Web)**:
 2. *(Optional)* Enter a secondary RTMP URL (e.g., Twitch/YouTube/Kick) for **single-encode `tee` simulcasting**—zero extra GPU load!
 3. Click **Start Broadcast** in LocalPeer, then **Start Streaming** in OBS. LocalPeer packages rolling 2-second CMAF/fMP4 P2P segments and streams them to viewers.
 
-### Option B — Browser Go-Live (Zero OBS Setup)
-- Click **Go Live From Browser** to stream your webcam or screen directly from the LocalPeer tab.
+### Option B — Browser Go-Live (Zero OBS Setup) & Continuous MSE/SSE Playback (`v0.9.0+`)
+- Click **Broadcast Screen** or **Broadcast Webcam** to stream directly from the LocalPeer tab — choose **Low Latency (1s chunks)** or **Standard (2s chunks)** in the chunk selector (`#live-chunk-ms`).
+- Viewers stream continuously with **MSE (`MediaSource` + `SourceBuffer`) + real-time SSE push (`/api/live/events/{creator}/{slug}`)**, automatic live-edge catch-up, and seamless chunked fallback.
+- **Zero-Install Live Watch (`--public-web`):** When running `localpeerd start --public-web <bind>`, active streams automatically appear in a **`● LIVE NOW`** banner on `/` and play in any browser/phone at **`/live/<slug>`** with zero app install required.
 
 ### Live Chat, 0%-Cut SuperChats & OBS Overlay
 - Viewers send signed live chat messages (`Enter` to send), while creators can **Pin** or **Hide** messages inline.

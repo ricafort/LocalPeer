@@ -12,7 +12,7 @@ Ready-to-publish distribution manifests for **Homebrew Cask** (macOS Apple Silic
 
 ## 1. Publish Homebrew Tap (`ricafort/homebrew-localpeer`)
 
-1. Download `SHA256SUMS.txt` from the `v0.8.0` GitHub Release and copy the digest for `LocalPeer-aarch64-apple-darwin.dmg`.
+1. Download `SHA256SUMS.txt` from the `v0.9.0` GitHub Release and copy the digest for `LocalPeer-aarch64-apple-darwin.dmg`.
 2. In your `ricafort/homebrew-localpeer` repository, copy `packaging/homebrew/Casks/localpeer.rb` to `Casks/localpeer.rb` and replace `sha256 :no_check` with:
    ```ruby
    sha256 "<EXACT_64_HEX_DMG_SHA256>"
@@ -32,7 +32,7 @@ Ready-to-publish distribution manifests for **Homebrew Cask** (macOS Apple Silic
    (Get-FileHash .\LocalPeer-windows-x86_64.zip -Algorithm SHA256).Hash
    ```
 2. Replace the placeholder `InstallerSha256` inside:
-   `packaging/winget/manifests/r/ricafort/LocalPeer/0.8.0/ricafort.LocalPeer.installer.yaml`
-3. Validate locally with `winget validate --manifest packaging\winget\manifests\r\ricafort\LocalPeer\0.8.0`.
-4. Copy the `manifests/r/ricafort/LocalPeer/0.8.0/` folder into a fork of `https://github.com/microsoft/winget-pkgs` and open a PR titled:
-   `New package: ricafort.LocalPeer version 0.8.0`
+   `packaging/winget/manifests/r/ricafort/LocalPeer/0.9.0/ricafort.LocalPeer.installer.yaml`
+3. Validate locally with `winget validate --manifest packaging\winget\manifests\r\ricafort\LocalPeer\0.9.0`.
+4. Copy the `manifests/r/ricafort/LocalPeer/0.9.0/` folder into a fork of `https://github.com/microsoft/winget-pkgs` and open a PR titled:
+   `New package: ricafort.LocalPeer version 0.9.0`

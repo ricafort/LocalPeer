@@ -1,5 +1,5 @@
 cask "localpeer" do
-  version "0.8.0"
+  version "0.9.0"
   # Replace `:no_check` with the exact SHA-256 of `LocalPeer-aarch64-apple-darwin.dmg` from
   # the GitHub Release `SHA256SUMS.txt` when publishing to `ricafort/homebrew-localpeer`.
   sha256 :no_check

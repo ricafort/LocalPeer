@@ -42,6 +42,7 @@ struct PublicWebState {
     channel_id: ChannelId,
     data_dir: std::path::PathBuf,
     store: SqliteReplicaStore,
+    live_reader: localpeer_node::LiveStreamReader,
     gateway_base_url: String,
     http_client: reqwest::Client,
     public_base_url: Option<String>,
@@ -67,6 +68,7 @@ pub async fn serve_public_web(
         channel_id: node.channel_id(),
         data_dir: node.data_dir().to_path_buf(),
         store: node.store().clone(),
+        live_reader: node.live_reader(),
         gateway_base_url: node.http_gateway_base_url(),
         http_client: reqwest::Client::new(),
         public_base_url: clean_base,
@@ -78,6 +80,9 @@ pub async fn serve_public_web(
         .route("/", get(page_channel_home))
         .route("/health", get(route_health))
         .route("/watch/{slug}", get(page_watch_video))
+        .route("/live/{slug}", get(page_watch_live))
+        .route("/live-events/{slug}", get(route_public_live_events))
+        .route("/live-player.js", get(route_public_live_player_js))
         .route("/media/{blob_hex}", get(route_public_media))
         .route("/rss.xml", get(route_rss_feed))
         .route("/.well-known/webfinger", get(route_webfinger))
@@ -215,7 +220,54 @@ async fn allowed_public_blob_hashes(state: &PublicWebState) -> HashSet<String> {
             }
         }
     }
+    // Allowlist active live segments strictly for own or subscribed/mirrored non-refused channels.
+    let live_streams = collect_public_live_streams(state).await;
+    for s in live_streams {
+        if let Some((segs, _)) = state
+            .live_reader
+            .live_stream_segments(&s.creator, &s.stream_slug)
+        {
+            for (_, blob) in segs {
+                if !safety.is_blob_refused(&blob) {
+                    allowed.insert(blob.to_hex());
+                }
+            }
+        }
+    }
     allowed
+}
+
+/// Collect live streams strictly authored by this seedbox or its subscribed/mirrored channels,
+/// filtering out any locally refused channel.
+async fn collect_public_live_streams(
+    state: &PublicWebState,
+) -> Vec<localpeer_node::LiveStreamSnapshot> {
+    let mut allowed_channels = HashSet::new();
+    allowed_channels.insert(state.channel_id);
+    if let Ok(subs) = state.store.list_subscriptions().await {
+        for ch in subs {
+            allowed_channels.insert(ch);
+        }
+    }
+    let safety = localpeer_node::LocalSafetyPolicy::load_from_dir(&state.data_dir);
+    state
+        .live_reader
+        .list_live_streams()
+        .into_iter()
+        .filter(|s| allowed_channels.contains(&s.creator) && !safety.is_channel_refused(&s.creator))
+        .collect()
+}
+
+fn encode_url_component(raw: &str) -> String {
+    raw.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 fn security_html_response(html: String) -> Response {
@@ -334,6 +386,11 @@ async fn route_health(State(state): State<PublicWebState>) -> Response {
         .unwrap_or_else(|| "creator".to_string());
     let handle = format_handle(&slug, &self_ch).unwrap_or_else(|_| "@creator".to_string());
     let items = collect_public_creations(&state).await;
+    let active_live_streams = collect_public_live_streams(&state)
+        .await
+        .into_iter()
+        .filter(|s| !s.ended)
+        .count();
     let mirrored_channels = state
         .store
         .list_subscriptions()
@@ -348,6 +405,7 @@ async fn route_health(State(state): State<PublicWebState>) -> Response {
         "channel_id": self_ch.to_hex(),
         "handle": handle,
         "public_videos": items.len(),
+        "active_live_streams": active_live_streams,
         "mirrored_channels": mirrored_channels,
         "total_views": summary.as_ref().map(|s| s.total_views).unwrap_or(0),
         "outbound_bytes_seeded": summary.as_ref().map(|s| s.total_outbound_bytes_seeded).unwrap_or(0),
@@ -379,6 +437,26 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
         .unwrap_or_default();
 
     let items = collect_public_creations(&state).await;
+    let live_now: Vec<_> = collect_public_live_streams(&state)
+        .await
+        .into_iter()
+        .filter(|s| !s.ended)
+        .collect();
+    let mut live_strip = String::new();
+    if !live_now.is_empty() {
+        let mut live_cards = String::new();
+        for s in &live_now {
+            let slug_url = encode_url_component(&s.stream_slug);
+            let slug_esc = escape_html(&s.stream_slug);
+            let segs = s.segment_count;
+            live_cards.push_str(&format!(
+                "<a class=\"btn\" href=\"/live/{slug_url}\">● LIVE NOW · {slug_esc} ({segs} segs)</a>"
+            ));
+        }
+        live_strip = format!(
+            "<div class=\"box\" style=\"margin-top:0;margin-bottom:18px;border-color:rgba(244,63,94,0.45)\"><div style=\"font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#fb7185;font-weight:800;margin-bottom:8px\">Broadcasting Live Now</div><div class=\"row\" style=\"margin-top:0\">{live_cards}</div></div>"
+        );
+    }
     let mirrored_count = state
         .store
         .list_subscriptions()
@@ -481,6 +559,7 @@ async fn page_channel_home(State(state): State<PublicWebState>) -> Response {
   <div class="stat"><div class="stat-k">Honest Views</div><div class="stat-v">{total_views}</div></div>
   <div class="stat"><div class="stat-k">Outbound Seeded</div><div class="stat-v">{seeded_str}</div></div>
 </div>
+{live_strip}
 {body_section}
 </div></body></html>"##,
         pub_count = items.len(),
@@ -599,6 +678,286 @@ async fn page_watch_video(
 </div></body></html>"##
     );
     security_html_response(html)
+}
+
+/// Zero-install HTML5 live watch page (`GET /live/{slug}`) with strict `script-src 'self'` CSP.
+async fn page_watch_live(
+    State(state): State<PublicWebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    let clean_slug = slug.strip_suffix(".html").unwrap_or(&slug);
+    let streams = collect_public_live_streams(&state).await;
+    let Some(stream) = streams.into_iter().find(|s| s.stream_slug == clean_slug) else {
+        return (StatusCode::NOT_FOUND, "Live stream not found").into_response();
+    };
+
+    let ch_hex = stream.creator.to_hex();
+    let prof = state.store.get_channel_profile(&stream.creator).await.ok().flatten();
+    let creator_name = prof
+        .as_ref()
+        .map(|p| p.payload.display_name.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "LocalPeer Creator".to_string());
+    let creator_slug = prof
+        .as_ref()
+        .map(|p| p.payload.slug.clone())
+        .unwrap_or_else(|| "creator".to_string());
+    let handle_esc = escape_html(&format_handle(&creator_slug, &stream.creator).unwrap_or_default());
+    let creator_esc = escape_html(&creator_name);
+    let slug_esc = escape_html(&stream.stream_slug);
+    let status_txt = if stream.ended {
+        "Stream Ended"
+    } else {
+        "● Connecting to Live P2P Stream…"
+    };
+
+    let html = format!(
+        r##"<!doctype html><html lang="en"><head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>LIVE: {slug_esc} — {creator_esc} on LocalPeer</title>
+<meta property="og:title" content="LIVE: {slug_esc} — {creator_esc}" />
+<meta property="og:type" content="video.other" />
+<meta name="theme-color" content="#070b14" />
+<link rel="icon" type="image/svg+xml" href="/icon.svg" />
+<script src="/live-player.js" defer></script>
+<style>{PUBLIC_CSS}</style></head><body><div class="wrap">
+<header>
+  <a class="brand" href="/">← {creator_esc}</a>
+  <div class="row" style="margin-top:0">
+    <a class="btn" href="localpeer://channel/{ch_hex}">Open in LocalPeer P2P</a>
+    <a class="btn sec" href="/rss.xml">RSS</a>
+  </div>
+</header>
+<video id="public-live-player" data-slug="{slug_esc}" controls autoplay playsinline></video>
+<div class="box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+    <h1 style="font-size:21px">{slug_esc}</h1>
+    <span class="pill" id="public-live-status">{status_txt}</span>
+  </div>
+  <div class="muted" style="margin-top:6px">{creator_esc} ({handle_esc}) · Zero-install live stream over LocalPeer</div>
+</div>
+</div></body></html>"##
+    );
+    security_html_response(html)
+}
+
+/// Real-time SSE live segment push feed for zero-install `/live/{slug}` browser viewers.
+async fn route_public_live_events(
+    State(state): State<PublicWebState>,
+    Path(slug): Path<String>,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::convert::Infallible;
+
+    let clean_slug = slug.strip_suffix(".html").unwrap_or(&slug).to_string();
+    let streams = collect_public_live_streams(&state).await;
+    let Some(stream) = streams.into_iter().find(|s| s.stream_slug == clean_slug) else {
+        return (StatusCode::NOT_FOUND, "Live stream not found").into_response();
+    };
+    let creator = stream.creator;
+
+    // Subscribe BEFORE reading existing segments so no segment published mid-handshake is missed.
+    let rx = state.live_reader.subscribe_events();
+    let (segments, ended) = state
+        .live_reader
+        .live_stream_segments(&creator, &clean_slug)
+        .unwrap_or_else(|| (vec![], false));
+
+    let seg_dtos: Vec<_> = segments
+        .into_iter()
+        .map(|(seq, blob)| {
+            let hex = blob.to_hex();
+            serde_json::json!({
+                "seq": seq,
+                "blob": hex,
+                "url": format!("/media/{hex}"),
+            })
+        })
+        .collect();
+    let snapshot = serde_json::json!({
+        "slug": clean_slug,
+        "ended": ended,
+        "segments": seg_dtos,
+    });
+
+    let event_stream = futures_util::stream::unfold(
+        (Some(snapshot), rx, creator, clean_slug),
+        |(pending_snap, mut rx, creator, target_slug)| async move {
+            if let Some(snap) = pending_snap {
+                let ev = Event::default().event("snapshot").data(snap.to_string());
+                return Some((
+                    Ok::<Event, Infallible>(ev),
+                    (None, rx, creator, target_slug),
+                ));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(localpeer_node::DiscoveryNotification::LiveSegmentReceived(env))
+                        if env.author == creator && env.payload.stream_slug == target_slug =>
+                    {
+                        let seq = env.payload.segment_seq;
+                        let hex = env.payload.segment_blob.to_hex();
+                        let is_final = env.payload.is_final;
+                        let payload = serde_json::json!({
+                            "seq": seq,
+                            "blob": hex,
+                            "duration_ms": env.payload.duration_ms,
+                            "is_final": is_final,
+                            "url": format!("/media/{hex}"),
+                        });
+                        let ev = Event::default()
+                            .event(if is_final { "ended" } else { "segment" })
+                            .data(payload.to_string());
+                        return Some((
+                            Ok::<Event, Infallible>(ev),
+                            (None, rx, creator, target_slug),
+                        ));
+                    }
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    Sse::new(event_stream)
+        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
+        .into_response()
+}
+
+/// Same-origin JS client (`script-src 'self'`) powering continuous MSE + SSE live playback
+/// on `localpeerd --public-web` `/live/{slug}` pages with automatic chunked fallback.
+async fn route_public_live_player_js() -> Response {
+    const JS: &str = r#"(() => {
+  const video = document.getElementById("public-live-player");
+  const statusEl = document.getElementById("public-live-status");
+  if (!video) return;
+  const slug = video.dataset.slug || "";
+  if (!slug) return;
+
+  let ms = null, sb = null, objUrl = null, mime = null;
+  let mseFailed = typeof MediaSource === "undefined";
+  let queue = [], appending = false;
+  const seen = new Set();
+
+  function detectMime(bytes) {
+    const isWebm = bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+    const list = isWebm
+      ? ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
+      : ['video/mp4;codecs="avc1.42E01E,mp4a.40.2"', "video/mp4"];
+    return (MediaSource.isTypeSupported && list.find((m) => MediaSource.isTypeSupported(m))) || null;
+  }
+
+  function drain() {
+    if (!sb || appending || sb.updating || !queue.length) return;
+    const buf = queue.shift();
+    appending = true;
+    try {
+      if (sb.buffered && sb.buffered.length > 0 && video.currentTime > 35) {
+        const start = sb.buffered.start(0);
+        const cut = video.currentTime - 30;
+        if (cut > start + 2) {
+          sb.remove(start, cut);
+          queue.unshift(buf);
+          return;
+        }
+      }
+      sb.appendBuffer(buf);
+    } catch (_) {
+      appending = false;
+      mseFailed = true;
+    }
+  }
+
+  function initMse(chosenMime) {
+    if (ms && sb) return Promise.resolve(true);
+    if (!chosenMime) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      mime = chosenMime;
+      ms = new MediaSource();
+      objUrl = URL.createObjectURL(ms);
+      ms.addEventListener("sourceopen", () => {
+        try {
+          sb = ms.addSourceBuffer(mime);
+          sb.mode = "sequence";
+          sb.addEventListener("updateend", () => {
+            appending = false;
+            if (sb.buffered && sb.buffered.length > 0) {
+              const end = sb.buffered.end(sb.buffered.length - 1);
+              if (end - video.currentTime > 4.0) video.currentTime = Math.max(0, end - 1.2);
+            }
+            drain();
+          });
+          resolve(true);
+        } catch (_) {
+          mseFailed = true;
+          resolve(false);
+        }
+      }, { once: true });
+      video.src = objUrl;
+      video.play().catch(() => {});
+    });
+  }
+
+  async function pushSegment(seg, ended) {
+    if (!seg || seen.has(seg.seq)) return;
+    seen.add(seg.seq);
+    if (mseFailed) {
+      video.src = seg.url;
+      video.play().catch(() => {});
+      if (statusEl) statusEl.textContent = ended ? "Stream Ended" : "● Live (Chunked)";
+      return;
+    }
+    try {
+      const r = await fetch(seg.url);
+      if (!r.ok) return;
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const ok = await initMse(mime || detectMime(bytes));
+      if (!ok) {
+        mseFailed = true;
+        video.src = seg.url;
+        video.play().catch(() => {});
+        return;
+      }
+      queue.push(bytes);
+      drain();
+      if (statusEl) statusEl.textContent = ended ? "Stream Ended" : "● LIVE · MSE Continuous";
+    } catch (_) {
+      mseFailed = true;
+    }
+  }
+
+  const es = new EventSource("/live-events/" + encodeURIComponent(slug));
+  es.addEventListener("snapshot", (ev) => {
+    try {
+      const snap = JSON.parse(ev.data);
+      const segs = (snap.segments || []).slice().sort((a, b) => a.seq - b.seq);
+      for (const s of segs) pushSegment(s, !!snap.ended);
+    } catch (_) {}
+  });
+  es.addEventListener("segment", (ev) => {
+    try { pushSegment(JSON.parse(ev.data), false); } catch (_) {}
+  });
+  es.addEventListener("ended", () => {
+    if (statusEl) statusEl.textContent = "Stream Ended";
+    if (ms && ms.readyState === "open" && !appending) {
+      try { ms.endOfStream(); } catch (_) {}
+    }
+  });
+})();
+"#;
+    let mut resp = JS.into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/javascript; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
 }
 
 async fn route_public_media(

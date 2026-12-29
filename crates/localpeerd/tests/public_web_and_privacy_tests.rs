@@ -2029,3 +2029,123 @@ async fn wave2_public_web_csp_ap_items_head_plays_and_gateway_image_mime() {
     web_handle.abort();
     daemon.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn public_web_serves_zero_install_live_watch_sse_and_allowlists_live_segments() {
+    use futures_util::StreamExt;
+
+    let dir = TempDir::new().unwrap();
+    let daemon = LocalDaemon::start(
+        "liveweb".to_string(),
+        NodeConfig {
+            data_dir: dir.path().to_path_buf(),
+            relay: RelaySetting::Disabled,
+            enable_mdns: false,
+            enable_mainline_dht: false,
+            unknown_key_pow_bits: 0,
+            ..NodeConfig::default()
+        },
+    )
+    .await
+    .expect("start daemon");
+
+    let (addr, web_handle) = serve_public_web(
+        daemon.node(),
+        "127.0.0.1:0".parse().unwrap(),
+        None,
+    )
+    .await
+    .expect("serve public web");
+
+    // Start a live stream and publish segment 0 before opening the web page.
+    let slug = "zero-install-live";
+    let seg0 = b"\x1A\x45\xDF\xA3PUBLIC-WEB-LIVE-SEG0";
+    let env0 = daemon
+        .node()
+        .publish_live_segment(slug, 0, seg0.to_vec(), 1000, false)
+        .await
+        .expect("publish seg 0");
+    let seg0_hex = env0.payload.segment_blob.to_hex();
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    // 1. `/health` reports `active_live_streams: 1` and `/` renders a LIVE NOW link.
+    let health: serde_json::Value = client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["active_live_streams"].as_u64(), Some(1));
+
+    let home_html = client.get(format!("{base}/")).send().await.unwrap().text().await.unwrap();
+    assert!(home_html.contains("/live/zero-install-live"), "home missing live link: {home_html}");
+
+    // 2. `/live/{slug}` serves hardened HTML5 player with strict `script-src 'self'` CSP.
+    let live_resp = client.get(format!("{base}/live/{slug}")).send().await.unwrap();
+    assert_eq!(live_resp.status(), reqwest::StatusCode::OK);
+    let csp = live_resp
+        .headers()
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(csp.contains("script-src 'self'"));
+    let live_html = live_resp.text().await.unwrap();
+    assert!(live_html.contains("id=\"public-live-player\""));
+    assert!(!live_html.to_ascii_lowercase().contains("onclick="));
+
+    let js_resp = client.get(format!("{base}/live-player.js")).send().await.unwrap();
+    assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
+    assert!(
+        js_resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .starts_with("application/javascript")
+    );
+
+    // 3. `/media/{seg0_hex}` streams the live segment via the allowlist; unknown blob stays 404.
+    let seg_resp = client.get(format!("{base}/media/{seg0_hex}")).send().await.unwrap();
+    assert_eq!(seg_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(seg_resp.bytes().await.unwrap().as_ref(), seg0);
+
+    let fake_hex = "fe".repeat(32);
+    let fake_resp = client.get(format!("{base}/media/{fake_hex}")).send().await.unwrap();
+    assert_eq!(fake_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // 4. `/live-events/{slug}` pushes snapshot and real-time segment event.
+    let sse_resp = client
+        .get(format!("{base}/live-events/{slug}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), reqwest::StatusCode::OK);
+    let mut stream = sse_resp.bytes_stream();
+    let snap = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&snap).contains("event: snapshot"));
+
+    daemon
+        .node()
+        .publish_live_segment(slug, 1, b"\x1A\x45\xDF\xA3PUBLIC-WEB-LIVE-SEG1".to_vec(), 1000, false)
+        .await
+        .expect("publish seg 1");
+    let seg1_ev = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let seg1_txt = String::from_utf8_lossy(&seg1_ev);
+    assert!(seg1_txt.contains("event: segment"), "got: {seg1_txt}");
+    assert!(seg1_txt.contains("\"seq\":1"), "got: {seg1_txt}");
+
+    web_handle.abort();
+    daemon.shutdown().await.unwrap();
+}
